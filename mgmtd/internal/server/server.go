@@ -384,6 +384,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/vpn/easytier/preview", s.auth(s.handleEasyTierPreview))
 	s.mux.HandleFunc("GET /api/v1/vpn/easytier/status", s.auth(s.handleEasyTierStatus))
 	s.mux.HandleFunc("POST /api/v1/vpn/easytier/stop", s.auth(s.auditWrap("vpn.easytier.stop", s.handleEasyTierStop)))
+	// ExitPool（多出口 IP 池：消费 vgpool 的 IPv4+IPv6 出口，展示/管理/策略引用）
+	s.mux.HandleFunc("GET /api/v1/exitpool", s.auth(s.handleGetExitPool))
+	s.mux.HandleFunc("POST /api/v1/exitpool/config", s.auth(s.auditWrap("exitpool.config.save", s.handleSetExitPool)))
+	s.mux.HandleFunc("POST /api/v1/exitpool/refresh", s.auth(s.auditWrap("exitpool.refresh", s.handleRefreshExitPool)))
+	s.mux.HandleFunc("GET /api/v1/exitpool/exits", s.auth(s.handleGetExitPoolExits))
+	s.mux.HandleFunc("GET /api/v1/exitpool/status", s.auth(s.handleGetExitPoolStatus))
 	// Tailscale（接系统 tailscaled，只通过 unix socket 下发命令）
 	s.mux.HandleFunc("GET /api/v1/vpn/tailscale/config", s.auth(s.handleGetTailscale))
 	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/config", s.auth(s.auditWrap("vpn.tailscale.save", s.handleSetTailscale)))

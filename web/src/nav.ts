@@ -88,6 +88,7 @@ export const navGroups: NavGroup[] = [
       { path: '/upnp', label: 'UPnP 设置', ik: 'upnpd' },
       { path: '/network', label: '端口映射 / DMZ', ik: 'dnat' },
       { path: '/network-tools', label: '网络工具', ik: 'tool' },
+      { path: '/exit-pool', label: '多出口 IP 池', ik: 'exit_pool' },
     ],
   },
   {
