@@ -14,7 +14,11 @@ import (
 // "这台机器没有 /dev/kvm" 更糟。
 
 func (s *Server) handleListVMs(w http.ResponseWriter, r *http.Request) {
-	cap := kvm.Detect()
+	// ?refresh=true 强制重新探测能力（前端刷新按钮/刚装完 libvirt 时用）
+	cap := kvm.DetectCached()
+	if r.URL.Query().Get("refresh") == "true" {
+		cap = kvm.ForceDetect()
+	}
 	resp := map[string]interface{}{
 		"capability": cap,
 		"vms":        []kvm.VM{},
@@ -39,7 +43,7 @@ func (s *Server) handleListVMs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request) {
-	cap := kvm.Detect()
+	cap := kvm.DetectCached()
 	if !cap.Available {
 		writeJSON(w, 422, errBody(11600, "kvm unavailable", cap.Reason))
 		return
@@ -67,7 +71,7 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVMAction(w http.ResponseWriter, r *http.Request) {
-	cap := kvm.Detect()
+	cap := kvm.DetectCached()
 	if !cap.Available {
 		writeJSON(w, 422, errBody(11604, "kvm unavailable", cap.Reason))
 		return

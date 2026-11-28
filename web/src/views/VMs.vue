@@ -5,7 +5,7 @@
         <div class="hdr">
           <span>虚拟机（KVM）</span>
           <div class="tools">
-            <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+            <el-button size="small" :loading="loading" @click="load(true)">刷新</el-button>
             <el-button size="small" type="primary" :disabled="!cap.available" @click="openCreate">新建虚拟机</el-button>
           </div>
         </div>
@@ -123,10 +123,10 @@ function stateType(s: string) {
   return 'info';
 }
 
-async function load() {
+async function load(force = false) {
   loading.value = true;
   try {
-    const res = await api.get('/api/v1/vms');
+    const res = await api.get('/api/v1/vms' + (force ? '?refresh=true' : ''));
     cap.value = res.data?.capability || cap.value;
     vms.value = res.data?.vms || [];
     if (res.data?.note && !cap.value.available) ElMessage.warning(res.data.note);

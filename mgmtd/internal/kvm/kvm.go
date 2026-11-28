@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -63,10 +64,14 @@ func Detect() Capability {
 		_ = p
 	}
 	if c.HasVirsh {
-		// virsh list 能跑通就说明有可连上的 libvirtd
+		// virsh list 能跑通就说明有可连上的 libvirtd。
+		// 必须带 WaitDelay：exec.CommandContext 超时后若 virsh 留下持有
+		// stdout pipe 的孙进程，Run() 会永久挂在读 pipe 上（真实踩过的坑）。
 		ctx, cancel := timeoutCtx(3 * time.Second)
 		defer cancel()
-		if err := exec.CommandContext(ctx, "virsh", "list", "--all").Run(); err == nil {
+		cmd := exec.CommandContext(ctx, "virsh", "list", "--all")
+		cmd.WaitDelay = 2 * time.Second
+		if err := cmd.Run(); err == nil {
 			c.LibvirtRunning = true
 		}
 	}
@@ -131,16 +136,28 @@ type Manager struct {
 func NewManager() *Manager { return &Manager{R: realRunner{}} }
 
 // List 列出全部虚机。没有 libvirt 时返回空列表（调用方先看 Detect）。
+// 并发取详情（限流 4）：原来每台串行跑 dominfo+domblklist，N 台就是 2N 次
+// 串行 RPC，libvirt 一慢就线性叠加。单台失败只留空字段，不影响整体列表。
 func (m *Manager) List() ([]VM, error) {
 	out, err := m.R.Run("virsh", "list", "--all", "--name")
 	if err != nil {
 		return nil, fmt.Errorf("virsh list 失败: %s", strings.TrimSpace(out))
 	}
 	names := parseVMNames(out)
-	vms := make([]VM, 0, len(names))
-	for _, name := range names {
-		vms = append(vms, m.info(name))
+	vms := make([]VM, len(names))
+	const maxParallel = 4
+	sem := make(chan struct{}, maxParallel)
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		sem <- struct{}{} // 有界并发
+		go func(idx int, n string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			vms[idx] = m.info(n)
+		}(i, name)
 	}
+	wg.Wait()
 	return vms, nil
 }
 
@@ -282,7 +299,9 @@ var netNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 //
 // 这个字段以前完全没被校验过：ValidateCreate 只查 Name/VCPU/Memory/DiskPath/ISO，
 // 而 RenderXML 把它原样插进 <source network='...'/>。传
-//   default'/><console type='file' path='/etc/passwd
+//
+//	default'/><console type='file' path='/etc/passwd
+//
 // 就能在 <devices> 里凭空多出一个任意 XML 元素——libvirt 接受 <hostdev>
 // 就会把宿主机 PCI 设备直通给 guest，直接越出虚拟化边界。
 func validNetworkName(name string) error {

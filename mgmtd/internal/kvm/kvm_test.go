@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
 type fakeRunner struct {
+	mu  sync.Mutex
 	out map[string]string
 	err map[string]error
 	got []string
@@ -16,7 +18,9 @@ type fakeRunner struct {
 
 func (f *fakeRunner) Run(name string, args ...string) (string, error) {
 	key := name + " " + strings.Join(args, " ")
+	f.mu.Lock()
 	f.got = append(f.got, key)
+	f.mu.Unlock()
 	if e, ok := f.err[key]; ok {
 		return f.out[key], e
 	}
@@ -214,8 +218,11 @@ func TestStartValidatesName(t *testing.T) {
 	if err := m.Start("-bad"); err == nil {
 		t.Fatal("非法名称应在调用 virsh 前被拒")
 	}
-	if len(r.got) != 0 {
-		t.Fatalf("不该执行任何命令，实际 %v", r.got)
+	r.mu.Lock()
+	got := len(r.got)
+	r.mu.Unlock()
+	if got != 0 {
+		t.Fatalf("不该执行任何命令，实际 %d 条", got)
 	}
 }
 
