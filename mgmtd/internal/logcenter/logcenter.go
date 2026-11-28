@@ -238,6 +238,8 @@ func Sources() ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "journalctl", "--field=_SYSTEMD_UNIT", "--no-pager")
+	// WaitDelay：journalctl 退出后若有孙进程持有 stdout pipe，Output() 会挂在读 pipe 上。
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		if sourcesCache != nil {

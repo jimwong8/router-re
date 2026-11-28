@@ -134,6 +134,8 @@ func (s *Server) handleCaptureStart(w http.ResponseWriter, r *http.Request) {
 		// 必须 CommandContext：execx.Runner.Run 是阻塞调用、不认 ctx，
 		// stop 会返回 200 但 tcpdump 继续写盘。
 		cmd := exec.CommandContext(ctx, "tcpdump", args...)
+		// WaitDelay：ctx 取消后 tcpdump 的子进程/管道可能滞留，Run() 会挂在读 pipe 上。
+		cmd.WaitDelay = 2 * time.Second
 		err := cmd.Run()
 
 		job.mu.Lock()

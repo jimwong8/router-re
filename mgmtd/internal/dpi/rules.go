@@ -147,20 +147,22 @@ type dportClassifier struct {
 
 // NewDportClassifier 返回一个按目标端口匹配的 Classifier。
 // 匹配规则：MatchType=="dport" 且 Flow.DstPort == MatchValue（支持 "tcp/53" 格式）。
+// 构造时即按 Priority 降序排好一次，Classify 只做线性遍历——
+// 旧实现每次 Classify 都复制整个切片再插入排序，规则多时单流成本超线性。
 func NewDportClassifier(rules []AppRule) Classifier {
-	return &dportClassifier{rules: rules}
-}
-
-// Classify 在规则列表中查找第一条命中 Flow 的规则（按 Priority 降序）。
-func (c *dportClassifier) Classify(flow Flow) (AppRule, bool) {
-	// 排序规则：Priority 高者优先
-	sorted := append([]AppRule(nil), c.rules...)
+	sorted := append([]AppRule(nil), rules...)
 	for i := 1; i < len(sorted); i++ {
 		for j := i; j > 0 && sorted[j].Priority > sorted[j-1].Priority; j-- {
 			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
 		}
 	}
-	for _, r := range sorted {
+	return &dportClassifier{rules: sorted}
+}
+
+// Classify 在规则列表中查找第一条命中 Flow 的规则（按 Priority 降序）。
+// rules 已在构造时排序，这里只线性扫描。
+func (c *dportClassifier) Classify(flow Flow) (AppRule, bool) {
+	for _, r := range c.rules {
 		if r.MatchType != "dport" {
 			continue
 		}

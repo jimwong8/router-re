@@ -70,3 +70,39 @@ func TestNewDportClassifierHit(t *testing.T) {
 		t.Fatal("port 9999 should not match")
 	}
 }
+
+// TestNewDportClassifierSnapshotsRules 锁定「构造时排序一次并复制」的不变量：
+// 1) 调用方在构造后修改原切片，不应影响分类器（复制语义）；
+// 2) 构造函数返回即已按 Priority 降序，Classify 不再依赖输入顺序。
+func TestNewDportClassifierSnapshotsRules(t *testing.T) {
+	src := []AppRule{
+		{Name: "low", MatchType: "dport", MatchValue: "80", Action: "accept", Priority: 1},
+		{Name: "high", MatchType: "dport", MatchValue: "80", Action: "drop", Priority: 9},
+	}
+	c := NewDportClassifier(src)
+	// 篡改调用方的原切片：不应影响分类器已保存的快照。
+	src[0].Name = "MUTATED"
+	src[1].Priority = 0
+	rule, ok := c.Classify(Flow{DstPort: 80, Proto: "tcp"})
+	if !ok {
+		t.Fatal("expected hit on port 80")
+	}
+	// 高优先级 high(9) 应胜出，且未受入参篡改影响
+	if rule.Name != "high" {
+		t.Fatalf("expected high-priority rule 'high' to win, got %q", rule.Name)
+	}
+}
+
+// BenchmarkDportClassifierClassify 确认 Classify 已是线性扫描（构造期排序）。
+func BenchmarkDportClassifierClassify(b *testing.B) {
+	rules := make([]AppRule, 64)
+	for i := range rules {
+		rules[i] = AppRule{Name: "r", MatchType: "dport", MatchValue: "443", Priority: i}
+	}
+	c := NewDportClassifier(rules)
+	flow := Flow{DstPort: 443, Proto: "tcp"}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		c.Classify(flow)
+	}
+}

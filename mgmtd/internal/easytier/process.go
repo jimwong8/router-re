@@ -53,7 +53,10 @@ func Version() string {
 	verOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, BinaryPath(), "--version").Output()
+		verCmd := exec.CommandContext(ctx, BinaryPath(), "--version")
+		// WaitDelay：easytier-cli 退出后子进程可能持有 pipe，Output() 会挂住。
+		verCmd.WaitDelay = 2 * time.Second
+		out, err := verCmd.Output()
 		if err == nil {
 			verCache = strings.TrimSpace(string(out))
 		}
@@ -254,7 +257,10 @@ func Peers(rpcPortal string) ([]Peer, bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, CLIPath(), "-p", rpc, "peer").CombinedOutput()
+	peerCmd := exec.CommandContext(ctx, CLIPath(), "-p", rpc, "peer")
+	// WaitDelay：easytier-cli 退出后子进程可能持有 pipe，CombinedOutput() 会挂住。
+	peerCmd.WaitDelay = 2 * time.Second
+	out, err := peerCmd.CombinedOutput()
 	if err != nil {
 		return nil, false, fmt.Errorf("执行 easytier-cli 失败：%v: %s", err, strings.TrimSpace(string(out)))
 	}

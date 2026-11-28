@@ -144,6 +144,8 @@ func run(timeout time.Duration, args ...string) (string, string, error) {
 	defer cancel()
 	full := append([]string{"--socket=" + SocketPath()}, args...)
 	cmd := exec.CommandContext(ctx, BinaryPath(), full...)
+	// WaitDelay：tailscale 退出后若子进程持有 stdout/stderr pipe，Run() 会挂住。
+	cmd.WaitDelay = 2 * time.Second
 	var out, errb strings.Builder
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
