@@ -172,6 +172,24 @@ func TestOpenFailureIsKernelUnavailable(t *testing.T) {
 	}
 }
 
+func TestProbeUsesOpenerAndCloses(t *testing.T) {
+	e, fq := newFakeEngine(t, func([]byte) (string, string, error) { return "Unknown", "", nil })
+	if !e.Probe() {
+		t.Fatal("probe should report available with working opener")
+	}
+	if !fq.closed {
+		t.Fatal("probe must close the temporary queue")
+	}
+}
+
+func TestProbeFailure(t *testing.T) {
+	e := New(nil)
+	e.SetOpener(func(Config) (Queue, error) { return nil, errors.New("no module") })
+	if e.Probe() {
+		t.Fatal("probe must report unavailable when opener fails")
+	}
+}
+
 func TestOpenRealQueue(t *testing.T) {
 	if os.Getenv("MGM_TEST_NFQUEUE") != "1" {
 		t.Skip("set MGM_TEST_NFQUEUE=1 and run as root to open a real queue")

@@ -86,6 +86,18 @@ func postDPIEngine(t *testing.T, s *Server, body string) (int, map[string]interf
 	return w.Code, out
 }
 
+func TestDPIEngineStatusProbesRealOpener(t *testing.T) {
+	s, _, _ := newDPITestServer(t)
+	req := httptest.NewRequest("GET", "/api/v1/dpi/engine/status", nil)
+	w := httptest.NewRecorder()
+	s.handleGetDPIEngine(w, req)
+	var out map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if out["kernel_available"] != true {
+		t.Fatalf("probe should report kernel available, got %v", out)
+	}
+}
+
 func TestDPIEngineRequiresConfirm(t *testing.T) {
 	s, _, _ := newDPITestServer(t)
 	code, out := postDPIEngine(t, s, `{"enabled":true}`)

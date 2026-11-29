@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 
 	"github.com/jimwong/router-re/mgmtd/internal/dpi"
 	"github.com/jimwong/router-re/mgmtd/internal/dpiengine"
@@ -108,11 +107,12 @@ func (s *Server) reconcileDPIEngine() {
 func (s *Server) handleGetDPIEngine(w http.ResponseWriter, r *http.Request) {
 	cfg, cfgErr := loadDPIEngineConfig(s)
 	st := s.dpiEngine.Status()
-	_, statErr := os.Stat("/proc/net/netfilter/nfnetlink_queue")
+	// 已经在跑就一定可用；否则用真实 open/close 探测（模块可自动加载）。
+	kernelAvailable := st.Running || s.dpiEngine.Probe()
 	resp := map[string]interface{}{
 		"config":           cfg,
 		"status":           st,
-		"kernel_available": statErr == nil,
+		"kernel_available": kernelAvailable,
 	}
 	if cfgErr != nil {
 		resp["config_error"] = cfgErr.Error()

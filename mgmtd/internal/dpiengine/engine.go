@@ -146,6 +146,18 @@ func (e *Engine) SetClassifier(fn func([]byte) (string, string, error)) {
 	}
 }
 
+// Probe 用一个临时队列探测内核能力。不能只看 /proc/net/netfilter：
+// nfnetlink_queue 可由 netlink 请求自动加载，进程启动时该文件可能还不存在。
+// 临时队列不下发任何 nft 规则，打开后立即关闭，安全无副作用。
+func (e *Engine) Probe() bool {
+	q, err := e.opener(Config{QueueNum: 65533, MaxQueueLen: 1})
+	if err != nil || q == nil {
+		return false
+	}
+	_ = q.Close()
+	return true
+}
+
 // Tracker 返回共享的流跟踪器。
 func (e *Engine) Tracker() *dpiflow.Tracker { return e.tracker }
 
