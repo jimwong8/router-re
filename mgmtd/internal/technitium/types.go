@@ -11,7 +11,10 @@ package technitium
 type Config struct {
 	// Enabled 控制该模块是否可用（关掉则 API 返回 disabled，不发起请求）。
 	Enabled bool `json:"enabled"`
-	// BaseURL 形如 http://111.230.148.230:16888，不带尾斜杠。
+	// SystemDNSEnabled 控制是否让 router-re 系统主 DNS 全权交给本机 Technitium。
+	// 默认 false；只能由专门的 /system-dns 端点修改，普通连接配置保存不能绕过。
+	SystemDNSEnabled bool `json:"system_dns_enabled"`
+	// BaseURL 形如 http://127.0.0.1:5380，不带尾斜杠。
 	BaseURL string `json:"base_url"`
 	// Username/Password 用于 /api/user/login 换 token。
 	Username string `json:"username"`
@@ -58,9 +61,9 @@ type ServerStatus struct {
 
 // apiResponse 是 Technitium 通用响应外壳：{"status":"ok|error|invalid-token","response":{...},"errorMessage":"..."}
 type apiResponse struct {
-	Status       string          `json:"status"`
-	ErrorMessage string          `json:"errorMessage"`
-	Response     jsonRawMessage  `json:"response"`
+	Status       string         `json:"status"`
+	ErrorMessage string         `json:"errorMessage"`
+	Response     jsonRawMessage `json:"response"`
 }
 
 // jsonRawMessage 是 json.RawMessage 的别名，避免在本文件 import encoding/json 仅为一个类型。

@@ -61,6 +61,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/svcmgr"
 	"github.com/jimwong/router-re/mgmtd/internal/system"
 	"github.com/jimwong/router-re/mgmtd/internal/taskq"
+	"github.com/jimwong/router-re/mgmtd/internal/technitium"
 	"github.com/jimwong/router-re/mgmtd/internal/threat"
 	"github.com/jimwong/router-re/mgmtd/internal/traffic"
 	"github.com/jimwong/router-re/mgmtd/internal/vpn"
@@ -113,6 +114,9 @@ type Server struct {
 	iperfLast iperf.Result
 	// svcMgr manages ssh/telnet/ftp/dnsmasq enable/disable switches.
 	svcMgr *svcmgr.Manager
+	// techSystemDNS 管理系统主 DNS 到本机 Technitium 的接管/回滚（可注入测试）。
+	techSystemDNS     *technitium.SystemDNSManager
+	techSystemDNSOnce sync.Once
 	// taskQ is the background task queue.
 	taskQ *taskq.Queue
 	// accountMgr holds PPPoE/portal billing accounts (P4-2).
@@ -209,27 +213,28 @@ func New(cfg Config) *Server {
 		store = config.NewMockStore()
 	}
 	s := &Server{
-		cfg:          cfg,
-		mux:          http.NewServeMux(),
-		store:        store,
-		storeErr:     storeErr,
-		pppoeUsers:   []pppoe.User{},
-		tm:           auth.NewTokenManager(cfg.SecretKey, 12*time.Hour),
-		cloudMgr:     cloud.NewLegacyManager(),
-		dhcpApplier:  dhcp.NewApplier(),
-		loginLimiter: newLoginLimiter(5, time.Minute),
-		taskQ:        taskq.New(taskStorePath, 2, 50),
-		portalMgr:    portal.NewManager(),
-		statsRing:    loadStatsRing(),
-		aclApplier:   execx.DefaultRunner{},
-		rebootRunner: execx.DefaultRunner{},
-		iperfRunner:  execx.DefaultRunner{},
-		svcMgr:       svcmgr.New(execx.DefaultRunner{}),
-		accountMgr:   account.NewManager(),
-		billingPlans: billing.DefaultPlans(),
-		rbacMgr:      rbac.NewManagerWithFile(cfg.AdminUser, cfg.AdminPassword, cfg.UserFile),
-		threatList:   threat.NewList(),
-		smsStore:     sms.NewMemoryStore(),
+		cfg:           cfg,
+		mux:           http.NewServeMux(),
+		store:         store,
+		storeErr:      storeErr,
+		pppoeUsers:    []pppoe.User{},
+		tm:            auth.NewTokenManager(cfg.SecretKey, 12*time.Hour),
+		cloudMgr:      cloud.NewLegacyManager(),
+		dhcpApplier:   dhcp.NewApplier(),
+		loginLimiter:  newLoginLimiter(5, time.Minute),
+		taskQ:         taskq.New(taskStorePath, 2, 50),
+		portalMgr:     portal.NewManager(),
+		statsRing:     loadStatsRing(),
+		aclApplier:    execx.DefaultRunner{},
+		rebootRunner:  execx.DefaultRunner{},
+		iperfRunner:   execx.DefaultRunner{},
+		svcMgr:        svcmgr.New(execx.DefaultRunner{}),
+		techSystemDNS: technitium.NewSystemDNSManager(execx.DefaultRunner{}),
+		accountMgr:    account.NewManager(),
+		billingPlans:  billing.DefaultPlans(),
+		rbacMgr:       rbac.NewManagerWithFile(cfg.AdminUser, cfg.AdminPassword, cfg.UserFile),
+		threatList:    threat.NewList(),
+		smsStore:      sms.NewMemoryStore(),
 	}
 	s.frp()
 
@@ -269,6 +274,8 @@ func New(cfg Config) *Server {
 		return map[string]any{"slept": p.Seconds}, nil
 	})
 	s.routes()
+	// 启动后恢复持久化的接管状态；默认关闭时清理安装脚本遗留的意外接管。
+	go s.reconcileTechnitiumSystemDNS()
 	// Restore persisted accounts and billing plans (P4-2).
 	s.loadAccounts()
 	s.loadBillingPlans()
@@ -390,8 +397,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/exitpool/refresh", s.auth(s.auditWrap("exitpool.refresh", s.handleRefreshExitPool)))
 	s.mux.HandleFunc("GET /api/v1/exitpool/exits", s.auth(s.handleGetExitPoolExits))
 	s.mux.HandleFunc("GET /api/v1/exitpool/status", s.auth(s.handleGetExitPoolStatus))
-	// Technitium DNS Server（外部 .NET DNS 实例的 HTTP API 桥：只读状态/区/查询日志 + 配置）
-	// 与 internal/dnsproxy（本机 dnsmasq 转发）并存：Technitium 是上游递归/权威服务器。
+	// Technitium DNS Server（本机 .NET DNS 实例：参数/状态/区/日志 + 系统主 DNS 接管）
+	// 与 internal/dnsproxy（本机 dnsmasq 转发）并存；系统主 DNS 接管是独立显式动作。
 	s.mux.HandleFunc("GET /api/v1/technitium", s.auth(s.handleGetTechnitium))
 	s.mux.HandleFunc("POST /api/v1/technitium/config", s.auth(s.auditWrap("technitium.config.save", s.handleSetTechnitium)))
 	s.mux.HandleFunc("POST /api/v1/technitium/refresh", s.auth(s.auditWrap("technitium.refresh", s.handleTechnitiumRefresh)))
@@ -399,6 +406,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/technitium/logs", s.auth(s.handleTechnitiumQueryLogs))
 	s.mux.HandleFunc("GET /api/v1/technitium/settings", s.auth(s.handleTechnitiumSettings))
 	s.mux.HandleFunc("POST /api/v1/technitium/settings", s.auth(s.auditWrap("technitium.settings.set", s.handleSetTechnitiumSettings)))
+	s.mux.HandleFunc("GET /api/v1/technitium/system-dns", s.auth(s.handleGetTechnitiumSystemDNS))
+	s.mux.HandleFunc("POST /api/v1/technitium/system-dns", s.auth(s.auditWrap("technitium.system-dns.set", s.handleSetTechnitiumSystemDNS)))
 	// Tailscale（接系统 tailscaled，只通过 unix socket 下发命令）
 	s.mux.HandleFunc("GET /api/v1/vpn/tailscale/config", s.auth(s.handleGetTailscale))
 	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/config", s.auth(s.auditWrap("vpn.tailscale.save", s.handleSetTailscale)))

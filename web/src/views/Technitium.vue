@@ -40,6 +40,52 @@
       </el-row>
 
       <el-tabs v-model="activeTab">
+        <!-- 系统主 DNS：独立显式开关，默认关闭 -->
+        <el-tab-pane label="系统主 DNS" name="system">
+          <el-alert
+            type="warning" show-icon :closable="false" style="margin-bottom: 14px;"
+            title="手动接管后，router-re 本机所有域名解析都将交给 127.0.0.1:53 的 Technitium；原系统 DNS 会备份，可随时一键恢复。"
+          />
+          <el-form label-width="170px" size="small" style="max-width: 760px;">
+            <el-form-item label="接管系统主 DNS">
+              <el-switch
+                :model-value="systemDNS.enabled"
+                :loading="savingSystemDNS"
+                :disabled="!cfg.enabled || !status.reachable"
+                @change="changeSystemDNS"
+              />
+              <span class="takeover-state" :class="systemDNS.enabled ? 'is-on' : ''">
+                {{ systemDNS.enabled ? '已接管' : '未接管（默认关闭）' }}
+              </span>
+            </el-form-item>
+            <el-form-item v-if="!cfg.enabled || !status.reachable" label="前置条件">
+              <span class="muted">请先确认 Technitium 模块启用且状态在线，才能接管。</span>
+            </el-form-item>
+          </el-form>
+
+          <el-descriptions :column="1" border size="small" style="max-width: 760px; margin-top: 8px;">
+            <el-descriptions-item label="真实运行态">
+              <span :class="systemDNS.status.active ? 'txt-ok' : 'txt-off'">
+                {{ systemDNS.status.active ? '系统 DNS 已指向 Technitium' : '系统 DNS 未接管' }}
+              </span>
+            </el-descriptions-item>
+            <el-descriptions-item label="解析器模式">{{ resolverModeText(systemDNS.status.mode) }}</el-descriptions-item>
+            <el-descriptions-item label="当前 nameserver">
+              {{ (systemDNS.status.nameservers && systemDNS.status.nameservers.join(', ')) || '未知' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="原配置备份">
+              {{ systemDNS.status.original_available ? '已备份，可安全恢复' : '尚未备份（开启时会自动备份）' }}
+            </el-descriptions-item>
+            <el-descriptions-item v-if="systemDNS.status.message" label="状态说明">{{ systemDNS.status.message }}</el-descriptions-item>
+          </el-descriptions>
+
+          <el-alert
+            v-if="systemDNS.status.drift"
+            type="error" show-icon :closable="false" style="max-width: 760px; margin-top: 14px;"
+            title="检测到配置与真实系统不一致：请重新操作开关，让 router-re 恢复一致状态。"
+          />
+        </el-tab-pane>
+
         <!-- DNS 参数：直接设置即生效 -->
         <el-tab-pane label="DNS 参数" name="settings">
           <el-form :model="settings" label-width="150px" size="small" style="max-width: 780px;">
@@ -146,22 +192,39 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 interface TechnitiumStatus { reachable: boolean; version?: string; zone_count?: number; server_domain?: string; error?: string; }
+interface SystemDNSState {
+  enabled: boolean;
+  status: {
+    active: boolean;
+    mode: string;
+    nameservers: string[];
+    original_available: boolean;
+    drift: boolean;
+    message?: string;
+  };
+}
 interface Zone { name: string; type: string; recordCount: number; dnssecSigned: boolean; disabled: boolean; lastModified: string; }
 
 const loading = ref(false);
 const refreshing = ref(false);
 const saving = ref(false);
 const savingSettings = ref(false);
+const savingSystemDNS = ref(false);
 const error = ref('');
 const lastFetch = ref('');
 const password = ref('');
-const activeTab = ref('settings');
+const activeTab = ref('system');
 
 const cfg = reactive({ enabled: false, base_url: 'http://127.0.0.1:5380', username: 'admin', password_set: false, timeout_sec: 8 });
 const status = reactive<TechnitiumStatus>({ reachable: false, zone_count: 0 });
+const systemDNS = reactive<SystemDNSState>({
+  enabled: false,
+  status: { active: false, mode: 'file', nameservers: [], original_available: false, drift: false },
+});
 const zones = ref<Zone[]>([]);
 const settings = reactive({
   forwarders: [] as string[],
@@ -191,6 +254,7 @@ async function load() {
       password_set: !!(data.config?.username && data.config?.base_url),
     });
     Object.assign(status, data.status || { reachable: false });
+    await loadSystemDNS();
     if (cfg.enabled && status.reachable) {
       await Promise.all([loadSettings(), loadZones()]);
     }
@@ -198,6 +262,56 @@ async function load() {
   } catch (e: any) {
     error.value = '加载失败：' + (e?.message || e);
   } finally { loading.value = false; }
+}
+
+function resolverModeText(mode?: string) {
+  if (mode === 'systemd-resolved') return 'systemd-resolved';
+  if (mode === 'unsupported') return '不支持的解析器模式';
+  return '/etc/resolv.conf 文件';
+}
+
+function applySystemDNS(data: any) {
+  systemDNS.enabled = !!data?.enabled;
+  if (data?.status) {
+    Object.assign(systemDNS.status, data.status);
+    systemDNS.status.nameservers = Array.isArray(data.status.nameservers) ? data.status.nameservers : [];
+  }
+}
+
+async function loadSystemDNS() {
+  try {
+    const res = await api.get('/api/v1/technitium/system-dns');
+    applySystemDNS(res.data || res);
+  } catch (e: any) {
+    error.value = '读取系统 DNS 接管状态失败：' + (e?.response?.data?.message || e?.response?.data?.detail || e?.message || e);
+  }
+}
+
+async function changeSystemDNS(val: boolean) {
+  if (val && (!cfg.enabled || !status.reachable)) return;
+  const action = val ? '接管 router-re 系统主 DNS' : '恢复原系统 DNS';
+  const impact = val
+    ? '开启后，本机所有域名解析将交给 Technitium（127.0.0.1:53）。原配置会自动备份，可随时关闭恢复。'
+    : '关闭后，router-re 将恢复接管前的系统 DNS 配置。';
+  try {
+    await ElMessageBox.confirm(impact, action, { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' });
+  } catch {
+    return;
+  }
+  savingSystemDNS.value = true;
+  error.value = '';
+  try {
+    const res = await api.post('/api/v1/technitium/system-dns', { enabled: val, confirm: true });
+    applySystemDNS(res.data || res);
+    ElMessage.success(val ? '已接管系统主 DNS' : '已恢复原系统 DNS');
+    lastFetch.value = new Date().toLocaleString();
+  } catch (e: any) {
+    const msg = e?.response?.data?.message || e?.response?.data?.detail || e?.message || e;
+    ElMessage.error(action + '失败：' + msg);
+    await loadSystemDNS();
+  } finally {
+    savingSystemDNS.value = false;
+  }
 }
 
 async function loadSettings() {
@@ -233,6 +347,7 @@ async function refresh() {
   try {
     const res = await api.post('/api/v1/technitium/refresh');
     Object.assign(status, (res.data || res).status || {});
+    await loadSystemDNS();
     if (status.reachable) await Promise.all([loadSettings(), loadZones()]);
     lastFetch.value = new Date().toLocaleString();
   } catch (e: any) { error.value = '探测失败：' + (e?.message || e); }
@@ -249,7 +364,9 @@ async function saveSettings() {
       set_forwarders: true,
       set_blocking: true,
     };
-    await api.post('/api/v1/technitium/settings', payload);
+    const res = await api.post('/api/v1/technitium/settings', payload);
+    const data = res.data || res;
+    if (data.verify_error) ElMessage.warning('参数已写入，但回读验证失败：' + data.verify_error);
     await loadSettings();
     lastFetch.value = new Date().toLocaleString();
   } catch (e: any) { error.value = '保存 DNS 参数失败：' + (e?.message || e); }
@@ -267,6 +384,7 @@ async function save() {
     Object.assign(status, data.status || {});
     if (data.config) cfg.password_set = !!(data.config.username && data.config.base_url);
     password.value = '';
+    await loadSystemDNS();
     if (status.reachable) await Promise.all([loadSettings(), loadZones()]);
     lastFetch.value = new Date().toLocaleString();
   } catch (e: any) { error.value = '保存失败：' + (e?.message || e); }
@@ -292,4 +410,7 @@ onMounted(load);
 .technitium .fwd-list { display: flex; flex-direction: column; gap: 6px; }
 .technitium .fwd-row { display: flex; gap: 8px; align-items: center; }
 .technitium .hint { margin-left: 12px; color: #909399; font-size: 12px; }
+.technitium .takeover-state { margin-left: 12px; color: #909399; }
+.technitium .takeover-state.is-on { color: #529b2e; font-weight: 600; }
+.technitium .muted { color: #909399; }
 </style>
