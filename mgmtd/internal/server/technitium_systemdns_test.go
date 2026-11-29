@@ -168,8 +168,8 @@ func TestTechnitiumForwarderIPSyntax(t *testing.T) {
 			t.Fatalf("合法转发器应被识别: %s", raw)
 		}
 	}
-	if technitiumForwarderIP("dns.example.com") != nil {
-		t.Fatal("主机名不应被当作 IP 转发器")
+	if technitiumForwarderIP("dns.example.com") != nil || technitiumForwarderIP("1.2.3.4:abc") != nil {
+		t.Fatal("主机名/非法端口不应被当作 IP 转发器")
 	}
 }
 
@@ -194,6 +194,8 @@ func TestTechnitiumCorruptConfigDoesNotTriggerStartupDNSChange(t *testing.T) {
 	}
 	if _, err := s.loadTechnitiumE(); err == nil {
 		t.Fatal("损坏 JSON 必须返回错误")
+	} else if cfg := s.loadTechnitium(); cfg.BaseURL != "http://127.0.0.1:5380" || cfg.Username != "admin" || cfg.TimeoutSec != 8 {
+		t.Fatalf("损坏配置降级也必须应用默认值: %+v", cfg)
 	}
 	s.reconcileTechnitiumSystemDNS()
 	got, _ := os.ReadFile(resolv)

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,8 +41,18 @@ type SystemDNSStatus struct {
 // handler 据此返回 422，而不是把配置/连通性问题误报成 500。
 type PreflightError struct{ Err error }
 
-func (e *PreflightError) Error() string { return e.Err.Error() }
-func (e *PreflightError) Unwrap() error { return e.Err }
+func (e *PreflightError) Error() string {
+	if e == nil || e.Err == nil {
+		return "preflight error"
+	}
+	return e.Err.Error()
+}
+func (e *PreflightError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // SystemDNSManager 管理"系统主 DNS → 本机 Technitium"的接管与回滚。
 //
@@ -64,9 +76,22 @@ type SystemDNSManager struct {
 	mu sync.Mutex
 }
 
+func runnerIsNil(r execx.Runner) bool {
+	if r == nil {
+		return true
+	}
+	v := reflect.ValueOf(r)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 // NewSystemDNSManager 返回生产默认路径的 manager。测试应显式覆盖路径与 ProbeSystem。
 func NewSystemDNSManager(r execx.Runner) *SystemDNSManager {
-	if r == nil {
+	if runnerIsNil(r) {
 		r = execx.DefaultRunner{}
 	}
 	return &SystemDNSManager{
@@ -141,12 +166,19 @@ func ValidateNoLocalForwarders(forwarders []string, localIPs []net.IP) error {
 	return nil
 }
 
+// ParseForwarderIP 供 server 层复用同一套 IP / IP:port 解析规则。
+func ParseForwarderIP(raw string) net.IP { return parseForwarderIP(raw) }
+
 func parseForwarderIP(raw string) net.IP {
 	if ip := net.ParseIP(strings.Trim(raw, "[]")); ip != nil {
 		return ip
 	}
-	host, _, err := net.SplitHostPort(raw)
-	if err != nil {
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || port == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
 		return nil
 	}
 	return net.ParseIP(strings.Trim(host, "[]"))

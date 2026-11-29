@@ -46,7 +46,7 @@ func (s *Server) loadTechnitiumE() (technitium.Config, error) {
 	}
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-			return technitium.Default(), fmt.Errorf("Technitium 配置 JSON 损坏: %w", err)
+			return applyTechnitiumDefaults(technitium.Default()), fmt.Errorf("Technitium 配置 JSON 损坏: %w", err)
 		}
 	}
 	return applyTechnitiumDefaults(cfg), nil
@@ -57,7 +57,7 @@ func (s *Server) loadTechnitium() technitium.Config {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
 		log.Printf("technitium: %v", err)
-		return technitium.Default()
+		return applyTechnitiumDefaults(technitium.Default())
 	}
 	return cfg
 }
@@ -71,17 +71,9 @@ func (s *Server) saveTechnitium(cfg technitium.Config) error {
 	return s.store.Set(technitiumStoreSection, technitiumStoreKey, string(b))
 }
 
-// technitiumForwarderIP 正确识别裸 IPv4/IPv6、[IPv6] 和 IP:port，避免用
-// strings.LastIndex(":") 把合法 IPv6 截断。
+// technitiumForwarderIP 复用 technitium 包同一套解析规则，避免两处校验漂移。
 func technitiumForwarderIP(raw string) net.IP {
-	if ip := net.ParseIP(strings.Trim(raw, "[]")); ip != nil {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(raw)
-	if err != nil {
-		return nil
-	}
-	return net.ParseIP(strings.Trim(host, "[]"))
+	return technitium.ParseForwarderIP(raw)
 }
 
 // validateTechnitiumBaseURL 只放行 http/https 且必须有 host，防 SSRF 到 file:// 之类。

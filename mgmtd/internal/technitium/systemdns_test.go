@@ -74,13 +74,31 @@ func TestIsLocalBaseURL(t *testing.T) {
 
 func TestValidateNoLocalForwarders(t *testing.T) {
 	local := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("10.100.1.132"), net.ParseIP("::1")}
-	for _, f := range []string{"127.0.0.1", "127.0.0.1:53", "::1", "[::1]:53", "10.100.1.132", "10.100.1.132:5353", "0.0.0.0", "dns.example.com"} {
+	for _, f := range []string{"127.0.0.1", "127.0.0.1:53", "::1", "[::1]:53", "10.100.1.132", "10.100.1.132:5353", "0.0.0.0", "dns.example.com", "1.2.3.4:abc", "1.2.3.4:0", "1.2.3.4:65536"} {
 		if err := ValidateNoLocalForwarders([]string{f}, local); err == nil {
 			t.Fatalf("应拒绝危险/非法转发器: %s", f)
 		}
 	}
 	if err := ValidateNoLocalForwarders([]string{"223.5.5.5", "119.29.29.29:53", "2001:4860:4860::8888"}, local); err != nil {
 		t.Fatalf("合法上游不应被拒绝: %v", err)
+	}
+}
+
+func TestPreflightErrorNilSafe(t *testing.T) {
+	var e *PreflightError
+	if e.Error() == "" {
+		t.Fatal("nil PreflightError 应返回非空错误文案")
+	}
+	if (&PreflightError{}).Error() == "" {
+		t.Fatal("空 Err 的 PreflightError 应返回非空错误文案")
+	}
+}
+
+func TestNewSystemDNSManagerReplacesTypedNilRunner(t *testing.T) {
+	var r *systemDNSFakeRunner
+	m := NewSystemDNSManager(r)
+	if runnerIsNil(m.Runner) {
+		t.Fatal("typed-nil runner 应被替换为 DefaultRunner")
 	}
 }
 
