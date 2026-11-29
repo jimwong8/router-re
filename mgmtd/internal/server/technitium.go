@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,11 +14,23 @@ import (
 const technitiumStoreSection = "technitium"
 const technitiumStoreKey = "config"
 
+// DefaultLocalBaseURL 是本机 Technitium 实例的默认 API 地址（install.sh 默认 5380）。
+const DefaultLocalBaseURL = "http://127.0.0.1:5380"
+
 // loadTechnitium 读取持久化的 Technitium 配置（未配置时返回默认）。
+//
+// 关键：默认值指向本机 127.0.0.1:5380 —— 这个模块是"路由系统里的本地 DNS"，
+// 不是远程桥接。除非运维显式改 base_url 指向别处，否则管的永远是本机实例。
 func (s *Server) loadTechnitium() technitium.Config {
 	cfg := technitium.Default()
 	if raw, _ := s.store.Get(technitiumStoreSection, technitiumStoreKey); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = DefaultLocalBaseURL
+	}
+	if cfg.Username == "" {
+		cfg.Username = "admin"
 	}
 	return cfg
 }
@@ -162,4 +175,67 @@ func (s *Server) handleTechnitiumQueryLogs(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"response": json.RawMessage(logs)})
+}
+
+// handleTechnitiumSettings 读取本机 Technitium 的 DNS 参数（转发器/缓存/拦截）。
+func (s *Server) handleTechnitiumSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := s.loadTechnitium()
+	if !cfg.Enabled {
+		writeJSON(w, 409, errBody(10248, "technitium not enabled", "enable the module first"))
+		return
+	}
+	client := technitium.NewClient(cfg)
+	st, err := client.GetSettings()
+	if err != nil {
+		writeJSON(w, 502, errBody(10249, "settings/get failed", err.Error()))
+		return
+	}
+	writeJSON(w, 200, map[string]interface{}{"settings": st})
+}
+
+// handleSetTechnitiumSettings 直接修改本机 Technitium 的 DNS 参数并生效。
+// 只下发前端提交的字段，不覆盖服务端其它 100+ 项设置。
+func (s *Server) handleSetTechnitiumSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := s.loadTechnitium()
+	if !cfg.Enabled {
+		writeJSON(w, 409, errBody(10250, "technitium not enabled", "enable the module first"))
+		return
+	}
+	var req struct {
+		technitium.Settings
+		// 显式开关：前端是否本次要改转发器 / 拦截（避免误清空）
+		SetForwarders bool `json:"set_forwarders"`
+		SetBlocking   bool `json:"set_blocking"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, errBody(10251, "invalid body", err.Error()))
+		return
+	}
+	// 转发器格式校验：每项必须是合法 IP 或 IP:port
+	for _, f := range req.Settings.Forwarders {
+		if f == "" {
+			continue
+		}
+		host := f
+		if i := strings.LastIndex(f, ":"); i > 0 && !strings.Contains(f[i+1:], "]") {
+			host = f[:i]
+		}
+		host = strings.Trim(host, "[]")
+		if net.ParseIP(host) == nil {
+			writeJSON(w, 422, errBody(10252, "invalid forwarder", f+" 不是合法 IP"))
+			return
+		}
+	}
+	client := technitium.NewClient(cfg)
+	if err := client.UpdateSettings(req.Settings, req.SetForwarders, req.SetBlocking); err != nil {
+		writeJSON(w, 502, errBody(10253, "settings/set failed", err.Error()))
+		return
+	}
+	// 回读确认真正生效
+	got, gerr := client.GetSettings()
+	resp := map[string]interface{}{"saved": true}
+	if gerr == nil {
+		resp["settings"] = got
+	}
+	writeJSON(w, 200, resp)
 }

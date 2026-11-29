@@ -3,7 +3,7 @@
     <el-card shadow="never">
       <template #header>
         <div class="header">
-          <span>Technitium DNS Server</span>
+          <span>Technitium DNS（本机 DNS 服务）</span>
           <div class="actions">
             <el-button size="small" :loading="loading" @click="load">刷新</el-button>
             <el-button size="small" type="primary" :loading="refreshing" :disabled="!cfg.enabled" @click="refresh">
@@ -16,7 +16,7 @@
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" style="margin-bottom: 12px;" />
       <el-alert
         v-else-if="cfg.enabled && !status.reachable"
-        :title="'连不上 Technitium：' + (status.error || '未知错误')"
+        :title="'连不上本机 Technitium：' + (status.error || '未知错误') + '（确认 dns 服务在跑）'"
         type="warning" show-icon :closable="false" style="margin-bottom: 12px;"
       />
 
@@ -31,62 +31,112 @@
             </div>
           </div>
         </el-col>
+        <el-col :span="6"><el-statistic title="版本" :value="status.version || '-'" /></el-col>
+        <el-col :span="6"><el-statistic title="权威区数量" :value="status.zone_count ?? 0" /></el-col>
         <el-col :span="6">
-          <el-statistic title="版本" :value="status.version || '-'" />
-        </el-col>
-        <el-col :span="6">
-          <el-statistic title="权威区数量" :value="status.zone_count ?? 0" />
-        </el-col>
-        <el-col :span="6">
-          <el-statistic title="实例域名" :value="status.server_domain || '-'" />
+          <el-statistic title="DNS 监听" :value="(settings.local_endpoints && settings.local_endpoints.length ? settings.local_endpoints.join(', ') : '0.0.0.0:53')" />
         </el-col>
       </el-row>
 
-      <el-form :model="cfg" label-width="120px" size="small">
-        <el-form-item label="启用">
-          <el-switch v-model="cfg.enabled" />
-        </el-form-item>
-        <el-form-item label="API 地址">
-          <el-input v-model="cfg.base_url" placeholder="http://111.230.148.230:16888" />
-        </el-form-item>
-        <el-form-item label="用户名">
-          <el-input v-model="cfg.username" placeholder="admin" />
-        </el-form-item>
-        <el-form-item label="密码">
-          <el-input
-            v-model="password" type="password" show-password
-            :placeholder="cfg.password_set ? '已设置（留空保持不变）' : '输入密码'"
-          />
-        </el-form-item>
-        <el-form-item label="超时(秒)">
-          <el-input-number v-model="cfg.timeout_sec" :min="3" :max="60" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" size="small" :loading="saving" @click="save">保存并探测</el-button>
-        </el-form-item>
-      </el-form>
+      <el-tabs v-model="activeTab">
+        <!-- DNS 参数：直接设置即生效 -->
+        <el-tab-pane label="DNS 参数" name="settings">
+          <el-form :model="settings" label-width="150px" size="small" style="max-width: 780px;">
+            <el-divider content-position="left">上游转发器（留空=内置递归）</el-divider>
+            <el-form-item label="转发器">
+              <div class="fwd-list">
+                <div v-for="(f, i) in settings.forwarders" :key="i" class="fwd-row">
+                  <el-input v-model="settings.forwarders[i]" placeholder="1.1.1.1 或 1.1.1.1:53" style="width: 260px;" />
+                  <el-button size="small" type="danger" @click="settings.forwarders.splice(i, 1)">删除</el-button>
+                </div>
+                <el-button size="small" @click="settings.forwarders.push('')">添加转发器</el-button>
+              </div>
+            </el-form-item>
+            <el-form-item label="转发协议">
+              <el-select v-model="settings.forwarder_protocol" style="width: 200px;">
+                <el-option label="UDP" value="Udp" />
+                <el-option label="TCP" value="Tcp" />
+                <el-option label="TLS (DoT)" value="Tls" />
+                <el-option label="HTTPS (DoH)" value="Https" />
+                <el-option label="QUIC (DoQ)" value="Quic" />
+              </el-select>
+            </el-form-item>
 
-      <el-divider>权威区</el-divider>
-      <el-table :data="zones" border size="small" style="width: 100%;" empty-text="暂无权威区（纯递归实例属正常）">
-        <el-table-column prop="name" label="区名" min-width="180" />
-        <el-table-column prop="type" label="类型" width="110" />
-        <el-table-column prop="recordCount" label="记录数" width="90" align="center" />
-        <el-table-column label="DNSSEC" width="90" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.dnssecSigned ? 'success' : 'info'" size="small">
-              {{ row.dnssecSigned ? '已签' : '未签' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="90" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.disabled ? 'info' : 'success'" size="small">
-              {{ row.disabled ? '停用' : '启用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="lastModified" label="最后修改" min-width="160" />
-      </el-table>
+            <el-divider content-position="left">缓存与校验</el-divider>
+            <el-form-item label="缓存最大条目">
+              <el-input-number v-model="settings.cache_maximum_entries" :min="0" :max="1000000" :step="1000" />
+            </el-form-item>
+            <el-form-item label="缓存最小 TTL(秒)">
+              <el-input-number v-model="settings.cache_minimum_record_ttl" :min="0" :max="86400" />
+            </el-form-item>
+            <el-form-item label="缓存最大 TTL(秒)">
+              <el-input-number v-model="settings.cache_maximum_record_ttl" :min="60" :max="604800" :step="3600" />
+            </el-form-item>
+            <el-form-item label="DNSSEC 校验"><el-switch v-model="settings.dnssec_validation" /></el-form-item>
+            <el-form-item label="允许递归查询"><el-switch v-model="settings.recursion_desired" /></el-form-item>
+            <el-form-item label="过期缓存兜底(serve-stale)"><el-switch v-model="settings.serve_stale" /></el-form-item>
+
+            <el-divider content-position="left">广告 / 域名拦截</el-divider>
+            <el-form-item label="启用拦截"><el-switch v-model="settings.enable_blocking" /></el-form-item>
+            <el-form-item label="拦截列表 URL">
+              <div class="fwd-list">
+                <div v-for="(u, i) in settings.block_list_urls" :key="i" class="fwd-row">
+                  <el-input v-model="settings.block_list_urls[i]" placeholder="https://.../hosts.txt" style="width: 520px;" />
+                  <el-button size="small" type="danger" @click="settings.block_list_urls.splice(i, 1)">删除</el-button>
+                </div>
+                <el-button size="small" @click="settings.block_list_urls.push('')">添加列表</el-button>
+              </div>
+            </el-form-item>
+            <el-form-item label="列表更新间隔(小时)">
+              <el-input-number v-model="settings.block_list_update_interval_hrs" :min="1" :max="168" />
+            </el-form-item>
+
+            <el-form-item>
+              <el-button type="primary" :loading="savingSettings" @click="saveSettings">保存 DNS 参数并生效</el-button>
+              <span class="hint">保存后立即作用于本机 53 端口的 DNS 服务</span>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+
+        <!-- 连接配置 -->
+        <el-tab-pane label="连接配置" name="conn">
+          <el-form :model="cfg" label-width="120px" size="small" style="max-width: 620px;">
+            <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px;"
+              title="默认管理本机实例（127.0.0.1:5380）。仅当 Technitium 跑在别处时才改地址。" />
+            <el-form-item label="启用模块"><el-switch v-model="cfg.enabled" /></el-form-item>
+            <el-form-item label="API 地址"><el-input v-model="cfg.base_url" placeholder="http://127.0.0.1:5380" /></el-form-item>
+            <el-form-item label="用户名"><el-input v-model="cfg.username" placeholder="admin" /></el-form-item>
+            <el-form-item label="密码">
+              <el-input v-model="password" type="password" show-password
+                :placeholder="cfg.password_set ? '已设置（留空保持不变）' : '输入密码（首次安装默认 admin）'" />
+            </el-form-item>
+            <el-form-item label="超时(秒)"><el-input-number v-model="cfg.timeout_sec" :min="3" :max="60" /></el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="saving" @click="save">保存并探测</el-button>
+            </el-form-item>
+          </el-form>
+        </el-tab-pane>
+
+        <!-- 权威区 -->
+        <el-tab-pane label="权威区" name="zones">
+          <el-table :data="zones" border size="small" style="width: 100%;" empty-text="暂无权威区（纯递归实例属正常）">
+            <el-table-column prop="name" label="区名" min-width="180" />
+            <el-table-column prop="type" label="类型" width="110" />
+            <el-table-column prop="recordCount" label="记录数" width="90" align="center" />
+            <el-table-column label="DNSSEC" width="90" align="center">
+              <template #default="{ row }">
+                <el-tag :type="row.dnssecSigned ? 'success' : 'info'" size="small">{{ row.dnssecSigned ? '已签' : '未签' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90" align="center">
+              <template #default="{ row }">
+                <el-tag :type="row.disabled ? 'info' : 'success'" size="small">{{ row.disabled ? '停用' : '启用' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="lastModified" label="最后修改" min-width="160" />
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
 
       <div v-if="lastFetch" class="foot">上次拉取：{{ lastFetch }}</div>
     </el-card>
@@ -97,148 +147,142 @@
 import { ref, reactive, onMounted } from 'vue';
 import api from '../api';
 
-interface TechnitiumStatus {
-  reachable: boolean;
-  version?: string;
-  zone_count?: number;
-  server_domain?: string;
-  error?: string;
-}
-interface Zone {
-  name: string;
-  type: string;
-  recordCount: number;
-  dnssecSigned: boolean;
-  disabled: boolean;
-  lastModified: string;
-}
+interface TechnitiumStatus { reachable: boolean; version?: string; zone_count?: number; server_domain?: string; error?: string; }
+interface Zone { name: string; type: string; recordCount: number; dnssecSigned: boolean; disabled: boolean; lastModified: string; }
 
 const loading = ref(false);
 const refreshing = ref(false);
 const saving = ref(false);
+const savingSettings = ref(false);
 const error = ref('');
 const lastFetch = ref('');
 const password = ref('');
+const activeTab = ref('settings');
 
-const cfg = reactive({
-  enabled: false,
-  base_url: '',
-  username: '',
-  password_set: false,
-  timeout_sec: 8,
-});
+const cfg = reactive({ enabled: false, base_url: 'http://127.0.0.1:5380', username: 'admin', password_set: false, timeout_sec: 8 });
 const status = reactive<TechnitiumStatus>({ reachable: false, zone_count: 0 });
 const zones = ref<Zone[]>([]);
+const settings = reactive({
+  forwarders: [] as string[],
+  forwarder_protocol: 'Udp',
+  dnssec_validation: true,
+  recursion_desired: true,
+  cache_maximum_entries: 10000,
+  cache_minimum_record_ttl: 0,
+  cache_maximum_record_ttl: 604800,
+  serve_stale: true,
+  enable_blocking: false,
+  block_list_urls: [] as string[],
+  block_list_update_interval_hrs: 24,
+  local_endpoints: [] as string[],
+});
 
 async function load() {
-  loading.value = true;
-  error.value = '';
+  loading.value = true; error.value = '';
   try {
     const res = await api.get('/api/v1/technitium');
     const data = res.data || res;
     Object.assign(cfg, {
       enabled: data.config?.enabled ?? false,
-      base_url: data.config?.base_url ?? '',
-      username: data.config?.username ?? '',
+      base_url: data.config?.base_url || 'http://127.0.0.1:5380',
+      username: data.config?.username || 'admin',
       timeout_sec: data.config?.timeout_sec ?? 8,
       password_set: !!(data.config?.username && data.config?.base_url),
     });
     Object.assign(status, data.status || { reachable: false });
     if (cfg.enabled && status.reachable) {
-      await loadZones();
-    } else {
-      zones.value = [];
+      await Promise.all([loadSettings(), loadZones()]);
     }
     lastFetch.value = new Date().toLocaleString();
   } catch (e: any) {
     error.value = '加载失败：' + (e?.message || e);
-  } finally {
-    loading.value = false;
-  }
+  } finally { loading.value = false; }
+}
+
+async function loadSettings() {
+  try {
+    const res = await api.get('/api/v1/technitium/settings');
+    const s = (res.data || res).settings;
+    if (s) {
+      Object.assign(settings, {
+        forwarders: s.forwarders || [],
+        forwarder_protocol: s.forwarder_protocol || 'Udp',
+        dnssec_validation: !!s.dnssec_validation,
+        recursion_desired: s.recursion_desired !== false,
+        cache_maximum_entries: s.cache_maximum_entries ?? 10000,
+        cache_minimum_record_ttl: s.cache_minimum_record_ttl ?? 0,
+        cache_maximum_record_ttl: s.cache_maximum_record_ttl ?? 604800,
+        serve_stale: s.serve_stale !== false,
+        enable_blocking: !!s.enable_blocking,
+        block_list_urls: s.block_list_urls || [],
+        block_list_update_interval_hrs: s.block_list_update_interval_hrs ?? 24,
+        local_endpoints: s.local_endpoints || [],
+      });
+    }
+  } catch (e: any) { error.value = '读取 DNS 参数失败：' + (e?.message || e); }
 }
 
 async function loadZones() {
-  try {
-    const res = await api.get('/api/v1/technitium/zones');
-    const data = res.data || res;
-    zones.value = data.zones || [];
-  } catch (e: any) {
-    zones.value = [];
-    error.value = '区列表加载失败：' + (e?.message || e);
-  }
+  try { zones.value = ((await api.get('/api/v1/technitium/zones')).data || {}).zones || []; }
+  catch { zones.value = []; }
 }
 
 async function refresh() {
-  refreshing.value = true;
-  error.value = '';
+  refreshing.value = true; error.value = '';
   try {
     const res = await api.post('/api/v1/technitium/refresh');
-    const data = res.data || res;
-    Object.assign(status, data.status || {});
-    if (status.reachable) await loadZones();
+    Object.assign(status, (res.data || res).status || {});
+    if (status.reachable) await Promise.all([loadSettings(), loadZones()]);
     lastFetch.value = new Date().toLocaleString();
-  } catch (e: any) {
-    error.value = '探测失败：' + (e?.message || e);
-  } finally {
-    refreshing.value = false;
-  }
+  } catch (e: any) { error.value = '探测失败：' + (e?.message || e); }
+  finally { refreshing.value = false; }
+}
+
+async function saveSettings() {
+  savingSettings.value = true; error.value = '';
+  try {
+    const payload = {
+      ...settings,
+      forwarders: settings.forwarders.filter((f) => f.trim() !== ''),
+      block_list_urls: settings.block_list_urls.filter((u) => u.trim() !== ''),
+      set_forwarders: true,
+      set_blocking: true,
+    };
+    await api.post('/api/v1/technitium/settings', payload);
+    await loadSettings();
+    lastFetch.value = new Date().toLocaleString();
+  } catch (e: any) { error.value = '保存 DNS 参数失败：' + (e?.message || e); }
+  finally { savingSettings.value = false; }
 }
 
 async function save() {
-  saving.value = true;
-  error.value = '';
+  saving.value = true; error.value = '';
   try {
     const res = await api.post('/api/v1/technitium/config', {
-      enabled: cfg.enabled,
-      base_url: cfg.base_url,
-      username: cfg.username,
-      password: password.value,
-      timeout_sec: cfg.timeout_sec,
+      enabled: cfg.enabled, base_url: cfg.base_url, username: cfg.username,
+      password: password.value, timeout_sec: cfg.timeout_sec,
     });
     const data = res.data || res;
     Object.assign(status, data.status || {});
-    if (data.config) {
-      cfg.password_set = !!(data.config.username && data.config.base_url);
-    }
+    if (data.config) cfg.password_set = !!(data.config.username && data.config.base_url);
     password.value = '';
-    if (status.reachable) await loadZones();
+    if (status.reachable) await Promise.all([loadSettings(), loadZones()]);
     lastFetch.value = new Date().toLocaleString();
-  } catch (e: any) {
-    error.value = '保存失败：' + (e?.message || e);
-  } finally {
-    saving.value = false;
-  }
+  } catch (e: any) { error.value = '保存失败：' + (e?.message || e); }
+  finally { saving.value = false; }
 }
 
 onMounted(load);
 </script>
 
 <style scoped>
-.technitium .header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.technitium .actions {
-  display: flex;
-  gap: 8px;
-}
-.technitium .foot {
-  margin-top: 12px;
-  color: #888;
-  font-size: 12px;
-}
-.technitium .stat-box {
-  display: flex;
-  flex-direction: column;
-}
-.technitium .stat-title {
-  color: var(--el-text-color-secondary);
-  font-size: 14px;
-  margin-bottom: 6px;
-}
-.technitium .stat-value {
-  font-size: 22px;
-  line-height: 1.2;
-}
+.technitium .header { display: flex; justify-content: space-between; align-items: center; }
+.technitium .actions { display: flex; gap: 8px; }
+.technitium .foot { margin-top: 12px; color: #888; font-size: 12px; }
+.technitium .stat-box { display: flex; flex-direction: column; }
+.technitium .stat-title { color: var(--el-text-color-secondary); font-size: 14px; margin-bottom: 6px; }
+.technitium .stat-value { font-size: 22px; line-height: 1.2; }
+.technitium .fwd-list { display: flex; flex-direction: column; gap: 6px; }
+.technitium .fwd-row { display: flex; gap: 8px; align-items: center; }
+.technitium .hint { margin-left: 12px; color: #909399; font-size: 12px; }
 </style>

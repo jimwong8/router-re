@@ -397,6 +397,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/technitium/refresh", s.auth(s.auditWrap("technitium.refresh", s.handleTechnitiumRefresh)))
 	s.mux.HandleFunc("GET /api/v1/technitium/zones", s.auth(s.handleTechnitiumZones))
 	s.mux.HandleFunc("GET /api/v1/technitium/logs", s.auth(s.handleTechnitiumQueryLogs))
+	s.mux.HandleFunc("GET /api/v1/technitium/settings", s.auth(s.handleTechnitiumSettings))
+	s.mux.HandleFunc("POST /api/v1/technitium/settings", s.auth(s.auditWrap("technitium.settings.set", s.handleSetTechnitiumSettings)))
 	// Tailscale（接系统 tailscaled，只通过 unix socket 下发命令）
 	s.mux.HandleFunc("GET /api/v1/vpn/tailscale/config", s.auth(s.handleGetTailscale))
 	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/config", s.auth(s.auditWrap("vpn.tailscale.save", s.handleSetTailscale)))
