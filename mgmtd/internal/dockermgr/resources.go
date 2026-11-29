@@ -530,13 +530,140 @@ func (m *Manager) ComposeProjects() ([]ComposeProject, error) {
 	return items, nil
 }
 
-// ComposeAction runs up/down/restart/logs for a whitelisted project directory.
+type ComposeStatus struct {
+	Project    string `json:"project"`
+	Services   int    `json:"services"`
+	Containers int    `json:"containers"`
+	Running    int    `json:"running"`
+	State      string `json:"state"`
+	File       string `json:"file"`
+}
+
+func countLines(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// ComposeStatus returns service/container/running counts for one project.
+func (m *Manager) ComposeStatus(project string) (ComposeStatus, error) {
+	var st ComposeStatus
+	file, err := m.composeFile(project)
+	if err != nil {
+		return st, err
+	}
+	services, err := m.runCompose("8s", "-f", file, "-p", project, "ps", "--services")
+	if err != nil {
+		return st, err
+	}
+	containers, err := m.runCompose("8s", "-f", file, "-p", project, "ps", "-q")
+	if err != nil {
+		return st, err
+	}
+	running, err := m.runCompose("8s", "-f", file, "-p", project, "ps", "--filter", "status=running", "-q")
+	if err != nil {
+		return st, err
+	}
+	st = ComposeStatus{Project: project, Services: countLines(services), Containers: countLines(containers), Running: countLines(running), File: file}
+	if st.Running > 0 {
+		st.State = "running"
+	} else if st.Containers > 0 {
+		st.State = "stopped"
+	} else {
+		st.State = "created"
+	}
+	return st, nil
+}
+
+// GetComposeProject returns the YAML for a registered project.
+func (m *Manager) GetComposeProject(project string) (string, string, error) {
+	file, err := m.composeFile(project)
+	if err != nil {
+		return "", "", err
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", "", err
+	}
+	return file, string(b), nil
+}
+
+func (m *Manager) composeFile(project string) (string, error) {
+	if !networkNamePattern.MatchString(project) {
+		return "", errors.New("invalid compose project")
+	}
+	for _, root := range composeRoots {
+		for _, fn := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
+			p := filepath.Join(root, project, fn)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				return p, nil
+			}
+		}
+	}
+	return "", errors.New("compose project not found")
+}
+
+// SaveComposeProject creates or edits a whitelisted Compose project YAML.
+func (m *Manager) SaveComposeProject(project, yaml string, create bool) (string, error) {
+	if !networkNamePattern.MatchString(project) {
+		return "", errors.New("invalid compose project")
+	}
+	if len(yaml) == 0 || len(yaml) > 256*1024 {
+		return "", errors.New("compose yaml must be 1..256KiB")
+	}
+	if !strings.Contains(yaml, "services:") {
+		return "", errors.New("compose yaml must contain services:")
+	}
+	var dir, file string
+	if create {
+		if _, err := m.composeFile(project); err == nil {
+			return "", errors.New("compose project already exists")
+		}
+		createRoot := "/srv/docker"
+		if len(composeRoots) > 0 {
+			createRoot = composeRoots[0]
+		}
+		dir = filepath.Join(createRoot, project)
+		file = filepath.Join(dir, "docker-compose.yml")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	} else {
+		var err error
+		file, err = m.composeFile(project)
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Dir(file)
+	}
+	tmp := filepath.Join(dir, ".docker-compose.yml.tmp")
+	if err := os.WriteFile(tmp, []byte(yaml), 0o600); err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp)
+	if _, err := m.runCompose("15s", "-f", tmp, "-p", project, "config", "-q"); err != nil {
+		return "", fmt.Errorf("compose validation failed: %w", err)
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(file, 0o644); err != nil {
+		return "", err
+	}
+	return file, nil
+}
+
+// ComposeAction runs lifecycle actions for a whitelisted project directory.
 func (m *Manager) ComposeAction(project, action string, confirm bool) (string, error) {
 	if !networkNamePattern.MatchString(project) {
 		return "", errors.New("invalid compose project")
 	}
 	switch action {
-	case "up", "down", "restart", "logs":
+	case "up", "down", "restart", "stop", "pull", "logs":
 	default:
 		return "", errors.New("invalid compose action")
 	}
@@ -572,6 +699,11 @@ func (m *Manager) ComposeAction(project, action string, confirm bool) (string, e
 		args = append(args, "down")
 	case "restart":
 		args = append(args, "restart")
+	case "stop":
+		args = append(args, "stop")
+	case "pull":
+		args = append(args, "pull")
+		timeout = "180s"
 	case "logs":
 		args = append(args, "logs", "--tail", "200")
 		timeout = "8s"

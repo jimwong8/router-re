@@ -47,6 +47,12 @@ EXPECTED_422 = {
     "/api/v1/lb/preview",       # 没有 enabled 成员时无法选路
 }
 
+# 缺少必填 query 参数时 400 是正确语义，不是接口故障。
+EXPECTED_400 = {
+    "/api/v1/docker/compose/status",  # 必须指定 project
+    "/api/v1/docker/compose/project", # 必须指定 project
+}
+
 # 参数指向“不存在的对象”时 404 是正确语义，不是接口故障。
 EXPECTED_404 = {
     "/api/v1/objects/groups/nft",   # 默认 name 不存在
@@ -139,6 +145,9 @@ def main() -> int:
         status, body, elapsed = call(method, url, token=token)
         if status == 422 and path in EXPECTED_422:
             print(f"{'SKIP':<6} {status:<6} {elapsed:>6.2f}s {path}  (缺前置条件，拒绝正确)")
+            continue
+        if status == 400 and path in EXPECTED_400:
+            print(f"{'SKIP':<6} {status:<6} {elapsed:>6.2f}s {path}  (缺少 project 参数，拒绝正确)")
             continue
         if status == 404 and path in EXPECTED_404:
             print(f"{'SKIP':<6} {status:<6} {elapsed:>6.2f}s {path}  (对象不存在，404 正确)")

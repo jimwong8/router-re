@@ -180,16 +180,30 @@
         <el-tab-pane label="Compose 项目" name="compose">
           <div class="toolbar">
             <span class="muted">已登记项目 {{ composeProjects.length }}（目录白名单：/srv/docker、/opt/docker、/var/lib/docker-projects）</span>
-            <el-button size="small" :loading="listLoading" @click="loadCompose">刷新</el-button>
+            <div>
+              <el-button size="small" type="primary" @click="openComposeEditor()">新建项目</el-button>
+              <el-button size="small" :loading="listLoading" @click="loadCompose">刷新</el-button>
+            </div>
           </div>
           <el-table :data="composeProjects" v-loading="listLoading" stripe border style="width:100%">
             <el-table-column prop="name" label="项目" min-width="160" />
-            <el-table-column prop="file" label="Compose 文件" min-width="360" show-overflow-tooltip />
-            <el-table-column label="操作" width="280" fixed="right">
+            <el-table-column label="状态" width="170">
+              <template #default="{ row }">
+                <el-tag :type="composeStatuses[row.name]?.state === 'running' ? 'success' : composeStatuses[row.name]?.state === 'stopped' ? 'warning' : 'info'" size="small">
+                  {{ composeStatuses[row.name]?.state || '加载中' }}
+                </el-tag>
+                <span class="muted" style="margin-left:6px">{{ composeStatuses[row.name]?.running || 0 }}/{{ composeStatuses[row.name]?.containers || 0 }} 运行</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="file" label="Compose 文件" min-width="300" show-overflow-tooltip />
+            <el-table-column label="操作" width="430" fixed="right">
               <template #default="{ row }">
                 <el-button link type="success" size="small" :loading="busyId === row.name" @click="composeAction(row, 'up')">启动</el-button>
                 <el-button link type="primary" size="small" :loading="busyId === row.name" @click="composeAction(row, 'restart')">重启</el-button>
+                <el-button link type="warning" size="small" :loading="busyId === row.name" @click="composeUpdate(row)">拉取并更新</el-button>
+                <el-button link type="info" size="small" :loading="busyId === row.name" @click="composeAction(row, 'stop')">停止</el-button>
                 <el-button link type="info" size="small" :loading="busyId === row.name" @click="composeAction(row, 'logs')">日志</el-button>
+                <el-button link type="primary" size="small" @click="openComposeEditor(row)">编辑</el-button>
                 <el-button link type="danger" size="small" :loading="busyId === row.name" @click="composeAction(row, 'down')">关闭并删除</el-button>
               </template>
             </el-table-column>
@@ -265,6 +279,27 @@
       </div>
       <pre class="pre-box logs-box" style="margin-top:10px">{{ execOutput || '执行后在这里显示输出' }}</pre>
     </el-dialog>
+    <el-dialog v-model="composeEditorDialog" :title="composeEditor.create ? '新建 Compose 项目' : `编辑 Compose - ${composeEditor.project}`" width="820px">
+      <el-form label-width="90px">
+        <el-form-item label="项目名">
+          <el-input v-model="composeEditor.project" :disabled="!composeEditor.create" placeholder="my-app" />
+        </el-form-item>
+        <el-form-item label="目录">
+          <span class="muted">{{ composeEditor.file || '/srv/docker/<项目名>/docker-compose.yml（保存时校验）' }}</span>
+        </el-form-item>
+        <el-form-item label="YAML">
+          <el-input v-model="composeEditor.yaml" type="textarea" :rows="16" class="yaml-editor" placeholder="services:
+  web:
+    image: nginx:alpine" />
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" :closable="false" title="保存前会执行 docker-compose config -q 校验；只允许写入 /srv/docker 与既有白名单项目。" />
+      <template #footer>
+        <el-button @click="composeEditorDialog = false">取消</el-button>
+        <el-button type="primary" :loading="busy" :disabled="!composeEditor.project.trim() || !composeEditor.yaml.trim()" @click="saveComposeEditor">保存</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="createContainerDialog" title="创建容器" width="760px" @close="createContainerForm = { name: '', image: 'busybox:latest', command: 'sleep 3600', ports: '', env: '', volumes: '', restart: 'no' }">
       <el-form label-width="100px">
         <el-form-item label="镜像"><el-input v-model="createContainerForm.image" placeholder="busybox:latest" /></el-form-item>
@@ -327,6 +362,7 @@ interface Network { id: string; name: string; driver: string; scope: string; cre
 interface Volume { name: string; driver: string; mountpoint: string; }
 interface DiskUsage { type: string; total_count: string; active: string; size: string; reclaimable: string; }
 interface ComposeProject { name: string; file: string; }
+interface ComposeStatus { project: string; services: number; containers: number; running: number; state: string; file: string; }
 interface ContainerStats { cpu_perc: string; mem_usage: string; mem_perc: string; net_io: string; block_io: string; pids: string; }
 
 const status = ref<DockerStatus | null>(null);
@@ -348,6 +384,9 @@ const pullRef = ref('');
 const networkDialog = ref(false);
 const networkForm = ref({ name: '', driver: 'bridge' });
 const composeProjects = ref<ComposeProject[]>([]);
+const composeStatuses = ref<Record<string, ComposeStatus>>({});
+const composeEditorDialog = ref(false);
+const composeEditor = ref({ project: '', yaml: '', create: true, file: '' });
 const currentContainer = ref<Container | null>(null);
 const textDialog = ref(false);
 const textTitle = ref('');
@@ -416,7 +455,16 @@ const loadImages = () => loadList('/api/v1/docker/images', x => { images.value =
 const loadNetworks = () => loadList('/api/v1/docker/networks', x => { networks.value = x; });
 const loadVolumes = () => loadList('/api/v1/docker/volumes', x => { volumes.value = x; });
 const loadDF = () => loadList('/api/v1/docker/df', x => { diskUsage.value = x; });
-const loadCompose = () => loadList('/api/v1/docker/compose/projects', x => { composeProjects.value = x; });
+async function loadCompose() {
+  await loadList('/api/v1/docker/compose/projects', x => { composeProjects.value = x; });
+  const entries = await Promise.all(composeProjects.value.map(async p => {
+    try {
+      const st = (await api.get('/api/v1/docker/compose/status', { params: { project: p.name } })).data;
+      return [p.name, st] as const;
+    } catch { return [p.name, null] as const; }
+  }));
+  composeStatuses.value = Object.fromEntries(entries.filter(([, st]) => st));
+}
 
 async function toggleService(next: boolean) {
   if (!next) {
@@ -554,9 +602,69 @@ async function composeAction(row: ComposeProject, action: string) {
     } else {
       ElMessage.success('Compose 操作已执行');
     }
+    await loadCompose();
   } catch (e) {
     showError(e, 'Compose 操作失败');
   } finally { busyId.value = ''; }
+}
+
+async function composeUpdate(row: ComposeProject) {
+  try {
+    await ElMessageBox.confirm('将拉取最新镜像并重建项目容器，可能造成短暂中断，确定继续？', '确认更新', {
+      type: 'warning', confirmButtonText: '拉取并更新', cancelButtonText: '取消',
+    });
+  } catch { return; }
+  busyId.value = row.name;
+  try {
+    await api.post('/api/v1/docker/compose/action', { project: row.name, action: 'pull', confirm: false });
+    await api.post('/api/v1/docker/compose/action', { project: row.name, action: 'up', confirm: false });
+    ElMessage.success('已拉取并更新');
+    await loadCompose();
+  } catch (e) {
+    showError(e, 'Compose 更新失败');
+  } finally { busyId.value = ''; }
+}
+
+async function openComposeEditor(row?: ComposeProject) {
+  if (row) {
+    busy.value = true;
+    try {
+      const d = (await api.get('/api/v1/docker/compose/project', { params: { project: row.name } })).data;
+      composeEditor.value = { project: row.name, yaml: d.yaml, create: false, file: d.file };
+    } catch (e) {
+      showError(e, '读取 Compose 文件失败');
+      return;
+    } finally { busy.value = false; }
+  } else {
+    composeEditor.value = {
+      project: '', create: true, file: '',
+      yaml: 'services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - "8080:80"\n',
+    };
+  }
+  composeEditorDialog.value = true;
+}
+
+async function saveComposeEditor() {
+  const ed = composeEditor.value;
+  if (!ed.project.trim() || !ed.yaml.trim()) return;
+  try {
+    await ElMessageBox.confirm(ed.create ? '将在 /srv/docker 下新建 Compose 项目并校验 YAML，确定继续？' : '将覆盖现有 Compose YAML，确定继续？', '确认保存', {
+      type: 'warning', confirmButtonText: '保存', cancelButtonText: '取消',
+    });
+  } catch { return; }
+  busy.value = true;
+  try {
+    if (ed.create) {
+      await api.post('/api/v1/docker/compose/project', { project: ed.project.trim(), yaml: ed.yaml, confirm: true });
+    } else {
+      await api.put('/api/v1/docker/compose/project', { project: ed.project, yaml: ed.yaml, confirm: true });
+    }
+    ElMessage.success('Compose 项目已保存');
+    composeEditorDialog.value = false;
+    await loadCompose();
+  } catch (e) {
+    showError(e, '保存 Compose 项目失败');
+  } finally { busy.value = false; }
 }
 
 
@@ -706,5 +814,6 @@ onMounted(async () => {
 .muted { color: var(--el-text-color-secondary); font-size: 13px; }
 .pre-box { max-height: 420px; overflow: auto; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 12px; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .logs-box { max-height: 56vh; margin-top: 10px; }
+.yaml-editor :deep(textarea) { font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 @media (max-width: 900px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

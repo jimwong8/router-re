@@ -55,7 +55,7 @@ func (f *fakeRunner) Run(name string, args ...string) (string, error) {
 		return `{"ID":"abc123","Name":"web","CPUPerc":"0.50%","MemUsage":"10MiB / 1GiB","MemPerc":"1.00%","NetIO":"1kB / 2kB","BlockIO":"0B / 0B","PIDs":"1"}`, nil
 	case strings.HasPrefix(key, "timeout 30s docker exec "):
 		return "PID COMMAND\n1 nginx\n", nil
-	case strings.HasPrefix(key, "timeout 30s docker-compose "), strings.HasPrefix(key, "timeout 8s docker-compose "), strings.HasPrefix(key, "timeout 180s docker-compose "):
+	case strings.HasPrefix(key, "timeout 15s docker-compose "), strings.HasPrefix(key, "timeout 30s docker-compose "), strings.HasPrefix(key, "timeout 8s docker-compose "), strings.HasPrefix(key, "timeout 180s docker-compose "):
 		return "compose ok", nil
 	case key == "timeout 30s docker rm -f abc123":
 		return "abc123", nil
@@ -226,6 +226,32 @@ func TestAdvancedContainerFeatures(t *testing.T) {
 	}
 	if _, err := m.Exec("abc123", []string{"sh", "-c", "id"}); err == nil {
 		t.Fatal("shell exec must be rejected")
+	}
+}
+
+func TestComposeSaveStatusAndValidation(t *testing.T) {
+	old := composeRoots
+	defer func() { composeRoots = old }()
+	composeRoots = []string{t.TempDir()}
+	r := &fakeRunner{active: true, enabled: true}
+	m := newTestManager(t, r)
+	yaml := "services:\n  web:\n    image: busybox:latest\n"
+	file, err := m.SaveComposeProject("demo", yaml, true)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("file missing: %v", err)
+	}
+	if _, body, err := m.GetComposeProject("demo"); err != nil || body != yaml {
+		t.Fatalf("get: %q %v", body, err)
+	}
+	st, err := m.ComposeStatus("demo")
+	if err != nil || st.Services != 1 || st.Running != 1 || st.State != "running" {
+		t.Fatalf("status: %+v %v", st, err)
+	}
+	if _, err := m.SaveComposeProject("demo", "not yaml", false); err == nil {
+		t.Fatal("invalid yaml must fail")
 	}
 }
 

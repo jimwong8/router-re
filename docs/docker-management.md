@@ -31,7 +31,11 @@ router-re 管理**本机 Docker 引擎与常用资源**：服务开关、容器�
 - `GET /api/v1/docker/containers/{id}/stats` → CPU/内存/网络/磁盘/进程数
 - `POST /api/v1/docker/containers/{id}/exec` → `{"argv":["ps","-ef"],"confirm":true}`，白名单只读命令
 - `GET /api/v1/docker/compose/projects` → 白名单目录扫描
-- `POST /api/v1/docker/compose/action` → `{"project":"demo","action":"up|down|restart|logs","confirm":true}`
+- `GET /api/v1/docker/compose/status?project=demo` → 服务数/容器数/运行数/状态
+- `GET /api/v1/docker/compose/project?project=demo` → 读取 YAML
+- `POST /api/v1/docker/compose/project` → 新建项目（YAML + confirm）
+- `PUT /api/v1/docker/compose/project` → 编辑项目（YAML + confirm）
+- `POST /api/v1/docker/compose/action` → `{"project":"demo","action":"up|down|restart|stop|pull|logs","confirm":true}`
 
 ## 为什么同时操作 docker.socket
 Debian 的 `docker.service` 由 `docker.socket` 按需拉起。只 stop service 时，下一次客户端连接会重新激活 dockerd，造成“已关闭”假象。必须同时 disable/stop `docker.service` 与 `docker.socket`。
@@ -54,5 +58,8 @@ apt-get update && apt-get install -y docker.io
 - 容器详情/日志/stats/受控 exec 真实通过；exec 拒绝 sh，无 confirm 返回 422/10707
 - Compose 项目扫描、logs、restart 真实通过；down 无 confirm 返回 422/10710
 - Compose 目录仅 /srv/docker、/opt/docker、/var/lib/docker-projects
+- Compose 新建固定 /srv/docker/<project>/docker-compose.yml；编辑仅限已登记项目
+- 保存前执行 `docker-compose config -q` 校验，YAML 限 256KiB
+- Compose 状态实测 created → up 后 running；编辑、stop、down 全链路通过
 - 容器/Compose 标签页浏览器截图 Qwen3-VL 判定 PASS
 - `scripts/quality_gate.sh` PASS

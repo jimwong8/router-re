@@ -437,6 +437,102 @@ func (s *Server) handleDockerComposeProjects(w http.ResponseWriter, r *http.Requ
 	dockerList(w, items, true, "")
 }
 
+// GET /api/v1/docker/compose/status?project=demo
+func (s *Server) handleDockerComposeStatus(w http.ResponseWriter, r *http.Request) {
+	project := r.URL.Query().Get("project")
+	if project == "" {
+		writeJSON(w, http.StatusBadRequest, errBody(10722, "invalid compose project", "project is required"))
+		return
+	}
+	st, err := s.dockerManager().ComposeStatus(project)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// GET /api/v1/docker/compose/project?project=demo
+func (s *Server) handleDockerComposeGet(w http.ResponseWriter, r *http.Request) {
+	project := r.URL.Query().Get("project")
+	if project == "" {
+		writeJSON(w, http.StatusBadRequest, errBody(10722, "invalid compose project", "project is required"))
+		return
+	}
+	file, yaml, err := s.dockerManager().GetComposeProject(project)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, errBody(10711, "compose project not found", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"file": file, "yaml": yaml})
+}
+
+// POST /api/v1/docker/compose/project body {project,yaml,confirm}
+func (s *Server) handleDockerComposeCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Project string `json:"project"`
+		YAML    string `json:"yaml"`
+		Confirm bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(10680, "invalid JSON body", err.Error()))
+		return
+	}
+	if !body.Confirm {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(10725, "confirm required to create compose project",
+			"创建 Compose 项目会写入白名单目录；请带 confirm:true 重试"))
+		return
+	}
+	file, err := s.dockerManager().SaveComposeProject(body.Project, body.YAML, true)
+	if err != nil {
+		switch err.Error() {
+		case "invalid compose project":
+			writeJSON(w, http.StatusBadRequest, errBody(10708, "invalid compose project", err.Error()))
+		case "compose project already exists":
+			writeJSON(w, http.StatusConflict, errBody(10724, "compose project already exists", err.Error()))
+		case "compose yaml must be 1..256KiB", "compose yaml must contain services:":
+			writeJSON(w, http.StatusBadRequest, errBody(10723, "invalid compose yaml", err.Error()))
+		default:
+			writeJSON(w, http.StatusBadRequest, errBody(10723, "invalid compose yaml", err.Error()))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"applied": true, "file": file})
+}
+
+// PUT /api/v1/docker/compose/project body {project,yaml,confirm}
+func (s *Server) handleDockerComposeUpdate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Project string `json:"project"`
+		YAML    string `json:"yaml"`
+		Confirm bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(10680, "invalid JSON body", err.Error()))
+		return
+	}
+	if !body.Confirm {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(10725, "confirm required to create compose project",
+			"编辑 Compose 项目会覆盖 YAML；请带 confirm:true 重试"))
+		return
+	}
+	file, err := s.dockerManager().SaveComposeProject(body.Project, body.YAML, false)
+	if err != nil {
+		switch err.Error() {
+		case "invalid compose project":
+			writeJSON(w, http.StatusBadRequest, errBody(10708, "invalid compose project", err.Error()))
+		case "compose project not found":
+			writeJSON(w, http.StatusNotFound, errBody(10711, "compose project not found", err.Error()))
+		case "compose yaml must be 1..256KiB", "compose yaml must contain services:":
+			writeJSON(w, http.StatusBadRequest, errBody(10723, "invalid compose yaml", err.Error()))
+		default:
+			writeJSON(w, http.StatusBadRequest, errBody(10723, "invalid compose yaml", err.Error()))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"applied": true, "file": file})
+}
+
 // POST /api/v1/docker/compose/action body {project,action,confirm?}
 func (s *Server) handleDockerComposeAction(w http.ResponseWriter, r *http.Request) {
 	var body struct {
