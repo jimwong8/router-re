@@ -135,6 +135,28 @@ func TestDockerKillRequiresConfirm(t *testing.T) {
 	}
 }
 
+func TestDockerExecRequiresConfirm(t *testing.T) {
+	s := &Server{dockerMgr: dockerTestManager(t)}
+	req := httptest.NewRequest("POST", "/api/v1/docker/containers/abc123/exec",
+		strings.NewReader(`{"argv":["ps","-ef"]}`))
+	req.SetPathValue("id", "abc123")
+	w := httptest.NewRecorder()
+	s.handleDockerContainerExec(w, req)
+	if w.Code != 422 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDockerComposeDownRequiresConfirm(t *testing.T) {
+	s := &Server{dockerMgr: dockerTestManager(t)}
+	w := httptest.NewRecorder()
+	s.handleDockerComposeAction(w, httptest.NewRequest("POST", "/api/v1/docker/compose/action",
+		strings.NewReader(`{"project":"demo","action":"down"}`)))
+	if w.Code != 422 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestDockerDisableRequiresConfirm(t *testing.T) {
 	r := &dockerTestRunner{active: true}
 	s := &Server{dockerMgr: &dockermgr.Manager{

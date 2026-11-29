@@ -74,7 +74,7 @@
             </el-table-column>
             <el-table-column prop="ports" label="端口" min-width="190" show-overflow-tooltip />
             <el-table-column prop="created_at" label="创建时间" min-width="160" show-overflow-tooltip />
-            <el-table-column label="操作" width="230" fixed="right">
+            <el-table-column label="操作" width="380" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="row.state !== 'running'" link type="success" size="small" :loading="busyId === row.id" @click="containerAction(row, 'start')">启动</el-button>
                 <el-button v-if="row.state === 'running'" link type="warning" size="small" :loading="busyId === row.id" @click="containerAction(row, 'stop')">停止</el-button>
@@ -83,6 +83,10 @@
                 <el-button v-if="row.state === 'paused'" link type="info" size="small" :loading="busyId === row.id" @click="containerAction(row, 'unpause')">恢复</el-button>
                 <el-button v-if="row.state === 'running'" link type="danger" size="small" :loading="busyId === row.id" @click="containerAction(row, 'kill')">强杀</el-button>
                 <el-button link type="danger" size="small" :loading="busyId === row.id" @click="containerAction(row, 'remove')">删除</el-button>
+                <el-button link type="primary" size="small" @click="openDetail(row)">详情</el-button>
+                <el-button link type="primary" size="small" @click="openLogs(row)">日志</el-button>
+                <el-button link type="primary" size="small" @click="openStats(row)">统计</el-button>
+                <el-button link type="warning" size="small" @click="openExec(row)">终端</el-button>
               </template>
             </el-table-column>
           </el-table>
@@ -166,6 +170,26 @@
             <el-table-column prop="reclaimable" label="可回收" width="130" />
           </el-table>
         </el-tab-pane>
+
+        <el-tab-pane label="Compose 项目" name="compose">
+          <div class="toolbar">
+            <span class="muted">已登记项目 {{ composeProjects.length }}（目录白名单：/srv/docker、/opt/docker、/var/lib/docker-projects）</span>
+            <el-button size="small" :loading="listLoading" @click="loadCompose">刷新</el-button>
+          </div>
+          <el-table :data="composeProjects" v-loading="listLoading" stripe border style="width:100%">
+            <el-table-column prop="name" label="项目" min-width="160" />
+            <el-table-column prop="file" label="Compose 文件" min-width="360" show-overflow-tooltip />
+            <el-table-column label="操作" width="280" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="success" size="small" :loading="busyId === row.name" @click="composeAction(row, 'up')">启动</el-button>
+                <el-button link type="primary" size="small" :loading="busyId === row.name" @click="composeAction(row, 'restart')">重启</el-button>
+                <el-button link type="info" size="small" :loading="busyId === row.name" @click="composeAction(row, 'logs')">日志</el-button>
+                <el-button link type="danger" size="small" :loading="busyId === row.name" @click="composeAction(row, 'down')">关闭并删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!listLoading && composeProjects.length === 0" description="白名单目录下暂无 docker-compose.yml" :image-size="80" />
+        </el-tab-pane>
       </el-tabs>
     </el-card>
 
@@ -196,6 +220,45 @@
         <el-button type="primary" :loading="busy" :disabled="!networkForm.name.trim()" @click="createNetwork">创建</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="textDialog" :title="textTitle" width="760px">
+      <pre class="pre-box">{{ textContent || '暂无输出' }}</pre>
+    </el-dialog>
+
+    <el-dialog v-model="logsDialog" title="容器日志" width="900px" @open="loadLogs">
+      <div class="toolbar">
+        <span class="muted">容器：{{ currentContainer?.names }}</span>
+        <el-select v-model="logTail" size="small" style="width:130px" @change="loadLogs">
+          <el-option v-for="n in [100,500,1000,2000]" :key="n" :label="`最近 ${n} 行`" :value="n" />
+        </el-select>
+        <el-button size="small" :loading="busy" @click="loadLogs">刷新</el-button>
+      </div>
+      <pre class="pre-box logs-box">{{ logsText || '暂无日志' }}</pre>
+    </el-dialog>
+
+    <el-dialog v-model="statsDialog" title="容器实时统计" width="680px" @open="loadStats">
+      <div class="toolbar">
+        <span class="muted">{{ currentContainer?.names }}</span>
+        <el-button size="small" :loading="busy" @click="loadStats">刷新采样</el-button>
+      </div>
+      <el-descriptions :column="2" border>
+        <el-descriptions-item label="CPU">{{ statsData?.cpu_perc || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="内存">{{ statsData?.mem_usage || '—' }}（{{ statsData?.mem_perc || '—' }}）</el-descriptions-item>
+        <el-descriptions-item label="网络 IO">{{ statsData?.net_io || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="磁盘 IO">{{ statsData?.block_io || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="进程数">{{ statsData?.pids || '—' }}</el-descriptions-item>
+        <el-descriptions-item label="容器 ID">{{ currentContainer?.id?.slice(0, 12) || '—' }}</el-descriptions-item>
+      </el-descriptions>
+    </el-dialog>
+
+    <el-dialog v-model="execDialog" title="容器内诊断" width="760px" @close="execOutput = ''">
+      <el-alert type="warning" :closable="false" style="margin-bottom:10px" title="只允许白名单只读命令：ls/ps/df/du/free/cat/head/tail/grep/find/ip/ss/netstat/top/env/printenv/id/whoami；不经过 shell。" />
+      <el-input v-model="execCommand" placeholder="例如 ps -ef 或 df -h" @keyup.enter="runExec" />
+      <div style="margin-top:10px; display:flex; justify-content:flex-end">
+        <el-button type="primary" size="small" :loading="busy" :disabled="!execCommand.trim()" @click="runExec">执行</el-button>
+      </div>
+      <pre class="pre-box logs-box" style="margin-top:10px">{{ execOutput || '执行后在这里显示输出' }}</pre>
+    </el-dialog>
   </div>
 </template>
 
@@ -220,6 +283,8 @@ interface Image { id: string; repository: string; tag: string; size: string; cre
 interface Network { id: string; name: string; driver: string; scope: string; created_at?: string; }
 interface Volume { name: string; driver: string; mountpoint: string; }
 interface DiskUsage { type: string; total_count: string; active: string; size: string; reclaimable: string; }
+interface ComposeProject { name: string; file: string; }
+interface ContainerStats { cpu_perc: string; mem_usage: string; mem_perc: string; net_io: string; block_io: string; pids: string; }
 
 const status = ref<DockerStatus | null>(null);
 const activeTab = ref('containers');
@@ -239,6 +304,19 @@ const pullDialog = ref(false);
 const pullRef = ref('');
 const networkDialog = ref(false);
 const networkForm = ref({ name: '', driver: 'bridge' });
+const composeProjects = ref<ComposeProject[]>([]);
+const currentContainer = ref<Container | null>(null);
+const textDialog = ref(false);
+const textTitle = ref('');
+const textContent = ref('');
+const logsDialog = ref(false);
+const logsText = ref('');
+const logTail = ref(500);
+const statsDialog = ref(false);
+const statsData = ref<ContainerStats | null>(null);
+const execDialog = ref(false);
+const execCommand = ref('');
+const execOutput = ref('');
 
 function showError(e: any, fallback: string) {
   const d = e?.response?.data;
@@ -265,6 +343,7 @@ async function loadCurrent() {
     case 'networks': await loadNetworks(); break;
     case 'volumes': await loadVolumes(); break;
     case 'df': await loadDF(); break;
+    case 'compose': await loadCompose(); break;
   }
 }
 
@@ -290,6 +369,7 @@ const loadImages = () => loadList('/api/v1/docker/images', x => { images.value =
 const loadNetworks = () => loadList('/api/v1/docker/networks', x => { networks.value = x; });
 const loadVolumes = () => loadList('/api/v1/docker/volumes', x => { volumes.value = x; });
 const loadDF = () => loadList('/api/v1/docker/df', x => { diskUsage.value = x; });
+const loadCompose = () => loadList('/api/v1/docker/compose/projects', x => { composeProjects.value = x; });
 
 async function toggleService(next: boolean) {
   if (!next) {
@@ -329,6 +409,106 @@ async function containerAction(row: Container, action: string) {
     await loadContainers();
   } catch (e) {
     showError(e, '容器操作失败');
+  } finally { busyId.value = ''; }
+}
+
+
+function showText(title: string, content: string) {
+  textTitle.value = title;
+  textContent.value = content;
+  textDialog.value = true;
+}
+
+async function openDetail(row: Container) {
+  currentContainer.value = row;
+  busy.value = true;
+  try {
+    const d = (await api.get(`/api/v1/docker/containers/${encodeURIComponent(row.id)}/detail`)).data;
+    showText(`容器详情 - ${row.names}`, JSON.stringify(d, null, 2));
+  } catch (e) {
+    showError(e, '加载容器详情失败');
+  } finally { busy.value = false; }
+}
+
+async function openLogs(row: Container) {
+  currentContainer.value = row;
+  logsText.value = '';
+  logsDialog.value = true;
+  await loadLogs();
+}
+
+async function loadLogs() {
+  if (!currentContainer.value) return;
+  busy.value = true;
+  try {
+    logsText.value = (await api.get(`/api/v1/docker/containers/${encodeURIComponent(currentContainer.value.id)}/logs`, {
+      params: { tail: logTail.value },
+    })).data?.logs || '';
+  } catch (e) {
+    showError(e, '加载容器日志失败');
+  } finally { busy.value = false; }
+}
+
+async function openStats(row: Container) {
+  currentContainer.value = row;
+  statsData.value = null;
+  statsDialog.value = true;
+  await loadStats();
+}
+
+async function loadStats() {
+  if (!currentContainer.value) return;
+  busy.value = true;
+  try {
+    statsData.value = (await api.get(`/api/v1/docker/containers/${encodeURIComponent(currentContainer.value.id)}/stats`)).data;
+  } catch (e) {
+    showError(e, '加载容器统计失败');
+  } finally { busy.value = false; }
+}
+
+function openExec(row: Container) {
+  currentContainer.value = row;
+  execCommand.value = '';
+  execOutput.value = '';
+  execDialog.value = true;
+}
+
+async function runExec() {
+  const argv = execCommand.value.trim().split(/\s+/).filter(Boolean);
+  if (!currentContainer.value || argv.length === 0) return;
+  try {
+    await ElMessageBox.confirm('将在容器内执行白名单只读诊断命令，确定继续？', '确认执行', {
+      type: 'warning', confirmButtonText: '执行', cancelButtonText: '取消',
+    });
+  } catch { return; }
+  busy.value = true;
+  try {
+    execOutput.value = (await api.post(`/api/v1/docker/containers/${encodeURIComponent(currentContainer.value.id)}/exec`, {
+      argv, confirm: true,
+    })).data?.output || '命令执行完成，无输出';
+  } catch (e) {
+    showError(e, '容器内执行失败');
+  } finally { busy.value = false; }
+}
+
+async function composeAction(row: ComposeProject, action: string) {
+  if (action === 'down') {
+    try {
+      await ElMessageBox.confirm(`compose down 会停止并删除项目 ${row.name} 的容器，确定继续？`, '危险操作确认', {
+        type: 'warning', confirmButtonText: '确认关闭', cancelButtonText: '取消',
+      });
+    } catch { return; }
+  }
+  busyId.value = row.name;
+  try {
+    const res = await api.post('/api/v1/docker/compose/action', { project: row.name, action, confirm: action === 'down' });
+    if (action === 'logs') {
+      showText(`Compose 日志 - ${row.name}`, res.data?.output || '暂无日志');
+    } else {
+      ElMessage.success('Compose 操作已执行');
+    }
+  } catch (e) {
+    showError(e, 'Compose 操作失败');
   } finally { busyId.value = ''; }
 }
 
@@ -428,5 +608,7 @@ onMounted(async () => {
 .dot.warn { background: var(--el-color-warning); }
 .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 12px; }
 .muted { color: var(--el-text-color-secondary); font-size: 13px; }
+.pre-box { max-height: 420px; overflow: auto; background: #0d1117; color: #c9d1d9; border: 1px solid #30363d; border-radius: 6px; padding: 12px; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
+.logs-box { max-height: 56vh; margin-top: 10px; }
 @media (max-width: 900px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 </style>

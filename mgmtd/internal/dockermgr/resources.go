@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
@@ -75,6 +78,14 @@ func (m *Manager) run(timeout string, args ...string) (string, error) {
 		m.R = execx.DefaultRunner{}
 	}
 	argv := append([]string{timeout, "docker"}, args...)
+	return m.R.Run("timeout", argv...)
+}
+
+func (m *Manager) runCompose(timeout string, args ...string) (string, error) {
+	if m.R == nil {
+		m.R = execx.DefaultRunner{}
+	}
+	argv := append([]string{timeout, "docker-compose"}, args...)
 	return m.R.Run("timeout", argv...)
 }
 
@@ -247,4 +258,228 @@ func (m *Manager) SystemDF() ([]DiskUsage, error) {
 		return nil, err
 	}
 	return jsonLines[DiskUsage](out)
+}
+
+// ContainerDetail returns a compact inspect view for the UI.
+func (m *Manager) ContainerDetail(id string) (map[string]interface{}, error) {
+	if !containerIDPattern.MatchString(id) {
+		return nil, errors.New("invalid container id")
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return nil, err
+	}
+	out, err := m.run("8s", "inspect", id)
+	if err != nil {
+		return nil, err
+	}
+	var arr []map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &arr); err != nil {
+		return nil, fmt.Errorf("decode docker inspect: %w", err)
+	}
+	if len(arr) == 0 {
+		return nil, errors.New("container not found")
+	}
+	d := arr[0]
+	name, _ := d["Name"].(string)
+	state, _ := d["State"].(map[string]interface{})
+	config, _ := d["Config"].(map[string]interface{})
+	host, _ := d["HostConfig"].(map[string]interface{})
+	networks, _ := d["NetworkSettings"].(map[string]interface{})
+	return map[string]interface{}{
+		"id":          d["Id"],
+		"name":        strings.TrimPrefix(name, "/"),
+		"image":       config["Image"],
+		"state":       state,
+		"host_config": map[string]interface{}{"RestartPolicy": host["RestartPolicy"], "Binds": host["Binds"], "PortBindings": host["PortBindings"]},
+		"network":     networks,
+		"created":     d["Created"],
+		"path":        d["Path"],
+		"args":        d["Args"],
+	}, nil
+}
+
+// ContainerLogs returns bounded, timestamped logs.
+func (m *Manager) ContainerLogs(id string, tail int) (string, error) {
+	if !containerIDPattern.MatchString(id) {
+		return "", errors.New("invalid container id")
+	}
+	if tail <= 0 {
+		tail = 500
+	}
+	if tail > 2000 {
+		tail = 2000
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return "", err
+	}
+	out, err := m.run("8s", "logs", "--tail", strconv.Itoa(tail), "--timestamps", id)
+	if err != nil {
+		return "", err
+	}
+	const maxLog = 256 * 1024
+	if len(out) > maxLog {
+		out = out[:maxLog] + "\n...[truncated 256KiB]"
+	}
+	return out, nil
+}
+
+type ContainerStats struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	CPUPerc  string `json:"cpu_perc"`
+	MemUsage string `json:"mem_usage"`
+	MemPerc  string `json:"mem_perc"`
+	NetIO    string `json:"net_io"`
+	BlockIO  string `json:"block_io"`
+	PIDs     string `json:"pids"`
+}
+
+// ContainerStats returns a single non-streaming sample.
+func (m *Manager) ContainerStats(id string) (ContainerStats, error) {
+	var st ContainerStats
+	if !containerIDPattern.MatchString(id) {
+		return st, errors.New("invalid container id")
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return st, err
+	}
+	out, err := m.run("8s", "stats", "--no-stream", "--format", "{{json .}}", id)
+	if err != nil {
+		return st, err
+	}
+	line := strings.TrimSpace(strings.Split(out, "\n")[0])
+	if line == "" {
+		return st, errors.New("empty docker stats output")
+	}
+	var wire struct {
+		ID       string `json:"ID"`
+		Name     string `json:"Name"`
+		CPUPerc  string `json:"CPUPerc"`
+		MemUsage string `json:"MemUsage"`
+		MemPerc  string `json:"MemPerc"`
+		NetIO    string `json:"NetIO"`
+		BlockIO  string `json:"BlockIO"`
+		PIDs     string `json:"PIDs"`
+	}
+	if err := json.Unmarshal([]byte(line), &wire); err != nil {
+		return st, fmt.Errorf("decode docker stats: %w", err)
+	}
+	st = ContainerStats{ID: wire.ID, Name: wire.Name, CPUPerc: wire.CPUPerc, MemUsage: wire.MemUsage, MemPerc: wire.MemPerc, NetIO: wire.NetIO, BlockIO: wire.BlockIO, PIDs: wire.PIDs}
+	return st, nil
+}
+
+var execAllowed = map[string]struct{}{
+	"ls": {}, "ps": {}, "df": {}, "du": {}, "free": {}, "cat": {},
+	"head": {}, "tail": {}, "grep": {}, "find": {}, "ip": {}, "ss": {},
+	"netstat": {}, "top": {}, "env": {}, "printenv": {}, "id": {}, "whoami": {},
+}
+
+// Exec runs a whitelisted read-only diagnostic binary inside a container.
+// It never uses a shell and never allows arbitrary interpreters.
+func (m *Manager) Exec(id string, argv []string) (string, error) {
+	if !containerIDPattern.MatchString(id) {
+		return "", errors.New("invalid container id")
+	}
+	if len(argv) == 0 || len(argv) > 16 {
+		return "", errors.New("invalid exec argv")
+	}
+	if _, ok := execAllowed[argv[0]]; !ok {
+		return "", errors.New("exec binary not allowed")
+	}
+	total := 0
+	for _, a := range argv {
+		if strings.ContainsRune(a, 0) {
+			return "", errors.New("invalid exec arg")
+		}
+		total += len(a)
+	}
+	if total > 1024 {
+		return "", errors.New("exec argv too long")
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return "", err
+	}
+	args := append([]string{"exec", id}, argv...)
+	return m.run("30s", args...)
+}
+
+type ComposeProject struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+}
+
+var composeRoots = []string{"/srv/docker", "/opt/docker", "/var/lib/docker-projects"}
+
+// ComposeProjects scans only the approved project roots.
+func (m *Manager) ComposeProjects() ([]ComposeProject, error) {
+	items := make([]ComposeProject, 0)
+	for _, root := range composeRoots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || !networkNamePattern.MatchString(e.Name()) {
+				continue
+			}
+			dir := filepath.Join(root, e.Name())
+			for _, fn := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
+				p := filepath.Join(dir, fn)
+				if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+					items = append(items, ComposeProject{Name: e.Name(), File: p})
+					break
+				}
+			}
+		}
+	}
+	return items, nil
+}
+
+// ComposeAction runs up/down/restart/logs for a whitelisted project directory.
+func (m *Manager) ComposeAction(project, action string, confirm bool) (string, error) {
+	if !networkNamePattern.MatchString(project) {
+		return "", errors.New("invalid compose project")
+	}
+	switch action {
+	case "up", "down", "restart", "logs":
+	default:
+		return "", errors.New("invalid compose action")
+	}
+	if action == "down" && !confirm {
+		return "", errors.New("confirm required")
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return "", err
+	}
+	var file string
+	for _, root := range composeRoots {
+		for _, fn := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
+			p := filepath.Join(root, project, fn)
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				file = p
+				break
+			}
+		}
+		if file != "" {
+			break
+		}
+	}
+	if file == "" {
+		return "", errors.New("compose project not found")
+	}
+	timeout := "30s"
+	args := []string{"-f", file, "-p", project}
+	switch action {
+	case "up":
+		args = append(args, "up", "-d")
+		timeout = "180s"
+	case "down":
+		args = append(args, "down")
+	case "restart":
+		args = append(args, "restart")
+	case "logs":
+		args = append(args, "logs", "--tail", "200")
+		timeout = "8s"
+	}
+	return m.runCompose(timeout, args...)
 }

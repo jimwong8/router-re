@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/jimwong/router-re/mgmtd/internal/dockermgr"
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
@@ -294,4 +295,113 @@ func (s *Server) handleDockerSystemDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dockerList(w, items, true, "")
+}
+
+// GET /api/v1/docker/containers/{id}/detail
+func (s *Server) handleDockerContainerDetail(w http.ResponseWriter, r *http.Request) {
+	d, err := s.dockerManager().ContainerDetail(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+// GET /api/v1/docker/containers/{id}/logs?tail=500
+func (s *Server) handleDockerContainerLogs(w http.ResponseWriter, r *http.Request) {
+	tail := 500
+	if raw := r.URL.Query().Get("tail"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			tail = v
+		}
+	}
+	logs, err := s.dockerManager().ContainerLogs(r.PathValue("id"), tail)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"logs": logs})
+}
+
+// GET /api/v1/docker/containers/{id}/stats
+func (s *Server) handleDockerContainerStats(w http.ResponseWriter, r *http.Request) {
+	st, err := s.dockerManager().ContainerStats(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// POST /api/v1/docker/containers/{id}/exec body {argv:[...],confirm:true}
+func (s *Server) handleDockerContainerExec(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Argv    []string `json:"argv"`
+		Confirm bool     `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(10680, "invalid JSON body", err.Error()))
+		return
+	}
+	if !body.Confirm {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(10707, "confirm required to exec in container",
+			"容器内执行只读诊断命令；请带 confirm:true 重试"))
+		return
+	}
+	out, err := s.dockerManager().Exec(r.PathValue("id"), body.Argv)
+	if err != nil {
+		switch err.Error() {
+		case "invalid exec argv", "exec argv too long", "invalid exec arg":
+			writeJSON(w, http.StatusBadRequest, errBody(10705, "invalid exec argv", err.Error()))
+		case "exec binary not allowed":
+			writeJSON(w, http.StatusBadRequest, errBody(10706, "exec binary not allowed", err.Error()))
+		default:
+			writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"applied": true, "output": out})
+}
+
+// GET /api/v1/docker/compose/projects
+func (s *Server) handleDockerComposeProjects(w http.ResponseWriter, r *http.Request) {
+	items, err := s.dockerManager().ComposeProjects()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		return
+	}
+	dockerList(w, items, true, "")
+}
+
+// POST /api/v1/docker/compose/action body {project,action,confirm?}
+func (s *Server) handleDockerComposeAction(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Project string `json:"project"`
+		Action  string `json:"action"`
+		Confirm bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(10680, "invalid JSON body", err.Error()))
+		return
+	}
+	if body.Action == "down" && !body.Confirm {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(10710, "confirm required to stop compose project",
+			"compose down 会停止并删除项目容器；请带 confirm:true 重试"))
+		return
+	}
+	out, err := s.dockerManager().ComposeAction(body.Project, body.Action, body.Confirm)
+	if err != nil {
+		switch err.Error() {
+		case "invalid compose project":
+			writeJSON(w, http.StatusBadRequest, errBody(10708, "invalid compose project", err.Error()))
+		case "invalid compose action":
+			writeJSON(w, http.StatusBadRequest, errBody(10709, "invalid compose action", err.Error()))
+		case "compose project not found":
+			writeJSON(w, http.StatusNotFound, errBody(10711, "compose project not found", err.Error()))
+		default:
+			writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"applied": true, "output": out})
 }

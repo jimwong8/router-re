@@ -47,6 +47,16 @@ func (f *fakeRunner) Run(name string, args ...string) (string, error) {
 		return `{"Name":"myvol","Driver":"local","Scope":"local","Mountpoint":"/var/lib/docker/volumes/myvol"}`, nil
 	case key == "timeout 8s docker system df --format {{json .}}":
 		return `{"Type":"Images","Active":"1","Size":"10MB","Reclaimable":"0B","TotalCount":"1"}`, nil
+	case strings.HasPrefix(key, "timeout 8s docker inspect "):
+		return `[{"Id":"abc123","Name":"/web","Created":"2026-01-01","Config":{"Image":"nginx:latest"},"State":{"Running":true,"Status":"running"},"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"},"Binds":[],"PortBindings":{}},"NetworkSettings":{"Networks":{"bridge":{}}}}]`, nil
+	case strings.HasPrefix(key, "timeout 8s docker logs "):
+		return "2026-01-01T00:00:00Z hello\n", nil
+	case strings.HasPrefix(key, "timeout 8s docker stats "):
+		return `{"ID":"abc123","Name":"web","CPUPerc":"0.50%","MemUsage":"10MiB / 1GiB","MemPerc":"1.00%","NetIO":"1kB / 2kB","BlockIO":"0B / 0B","PIDs":"1"}`, nil
+	case strings.HasPrefix(key, "timeout 30s docker exec "):
+		return "PID COMMAND\n1 nginx\n", nil
+	case strings.HasPrefix(key, "timeout 30s docker-compose "), strings.HasPrefix(key, "timeout 8s docker-compose "), strings.HasPrefix(key, "timeout 180s docker-compose "):
+		return "compose ok", nil
 	case key == "timeout 30s docker rm abc123":
 		return "abc123", nil
 	case key == "timeout 30s docker rmi sha256:deadbeef":
@@ -192,6 +202,58 @@ func TestResourceInputValidation(t *testing.T) {
 	}
 	if _, err := m.CreateNetwork("ok", "exec"); err == nil {
 		t.Fatal("invalid network driver accepted")
+	}
+}
+
+func TestAdvancedContainerFeatures(t *testing.T) {
+	r := &fakeRunner{active: true, enabled: true}
+	m := newTestManager(t, r)
+	d, err := m.ContainerDetail("abc123")
+	if err != nil || d["name"] != "web" {
+		t.Fatalf("detail: %+v %v", d, err)
+	}
+	logs, err := m.ContainerLogs("abc123", 100)
+	if err != nil || !strings.Contains(logs, "hello") {
+		t.Fatalf("logs: %q %v", logs, err)
+	}
+	st, err := m.ContainerStats("abc123")
+	if err != nil || st.CPUPerc != "0.50%" {
+		t.Fatalf("stats: %+v %v", st, err)
+	}
+	out, err := m.Exec("abc123", []string{"ps", "-ef"})
+	if err != nil || !strings.Contains(out, "nginx") {
+		t.Fatalf("exec: %q %v", out, err)
+	}
+	if _, err := m.Exec("abc123", []string{"sh", "-c", "id"}); err == nil {
+		t.Fatal("shell exec must be rejected")
+	}
+}
+
+func TestComposeWhitelist(t *testing.T) {
+	old := composeRoots
+	defer func() { composeRoots = old }()
+	root := t.TempDir()
+	composeRoots = []string{root}
+	if err := os.MkdirAll(filepath.Join(root, "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "demo", "docker-compose.yml"), []byte("services: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := &fakeRunner{active: true, enabled: true}
+	m := newTestManager(t, r)
+	ps, err := m.ComposeProjects()
+	if err != nil || len(ps) != 1 || ps[0].Name != "demo" {
+		t.Fatalf("projects: %+v %v", ps, err)
+	}
+	if _, err := m.ComposeAction("demo", "down", false); err == nil {
+		t.Fatal("down without confirm must fail")
+	}
+	if _, err := m.ComposeAction("../etc", "up", false); err == nil {
+		t.Fatal("path traversal must fail")
+	}
+	if _, err := m.ComposeAction("demo", "up", false); err != nil {
+		t.Fatalf("up: %v", err)
 	}
 }
 
