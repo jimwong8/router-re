@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
-	"sync"
 )
 
 // FileStore is a JSON-file backed Store. It keeps the same (section, option)
@@ -86,11 +86,16 @@ func (f *FileStore) writeLocked() error {
 		return fmt.Errorf("filestore: marshal: %w", err)
 	}
 	tmp := f.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	// 配置里可能含 Technitium 密码等凭据，文件必须是 0600。
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return fmt.Errorf("filestore: write %s: %w", tmp, err)
 	}
 	if err := os.Rename(tmp, f.path); err != nil {
 		return fmt.Errorf("filestore: rename %s: %w", f.path, err)
+	}
+	// 兼容历史 0644 文件：rename 不会改已有 inode 权限，显式收紧。
+	if err := os.Chmod(f.path, 0o600); err != nil {
+		return fmt.Errorf("filestore: chmod %s: %w", f.path, err)
 	}
 	return nil
 }

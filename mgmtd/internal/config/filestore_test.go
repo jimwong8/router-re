@@ -26,6 +26,24 @@ func TestNewFileStoreFailsFastOnReadOnlyDir(t *testing.T) {
 }
 
 // 正常可写目录不应被误杀。
+func TestFileStorePersistsWith0600(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cfg.json")
+	f, err := NewFileStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Set("technitium", "config", `{"password":"secret"}`); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config with secrets must be 0600, got %o", fi.Mode().Perm())
+	}
+}
+
 func TestNewFileStoreOKOnWritableDir(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "cfg.json")
 	fs, err := NewFileStore(p)
