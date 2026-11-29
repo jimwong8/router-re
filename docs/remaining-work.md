@@ -10,7 +10,7 @@
 | 模块 | 缺口 | 影响 | 阻塞原因 | 建议 |
 |---|---|---|---|---|
 | 无线服务 (wireless) | 仅本机 SSID/hostapd 配置渲染；AC（Access Controller）管理按要求永久移除 | 无法管理下联 AP/瘦 AP，仅能配本机 AP | 设计决定（见 `internal/wireless/ac.go` 注释） | 如需 AC，另立项目；当前保持现状 |
-| DPI (dpi/dpiflow) | 仅用户态流跟踪（TLS SNI/HTTP Host/DNS），**未接入 NFQUEUE 数据面** | 无法在转发路径上实时分类/拦截，仅渲染 nft 规则文本 | 需内核 NFQUEUE + 用户态队列；`grep NFQUEUE` 在 dpi 包中无命中 | 接入 NFQUEUE + bypass，避免用户态挂掉断网 |
+| DPI (dpi/dpiflow) | 已接入 NFQUEUE 用户态数据面（`internal/dpiengine`，默认关闭；内核无 nfnetlink_queue 时接口明确禁用） | 可按应用打 fwmark/显式 drop；按应用限速仍需 HTB 按同一 Mark 建类 | 132 宿主内核缺 `nfnetlink_queue`，需在支持的路由器宿主验证 | 见 `docs/dpi-nfqueue-engine.md` |
 | DPI 编译降级 | `ndpi_stub.go` 在非 linux/非 cgo 环境下 `ClassifyPacket` 恒返回 `ErrUnsupported` | 跨平台构建能编译但无分类能力 | CGO 依赖 nDPI | 目标机保持 CGO_ENABLED=1 |
 
 ## 已清零（2026-10-29 复核通过）

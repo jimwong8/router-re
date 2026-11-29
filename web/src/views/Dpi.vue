@@ -1,5 +1,43 @@
 <template>
   <div>
+    <el-card shadow="never" style="margin-bottom: 16px">
+      <template #header>NFQUEUE 数据面（按应用识别打 fwmark，供 tc/HTB 限速）</template>
+      <el-alert
+        v-if="!kernelAvailable"
+        title="当前内核/容器不支持 NFQUEUE（缺 nfnetlink_queue 或 CAP_NET_ADMIN），开关已禁用。不会下发任何 queue 规则，避免断网。"
+        type="warning"
+        show-icon
+        :closable="false"
+        style="margin-bottom: 12px"
+      />
+      <el-form inline @submit.prevent>
+        <el-form-item label="接管转发流量">
+          <el-switch
+            v-model="engineEnabled"
+            :disabled="!kernelAvailable || engineLoading"
+            @change="toggleEngine"
+          />
+        </el-form-item>
+        <el-form-item label="队列号">
+          <el-input-number v-model="engineConfig.queue_num" :min="1" :max="65535" :disabled="engineStatus.running" />
+        </el-form-item>
+        <el-form-item label="队列长度">
+          <el-input-number v-model="engineConfig.max_queue_len" :min="1" :max="65535" :disabled="engineStatus.running" />
+        </el-form-item>
+      </el-form>
+      <div class="engine-state">
+        <el-tag :type="engineStatus.running ? 'success' : 'info'">
+          {{ engineStatus.running ? '运行中' : '未运行' }}
+        </el-tag>
+        <span>收包 {{ engineStatus.packets || 0 }}</span>
+        <span>打标 {{ engineStatus.marked || 0 }}</span>
+        <span>丢弃 {{ engineStatus.dropped || 0 }}</span>
+        <span>错误 {{ engineStatus.errors || 0 }}</span>
+        <span v-if="engineStatus.last_error" class="engine-error">最近错误：{{ engineStatus.last_error }}</span>
+      </div>
+      <pre v-if="engineListing" class="cmd-output">{{ engineListing }}</pre>
+    </el-card>
+
     <el-card shadow="never">
       <template #header>应用识别（DPI）— 标记下发到数据面</template>
 
@@ -186,7 +224,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, reactive } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 interface MarkRule {
@@ -339,6 +377,78 @@ async function saveDpiRules() {
   }
 }
 
+// ---------- NFQUEUE 数据面（/api/v1/dpi/engine） ----------
+interface EngineStatus {
+  running: boolean;
+  queue_num: number;
+  packets: number;
+  marked: number;
+  dropped: number;
+  errors: number;
+  last_error?: string;
+}
+
+const engineConfig = reactive({ queue_num: 200, max_queue_len: 1024 });
+const engineStatus = reactive<EngineStatus>({
+  running: false,
+  queue_num: 200,
+  packets: 0,
+  marked: 0,
+  dropped: 0,
+  errors: 0,
+});
+const engineEnabled = ref(false);
+const engineLoading = ref(false);
+const kernelAvailable = ref(false);
+const engineListing = ref('');
+
+async function loadEngine() {
+  try {
+    const res = await api.get('/api/v1/dpi/engine/status');
+    const cfg = res.data?.config || {};
+    engineConfig.queue_num = cfg.queue_num || 200;
+    engineConfig.max_queue_len = cfg.max_queue_len || 1024;
+    Object.assign(engineStatus, res.data?.status || {});
+    engineEnabled.value = !!engineStatus.running;
+    kernelAvailable.value = !!res.data?.kernel_available;
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || e.message);
+  }
+}
+
+async function toggleEngine(v: boolean) {
+  const action = v ? '开启' : '关闭';
+  try {
+    await ElMessageBox.confirm(
+      v
+        ? `将把所有转发流量送入 NFQUEUE ${engineConfig.queue_num}。内核规则带 bypass，进程异常时自动放行；仍可能增加少量延迟。确认${action}？`
+        : '将摘除 queue 规则并停止用户态消费者，确认关闭？',
+      `${action} NFQUEUE 数据面`,
+      { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' }
+    );
+  } catch {
+    engineEnabled.value = !v;
+    return;
+  }
+  engineLoading.value = true;
+  try {
+    const res = await api.post('/api/v1/dpi/engine', {
+      enabled: v,
+      queue_num: engineConfig.queue_num,
+      max_queue_len: engineConfig.max_queue_len,
+      confirm: true,
+    });
+    engineListing.value = res.data?.listing || '';
+    ElMessage.success(v ? 'NFQUEUE 数据面已开启' : 'NFQUEUE 数据面已关闭');
+  } catch (e: any) {
+    const msg = e?.response?.data?.detail || e?.response?.data?.message || e.message;
+    ElMessage.error(msg);
+  } finally {
+    engineLoading.value = false;
+    await loadEngine();
+  }
+}
+
 // ---------- 实时分类（/api/v1/dpi/classify） ----------
 const classifyDport = ref(80);
 const classifying = ref(false);
@@ -366,10 +476,23 @@ async function runClassify() {
 onMounted(() => {
   load();
   loadDpiRules();
+  loadEngine();
 });
 </script>
 
 <style scoped>
+.engine-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  margin-top: 4px;
+  color: #606266;
+  font-size: 13px;
+}
+.engine-error {
+  color: #f56c6c;
+}
 .cmd-output {
   background: #1e1e1e;
   color: #d4d4d4;

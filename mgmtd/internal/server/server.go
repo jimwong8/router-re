@@ -37,6 +37,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/ddns"
 	"github.com/jimwong/router-re/mgmtd/internal/dhcp"
 	"github.com/jimwong/router-re/mgmtd/internal/dpi"
+	"github.com/jimwong/router-re/mgmtd/internal/dpiengine"
 	"github.com/jimwong/router-re/mgmtd/internal/dpiflow"
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 	"github.com/jimwong/router-re/mgmtd/internal/firewall"
@@ -117,6 +118,8 @@ type Server struct {
 	// techSystemDNS 管理系统主 DNS 到本机 Technitium 的接管/回滚（可注入测试）。
 	techSystemDNS     *technitium.SystemDNSManager
 	techSystemDNSOnce sync.Once
+	// dpiEngine 是 NFQUEUE 用户态数据面（应用识别 + fwmark）。
+	dpiEngine *dpiengine.Engine
 	// taskQ is the background task queue.
 	taskQ *taskq.Queue
 	// accountMgr holds PPPoE/portal billing accounts (P4-2).
@@ -230,6 +233,7 @@ func New(cfg Config) *Server {
 		iperfRunner:   execx.DefaultRunner{},
 		svcMgr:        svcmgr.New(execx.DefaultRunner{}),
 		techSystemDNS: technitium.NewSystemDNSManager(execx.DefaultRunner{}),
+		dpiEngine:     dpiengine.New(dpiTracker),
 		accountMgr:    account.NewManager(),
 		billingPlans:  billing.DefaultPlans(),
 		rbacMgr:       rbac.NewManagerWithFile(cfg.AdminUser, cfg.AdminPassword, cfg.UserFile),
@@ -276,6 +280,8 @@ func New(cfg Config) *Server {
 	s.routes()
 	// 启动后恢复持久化的接管状态；默认关闭时清理安装脚本遗留的意外接管。
 	go s.reconcileTechnitiumSystemDNS()
+	// 启动后恢复 NFQUEUE 数据面；未启用时清理残留 queue 规则。
+	go s.reconcileDPIEngine()
 	// Restore persisted accounts and billing plans (P4-2).
 	s.loadAccounts()
 	s.loadBillingPlans()
@@ -365,6 +371,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/dpi/classify-payload", s.auth(s.auditWrap("dpi.classify.payload", s.handleClassifyPayload)))
 	s.mux.HandleFunc("GET /api/v1/dpi/mark-rules", s.auth(s.handleGetDPIMarkRules))
 	s.mux.HandleFunc("POST /api/v1/dpi/mark-rules", s.auth(s.auditWrap("dpi.markrules.set", s.handleSetDPIMarkRules)))
+	s.mux.HandleFunc("GET /api/v1/dpi/engine/status", s.auth(s.handleGetDPIEngine))
+	s.mux.HandleFunc("POST /api/v1/dpi/engine", s.auth(s.auditWrap("dpi.engine.set", s.handleSetDPIEngine)))
 	s.mux.HandleFunc("GET /api/v1/vlan", s.auth(s.handleGetVLAN))
 	s.mux.HandleFunc("POST /api/v1/vlan", s.auth(s.auditWrap("vlan.apply", s.handleSetVLAN)))
 	s.mux.HandleFunc("DELETE /api/v1/vlan/{name}", s.auth(s.auditWrap("vlan.delete", s.handleDeleteVLAN)))
