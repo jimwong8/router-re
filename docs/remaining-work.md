@@ -6,6 +6,8 @@
 > acct/proc 读值于本机内核（nf_conntrack 模块已加载）。
 
 > 更新 2026-10-29 04:50：remaining-work 原 4 项缺口已全部落地（acct 字节统计 / authportal 接线 / terminals 端点），见下表「已清零」。
+>
+> 更新 2026-11-29：DPI NFQUEUE 用户态数据面已落地；生产配置迁移到 `/var/lib/router-re/config.json` 并强制 0600；系统 DNS 接管开关已验证跨 mgmtd 重启保持。
 
 | 模块 | 缺口 | 影响 | 阻塞原因 | 建议 |
 |---|---|---|---|---|

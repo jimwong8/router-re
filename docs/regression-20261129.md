@@ -23,6 +23,7 @@ router-re 当前 HEAD 全仓测试通过、前端构建通过、生产 132 全�
 | 生产 132 DPI | 队列 232 | kernel_available=true，开启/关闭/nft 清理全部通过 |
 | 生产 132 DNSE2E | `BASE=http://10.100.1.132:9090 python3 scripts/e2e_test.py` | 193 通过 / 30 空 / 0 失败 |
 | 系统 DNS 接管 | 132 开启→重启 mgmtd→仍接管→关闭恢复 | 通过（配置已迁到 `/var/lib/router-re/config.json`） |
+| 配置凭据权限 | 132 写入配置后 `stat -c %a` | 0600（FileStore 强制） |
 
 ## 生产状态
 
