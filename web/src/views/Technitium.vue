@@ -24,10 +24,11 @@
         <el-col :span="6">
           <div class="stat-box">
             <div class="stat-title">状态</div>
-            <div class="stat-value">
-              <el-tag :type="status.reachable ? 'success' : 'info'" size="small">
+            <div class="stat-value state-line">
+              <span class="dot" :class="status.reachable ? 'dot-ok' : 'dot-off'"></span>
+              <span :class="status.reachable ? 'txt-ok' : 'txt-off'">
                 {{ status.reachable ? '在线' : (cfg.enabled ? '离线' : '未启用') }}
-              </el-tag>
+              </span>
             </div>
           </div>
         </el-col>
@@ -282,6 +283,12 @@ onMounted(load);
 .technitium .stat-box { display: flex; flex-direction: column; }
 .technitium .stat-title { color: var(--el-text-color-secondary); font-size: 14px; margin-bottom: 6px; }
 .technitium .stat-value { font-size: 22px; line-height: 1.2; }
+.technitium .state-line { display: flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 600; }
+.technitium .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.technitium .dot-ok { background: #67c23a; box-shadow: 0 0 0 3px rgba(103, 194, 58, 0.2); }
+.technitium .dot-off { background: #c0c4cc; }
+.technitium .txt-ok { color: #529b2e; }
+.technitium .txt-off { color: #909399; }
 .technitium .fwd-list { display: flex; flex-direction: column; gap: 6px; }
 .technitium .fwd-row { display: flex; gap: 8px; align-items: center; }
 .technitium .hint { margin-left: 12px; color: #909399; font-size: 12px; }
