@@ -37,6 +37,24 @@ func (f *fakeRunner) Run(name string, args ...string) (string, error) {
 		return "systemd 252", nil
 	case key == "docker --version":
 		return "Docker version 20.10.24, build abc", nil
+	case key == "timeout 8s docker ps -a --no-trunc --format {{json .}}":
+		return `{"ID":"abc123","Image":"nginx:latest","Command":"nginx -g","CreatedAt":"2026-01-01","Status":"Up 2 hours","State":"running","Names":"/web","Ports":"0.0.0.0:80->80/tcp","ImageID":"sha256:deadbeef"}`, nil
+	case key == "timeout 8s docker images --no-trunc --format {{json .}}":
+		return `{"ID":"sha256:deadbeef","Repository":"nginx","Tag":"latest","CreatedAt":"2026-01-01","Size":"10MB","Containers":"1"}`, nil
+	case key == "timeout 8s docker network ls --no-trunc --format {{json .}}":
+		return `{"ID":"net123","Name":"mynet","Driver":"bridge","Scope":"local","CreatedAt":"2026-01-01","Internal":"false","IPv6":"false"}`, nil
+	case key == "timeout 8s docker volume ls --format {{json .}}":
+		return `{"Name":"myvol","Driver":"local","Scope":"local","Mountpoint":"/var/lib/docker/volumes/myvol"}`, nil
+	case key == "timeout 8s docker system df --format {{json .}}":
+		return `{"Type":"Images","Active":"1","Size":"10MB","Reclaimable":"0B","TotalCount":"1"}`, nil
+	case key == "timeout 30s docker rm abc123":
+		return "abc123", nil
+	case key == "timeout 30s docker rmi sha256:deadbeef":
+		return "sha256:deadbeef", nil
+	case key == "timeout 30s docker network rm net123":
+		return "net123", nil
+	case key == "timeout 30s docker volume rm myvol":
+		return "myvol", nil
 	case key == "systemctl enable docker.service docker.socket":
 		f.enabled = true
 		return "", nil
@@ -115,6 +133,65 @@ func TestNoSystemdIsNotAvailable(t *testing.T) {
 	}
 	if _, err := m.SetEnabled(true); err == nil {
 		t.Fatal("enable must fail without systemd")
+	}
+}
+
+func TestResourceListsAndActions(t *testing.T) {
+	r := &fakeRunner{active: true, enabled: true}
+	m := newTestManager(t, r)
+
+	cs, err := m.Containers()
+	if err != nil || len(cs) != 1 || cs[0].State != "running" {
+		t.Fatalf("containers: %+v %v", cs, err)
+	}
+	im, err := m.Images()
+	if err != nil || len(im) != 1 || im[0].Repository != "nginx" {
+		t.Fatalf("images: %+v %v", im, err)
+	}
+	nw, err := m.Networks()
+	if err != nil || len(nw) != 1 || nw[0].Name != "mynet" {
+		t.Fatalf("networks: %+v %v", nw, err)
+	}
+	vs, err := m.Volumes()
+	if err != nil || len(vs) != 1 || vs[0].Name != "myvol" {
+		t.Fatalf("volumes: %+v %v", vs, err)
+	}
+	df, err := m.SystemDF()
+	if err != nil || len(df) != 1 || df[0].Type != "Images" {
+		t.Fatalf("df: %+v %v", df, err)
+	}
+
+	if _, err := m.ContainerAction("abc123", "remove"); err != nil {
+		t.Fatalf("container rm: %v", err)
+	}
+	if _, err := m.RemoveImage("sha256:deadbeef"); err != nil {
+		t.Fatalf("image rm: %v", err)
+	}
+	if _, err := m.RemoveNetwork("net123"); err != nil {
+		t.Fatalf("network rm: %v", err)
+	}
+	if _, err := m.RemoveVolume("myvol"); err != nil {
+		t.Fatalf("volume rm: %v", err)
+	}
+}
+
+func TestResourceInputValidation(t *testing.T) {
+	r := &fakeRunner{active: true, enabled: true}
+	m := newTestManager(t, r)
+	if _, err := m.ContainerAction("../x", "start"); err == nil {
+		t.Fatal("invalid container id accepted")
+	}
+	if _, err := m.ContainerAction("abc123", "exec"); err == nil {
+		t.Fatal("invalid action accepted")
+	}
+	if _, err := m.PullImage("-x"); err == nil {
+		t.Fatal("invalid image ref accepted")
+	}
+	if _, err := m.CreateNetwork("../x", "bridge"); err == nil {
+		t.Fatal("invalid network name accepted")
+	}
+	if _, err := m.CreateNetwork("ok", "exec"); err == nil {
+		t.Fatal("invalid network driver accepted")
 	}
 }
 

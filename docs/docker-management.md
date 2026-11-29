@@ -1,7 +1,7 @@
 # Docker 管理
 
 ## 范围
-router-re 只管理**本机已安装的 Docker 引擎服务**，不替代 Container Manager，不创建/删除容器，也不直接调用 Docker HTTP API。
+router-re 管理**本机 Docker 引擎与常用资源**：服务开关、容器、镜像、网络、数据卷和磁盘占用。它通过受控的 `docker` CLI 执行操作，不直接暴露 Docker HTTP API；所有 ID/名称/镜像引用/驱动均有白名单校验。
 
 ## API
 - `GET /api/v1/docker` → 真实状态
@@ -13,6 +13,19 @@ router-re 只管理**本机已安装的 Docker 引擎服务**，不替代 Contai
 - `POST /api/v1/docker/service`
   - `{"enabled":true}`：enable + start `docker.service` 和 `docker.socket`
   - `{"enabled":false,"confirm":true}`：disable + stop 两个单元；缺少 `confirm` 返回 422/10681
+- `GET /api/v1/docker/containers` → 容器列表（含已停止）
+- `POST /api/v1/docker/containers/{id}/action`
+  - `{"action":"start|stop|restart|pause|unpause|kill|remove"}`
+  - `remove` 必须 `confirm:true`
+- `GET /api/v1/docker/images` → 本地镜像
+- `POST /api/v1/docker/images/pull` → `{"ref":"busybox:latest"}`
+- `POST /api/v1/docker/images/{id}/remove` → 必须 `confirm:true`
+- `GET /api/v1/docker/networks`
+- `POST /api/v1/docker/networks` → `{"name":"app-net","driver":"bridge"}`
+- `POST /api/v1/docker/networks/{id}/remove` → 必须 `confirm:true`
+- `GET /api/v1/docker/volumes`
+- `POST /api/v1/docker/volumes/{name}/remove` → 必须 `confirm:true`
+- `GET /api/v1/docker/df` → 镜像/容器/卷/构建缓存磁盘占用
 
 ## 为什么同时操作 docker.socket
 Debian 的 `docker.service` 由 `docker.socket` 按需拉起。只 stop service 时，下一次客户端连接会重新激活 dockerd，造成“已关闭”假象。必须同时 disable/stop `docker.service` 与 `docker.socket`。
@@ -28,5 +41,9 @@ apt-get update && apt-get install -y docker.io
 - 无 confirm 停止 → 422/10681
 - 开启 → active=true、socket=true、version 可见
 - 关闭 → 1 秒后回读 active=false、enabled=false、socket=false
-- 浏览器截图 Qwen3-VL 判定 PASS
+- 容器 stop/start 真实改变 state；remove 无 confirm → 422/10693
+- 镜像 pull 真实拉取 busybox；image remove 无 confirm → 422/10696
+- 网络 create/remove 真实生效；remove 无 confirm → 422/10699
+- 卷 remove 无 confirm → 422/10701
+- 容器/镜像/网络标签页浏览器截图 Qwen3-VL 判定 PASS
 - `scripts/quality_gate.sh` PASS
