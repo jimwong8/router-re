@@ -1,0 +1,510 @@
+{
+  "10000": [
+    "dpi classify failed",
+    "token issue fail",
+    "wg keypair generate fail"
+  ],
+  "10007": [
+    "bad dport",
+    "json decode fail",
+    "missing dport",
+    "read body fail"
+  ],
+  "10009": [
+    "dhcp apply failed",
+    "dhcp validation failed"
+  ],
+  "10010": [
+    "config unmarshal error",
+    "dhcp leases read failed",
+    "firewall validation failed"
+  ],
+  "10011": [
+    "client list failed",
+    "dhcp runner not initialized",
+    "firewall apply failed"
+  ],
+  "10014": [
+    "invalid dhcp server config",
+    "invalid dhcp v6 config"
+  ],
+  "10020": [
+    "config unmarshal error",
+    "invalid client limits",
+    "invalid pppoe config",
+    "invalid qos rule"
+  ],
+  "10021": [
+    "invalid body",
+    "invalid client selector",
+    "pppoe validation failed",
+    "qos validation failed"
+  ],
+  "10022": [
+    "invalid snmp config",
+    "qos apply failed",
+    "qos client limits apply failed"
+  ],
+  "10030": [
+    "cloud register failed",
+    "rule parse error"
+  ],
+  "10031": [
+    "heartbeat failed",
+    "invalid body"
+  ],
+  "10032": [
+    "no valid rules parsed",
+    "ssid invalid"
+  ],
+  "10040": [
+    "audit query failed",
+    "interface apply failed",
+    "invalid ip"
+  ],
+  "10043": [
+    "dpi mark apply failed",
+    "invalid dpi mark rule",
+    "ips must not be empty"
+  ],
+  "10044": [
+    "radius not configured",
+    "wan policy apply failed"
+  ],
+  "10050": [
+    "invalid body",
+    "pppoe sessions failed",
+    "vlan list failed"
+  ],
+  "10051": [
+    "invalid payload_hex",
+    "invalid vlan request"
+  ],
+  "10052": [
+    "exec runner not initialized",
+    "users must not be empty",
+    "vlan validation failed"
+  ],
+  "10053": [
+    "invalid body",
+    "pppoe user invalid",
+    "vlan apply failed"
+  ],
+  "10054": [
+    "bgp config invalid",
+    "invalid body",
+    "name required"
+  ],
+  "10055": [
+    "invalid port",
+    "ospf config invalid",
+    "vlan delete failed"
+  ],
+  "10097": [
+    "invalid iface",
+    "no runner"
+  ],
+  "10110": [
+    "invalid body",
+    "json decode fail"
+  ],
+  "10111": [
+    "ddns not configured",
+    "validation failed"
+  ],
+  "10112": [
+    "nft apply failed",
+    "public ip detect failed"
+  ],
+  "10113": [
+    "bad rule id",
+    "unsupported provider"
+  ],
+  "10114": [
+    "empty rule set",
+    "public ip detect failed"
+  ],
+  "10115": [
+    "json decode fail",
+    "validation failed"
+  ],
+  "10121": [
+    "empty rule set",
+    "validation failed"
+  ],
+  "10122": [
+    "policy apply failed",
+    "validation failed"
+  ],
+  "10123": [
+    "bad policy id",
+    "invalid body"
+  ],
+  "10124": [
+    "empty rule set",
+    "validation failed"
+  ],
+  "10130": [
+    "invalid body",
+    "ipv6 addr list failed",
+    "no runner",
+    "traffic counters read failed"
+  ],
+  "10131": [
+    "ddns status failed",
+    "invalid body",
+    "traffic counters read failed",
+    "validation failed"
+  ],
+  "10132": [
+    "empty list",
+    "invalid body"
+  ],
+  "10133": [
+    "resolve failed",
+    "validation failed"
+  ],
+  "10140": [
+    "invalid body",
+    "json decode fail"
+  ],
+  "10141": [
+    "empty account set",
+    "invalid host",
+    "invalid server",
+    "validation failed"
+  ],
+  "10142": [
+    "invalid body",
+    "name required",
+    "no account applied",
+    "ping failed",
+    "remote access status failed"
+  ],
+  "10143": [
+    "json decode fail",
+    "missing username",
+    "traceroute failed",
+    "validation failed"
+  ],
+  "10144": [
+    "account not found",
+    "dns lookup failed",
+    "invalid body",
+    "validation failed"
+  ],
+  "10145": [
+    "interface stats failed",
+    "list timezones failed",
+    "mapping not found",
+    "missing username"
+  ],
+  "10146": [
+    "account not found",
+    "load wol targets failed"
+  ],
+  "10147": [
+    "json decode fail",
+    "missing username"
+  ],
+  "10148": [
+    "invalid body",
+    "validation failed"
+  ],
+  "10149": [
+    "no account manager",
+    "save wol targets failed"
+  ],
+  "10150": [
+    "bind mac failed",
+    "invalid body",
+    "json decode fail"
+  ],
+  "10151": [
+    "invalid body",
+    "validation failed"
+  ],
+  "10152": [
+    "duplicate rule id",
+    "empty import",
+    "neighbors failed",
+    "wake failed"
+  ],
+  "10153": [
+    "invalid body",
+    "no account manager",
+    "rules must not be empty",
+    "validation failed"
+  ],
+  "10154": [
+    "no runner",
+    "top connections failed"
+  ],
+  "10160": [
+    "invalid body",
+    "json decode fail",
+    "read body fail"
+  ],
+  "10161": [
+    "add failed",
+    "invalid body",
+    "validation failed"
+  ],
+  "10162": [
+    "empty plan set",
+    "json decode fail",
+    "no member"
+  ],
+  "10163": [
+    "nft apply failed",
+    "plan validation failed"
+  ],
+  "10166": [
+    "json decode fail",
+    "text must not be empty"
+  ],
+  "10173": [
+    "confirmation required",
+    "policies must not be empty"
+  ],
+  "10190": [
+    "invalid body",
+    "invalid iface"
+  ],
+  "10191": [
+    "exec runner not initialized",
+    "invalid nd config"
+  ],
+  "10210": [
+    "invalid body",
+    "需要 admin 角色"
+  ],
+  "10211": [
+    "invalid body",
+    "invalid rule"
+  ],
+  "10212": [
+    "invalid body",
+    "rules must not be empty",
+    "weak password"
+  ],
+  "10213": [
+    "hash error",
+    "invalid body"
+  ],
+  "10214": [
+    "create failed",
+    "invalid rotate config"
+  ],
+  "10215": [
+    "apply rotate failed",
+    "missing username"
+  ],
+  "10216": [
+    "delete failed",
+    "invalid body"
+  ],
+  "10217": [
+    "invalid syslog target",
+    "missing username"
+  ],
+  "10219": [
+    "invalid syslog target",
+    "weak password"
+  ],
+  "10220": [
+    "invalid bundle",
+    "password change failed"
+  ],
+  "10221": [
+    "bundle 校验失败",
+    "missing username"
+  ],
+  "10222": [
+    "build plan failed",
+    "user not found"
+  ],
+  "10224": [
+    "bundle 校验失败",
+    "invalid role"
+  ],
+  "10225": [
+    "cannot demote/disable last admin",
+    "restore requires confirm=true"
+  ],
+  "10226": [
+    "restore failed",
+    "snapshot failed",
+    "update failed"
+  ],
+  "10254": [
+    "confirmation required",
+    "invalid body"
+  ],
+  "10255": [
+    "system dns apply failed",
+    "system dns preflight failed"
+  ],
+  "10256": [
+    "save failed and rollback failed",
+    "save failed; system dns rolled back"
+  ],
+  "10259": [
+    "local forwarder blocked",
+    "local ip detection failed"
+  ],
+  "10318": [
+    "invalid body",
+    "tables must not be empty"
+  ],
+  "10347": [
+    "invalid body",
+    "rules must not be empty"
+  ],
+  "10369": [
+    "members 不能为空",
+    "save failed"
+  ],
+  "10500": [
+    "download write",
+    "not running",
+    "sha256 mismatch",
+    "wechat not configured"
+  ],
+  "10501": [
+    "apply failed",
+    "too large",
+    "wechat failed",
+    "读取镜像失败"
+  ],
+  "10502": [
+    "invalid appid",
+    "too small",
+    "镜像不可用于本机"
+  ],
+  "10503": [
+    "checksum mismatch",
+    "invalid body",
+    "webfilter config not writable"
+  ],
+  "10504": [
+    "invalid body",
+    "missing path",
+    "not an elf binary"
+  ],
+  "10505": [
+    "backup old",
+    "invalid body",
+    "unknown service"
+  ],
+  "10506": [
+    "invalid JSON body",
+    "replace binary",
+    "validation failed"
+  ],
+  "10507": [
+    "nft apply failed",
+    "service switch failed"
+  ],
+  "10508": [
+    "invalid JSON body",
+    "invalid body"
+  ],
+  "10509": [
+    "invalid iperf config",
+    "validation failed"
+  ],
+  "10510": [
+    "iperf run failed",
+    "validation failed"
+  ],
+  "11000": [
+    "json decode fail",
+    "unauthorized"
+  ],
+  "11001": [
+    "invalid body",
+    "pptp config invalid"
+  ],
+  "11002": [
+    "import failed",
+    "write pptpd.conf failed"
+  ],
+  "11003": [
+    "invalid body",
+    "write pptpd-options failed"
+  ],
+  "11004": [
+    "missing phone",
+    "write chap-secrets failed"
+  ],
+  "11005": [
+    "json decode fail",
+    "sms not configured"
+  ],
+  "11006": [
+    "l2tp config invalid",
+    "rate limited"
+  ],
+  "11007": [
+    "send failed",
+    "write xl2tpd.conf failed"
+  ],
+  "11008": [
+    "invalid body",
+    "write options.xl2tpd failed"
+  ],
+  "11009": [
+    "missing phone or code",
+    "write ipsec conf failed"
+  ],
+  "11010": [
+    "code expired",
+    "write ipsec secrets failed"
+  ],
+  "11011": [
+    "invalid code",
+    "write chap-secrets failed"
+  ],
+  "11012": [
+    "code not found",
+    "json decode fail"
+  ],
+  "11013": [
+    "invalid body",
+    "openvpn config invalid"
+  ],
+  "11014": [
+    "missing url",
+    "write openvpn conf failed"
+  ],
+  "11015": [
+    "invalid url",
+    "json decode fail",
+    "openvpn pki init failed"
+  ],
+  "11016": [
+    "invalid method",
+    "remote required"
+  ],
+  "11017": [
+    "invalid client name",
+    "invalid root_mbit",
+    "no terminals",
+    "plan failed"
+  ],
+  "11018": [
+    "bad plan",
+    "confirm required",
+    "no smart plan",
+    "pki unavailable"
+  ],
+  "11908": [
+    "unsafe entry name",
+    "unsafe key name"
+  ],
+  "11910": [
+    "multipart parse failed",
+    "multipart read failed"
+  ]
+}

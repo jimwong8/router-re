@@ -63,6 +63,13 @@ else
     cat /tmp/quality_gate_nft.log
 fi
 
+# 错误码不能被不同消息复用；历史冲突已基线化，只阻止新增。
+echo "== error code uniqueness =="
+if ! python3 "$ROOT/scripts/error_code_unique_check.py"; then
+    echo "FAIL: 新增错误码冲突（新代码必须用唯一 code，或评审后更新 baseline）"
+    FAIL=1
+fi
+
 # 前端调用的路径必须真在后端注册过。之前 /vpn/tunnels 就是前端调用了未注册路径，
 # 页面永远空白但所有后端测试都是绿的 —— 这类问题只有跨层对比才能发现。
 echo "== api contract =="
