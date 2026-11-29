@@ -85,6 +85,7 @@ export const navGroups: NavGroup[] = [
       { path: '/dhcp', label: 'DHCP 服务', ik: 'dhcpd' },
       { path: '/dns', label: 'DNS 服务', ik: 'dns' },
       { path: '/dns-multiline', label: '多线路 DNS', ik: 'dns' },
+      { path: '/technitium', label: 'Technitium DNS', ik: 'dns' },
       { path: '/upnp', label: 'UPnP 设置', ik: 'upnpd' },
       { path: '/network', label: '端口映射 / DMZ', ik: 'dnat' },
       { path: '/network-tools', label: '网络工具', ik: 'tool' },

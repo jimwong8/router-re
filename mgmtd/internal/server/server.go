@@ -390,6 +390,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/exitpool/refresh", s.auth(s.auditWrap("exitpool.refresh", s.handleRefreshExitPool)))
 	s.mux.HandleFunc("GET /api/v1/exitpool/exits", s.auth(s.handleGetExitPoolExits))
 	s.mux.HandleFunc("GET /api/v1/exitpool/status", s.auth(s.handleGetExitPoolStatus))
+	// Technitium DNS Server（外部 .NET DNS 实例的 HTTP API 桥：只读状态/区/查询日志 + 配置）
+	// 与 internal/dnsproxy（本机 dnsmasq 转发）并存：Technitium 是上游递归/权威服务器。
+	s.mux.HandleFunc("GET /api/v1/technitium", s.auth(s.handleGetTechnitium))
+	s.mux.HandleFunc("POST /api/v1/technitium/config", s.auth(s.auditWrap("technitium.config.save", s.handleSetTechnitium)))
+	s.mux.HandleFunc("POST /api/v1/technitium/refresh", s.auth(s.auditWrap("technitium.refresh", s.handleTechnitiumRefresh)))
+	s.mux.HandleFunc("GET /api/v1/technitium/zones", s.auth(s.handleTechnitiumZones))
+	s.mux.HandleFunc("GET /api/v1/technitium/logs", s.auth(s.handleTechnitiumQueryLogs))
 	// Tailscale（接系统 tailscaled，只通过 unix socket 下发命令）
 	s.mux.HandleFunc("GET /api/v1/vpn/tailscale/config", s.auth(s.handleGetTailscale))
 	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/config", s.auth(s.auditWrap("vpn.tailscale.save", s.handleSetTailscale)))

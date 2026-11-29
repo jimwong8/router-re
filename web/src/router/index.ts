@@ -24,6 +24,7 @@ import Security from '../views/Security.vue';
 import Services from '../views/Services.vue';
 import Ipv6 from '../views/Ipv6.vue';
 import ExitPool from '../views/ExitPool.vue';
+import Technitium from '../views/Technitium.vue';
 import Accounts from '../views/Accounts.vue';
 import Users from '../views/Users.vue';
 import Dns from '../views/Dns.vue';
@@ -90,6 +91,7 @@ const routes = [
   { path: '/services', component: Services, meta: { requiresAuth: true } },
   { path: '/ipv6', component: Ipv6, meta: { requiresAuth: true } },
   { path: '/exit-pool', component: ExitPool, meta: { requiresAuth: true } },
+  { path: '/technitium', component: Technitium, meta: { requiresAuth: true } },
   { path: '/stats', component: Stats, meta: { requiresAuth: true } },
   { path: '/traffic', component: Traffic, meta: { requiresAuth: true } },
   { path: '/network', component: Network, meta: { requiresAuth: true } },
