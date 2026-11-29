@@ -22,6 +22,7 @@ import Traffic from '../views/Traffic.vue';
 import Network from '../views/Network.vue';
 import Security from '../views/Security.vue';
 import Services from '../views/Services.vue';
+import Docker from '../views/Docker.vue';
 import Ipv6 from '../views/Ipv6.vue';
 import ExitPool from '../views/ExitPool.vue';
 import Technitium from '../views/Technitium.vue';
@@ -89,6 +90,7 @@ const routes = [
   { path: '/logs', component: LogCenter, meta: { requiresAuth: true } },
   { path: '/portal', component: Portal, meta: { requiresAuth: true } },
   { path: '/services', component: Services, meta: { requiresAuth: true } },
+  { path: '/docker', component: Docker, meta: { requiresAuth: true } },
   { path: '/ipv6', component: Ipv6, meta: { requiresAuth: true } },
   { path: '/exit-pool', component: ExitPool, meta: { requiresAuth: true } },
   { path: '/technitium', component: Technitium, meta: { requiresAuth: true } },

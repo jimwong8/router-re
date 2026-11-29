@@ -121,6 +121,7 @@ export const navGroups: NavGroup[] = [
     ik: 'extend_service',
     items: [
       { path: '/services', label: '服务状态', ik: 'service' },
+      { path: '/docker', label: 'Docker 管理', ik: 'docker' },
       { path: '/ddns', label: '动态域名', ik: 'ddns' },
       { path: '/remote', label: '内网穿透', ik: 'frp' },
       { path: '/snmp', label: 'SNMP 服务', ik: 'snmpd' },

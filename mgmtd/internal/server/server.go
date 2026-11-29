@@ -36,6 +36,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/conntrack"
 	"github.com/jimwong/router-re/mgmtd/internal/ddns"
 	"github.com/jimwong/router-re/mgmtd/internal/dhcp"
+	"github.com/jimwong/router-re/mgmtd/internal/dockermgr"
 	"github.com/jimwong/router-re/mgmtd/internal/dpi"
 	"github.com/jimwong/router-re/mgmtd/internal/dpiengine"
 	"github.com/jimwong/router-re/mgmtd/internal/dpiflow"
@@ -115,6 +116,8 @@ type Server struct {
 	iperfLast iperf.Result
 	// svcMgr manages ssh/telnet/ftp/dnsmasq enable/disable switches.
 	svcMgr *svcmgr.Manager
+	// dockerMgr manages the local Docker engine service.
+	dockerMgr *dockermgr.Manager
 	// techSystemDNS 管理系统主 DNS 到本机 Technitium 的接管/回滚（可注入测试）。
 	techSystemDNS     *technitium.SystemDNSManager
 	techSystemDNSOnce sync.Once
@@ -232,6 +235,7 @@ func New(cfg Config) *Server {
 		rebootRunner:  execx.DefaultRunner{},
 		iperfRunner:   execx.DefaultRunner{},
 		svcMgr:        svcmgr.New(execx.DefaultRunner{}),
+		dockerMgr:     dockermgr.New(execx.DefaultRunner{}),
 		techSystemDNS: technitium.NewSystemDNSManager(execx.DefaultRunner{}),
 		dpiEngine:     dpiengine.New(dpiTracker),
 		accountMgr:    account.NewManager(),
@@ -567,6 +571,8 @@ func (s *Server) routes() {
 	// P13：Web 管理端口、主机标识、多 WAN 健康检查
 	s.mux.HandleFunc("GET /api/v1/webadmin", s.auth(s.handleGetWebAdmin))
 	// ---- P15: 进程与服务 / DDoS / 时间段策略 / 网络工具 ----
+	s.mux.HandleFunc("GET /api/v1/docker", s.auth(s.handleGetDocker))
+	s.mux.HandleFunc("POST /api/v1/docker/service", s.auth(s.auditWrap("docker.service", s.handleSetDockerService)))
 	s.mux.HandleFunc("GET /api/v1/system/services", s.auth(s.handleListServices))
 	s.mux.HandleFunc("POST /api/v1/system/services/action", s.auth(s.handleServiceAction))
 	s.mux.HandleFunc("GET /api/v1/services/status", s.auth(s.handleServicesStatus))
