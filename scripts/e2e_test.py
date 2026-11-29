@@ -47,6 +47,12 @@ EXPECTED_422 = {
     "/api/v1/lb/preview",       # 没有 enabled 成员时无法选路
 }
 
+# 参数指向“不存在的对象”时 404 是正确语义，不是接口故障。
+EXPECTED_404 = {
+    "/api/v1/objects/groups/nft",   # 默认 name 不存在
+    "/api/v1/vpn/clients/plan",     # 还没有 VPN 客户端配置
+}
+
 DEFAULT_QUERY = {
     "/api/v1/dpi/classify": "?dport=80&proto=tcp",
     # 子网换算必须带 cidr，否则 422 是正确语义（参数缺失），不是接口坏
@@ -59,6 +65,10 @@ DEFAULT_QUERY = {
     # 能被 inspect 识别出 magic=elf（不是固件），用来验证"读取+识别"这条路径
     "/api/v1/firmware/inspect": "?path=/bin/true",
     "/api/v1/iface/tune": "?iface=ens18",
+    "/api/v1/appid/lookup": "?host=www.bilibili.com",
+    "/api/v1/logs/by-category": "?category=system&limit=20",
+    "/api/v1/htb/smart-plan": "?iface=eth0&root_mbit=100",
+    "/api/v1/objects/groups/nft": "?name=e2e-probe",
 }
 
 
@@ -70,6 +80,9 @@ def extract_routes() -> list[tuple[str, str]]:
     for method, path in pat.findall(src):
         if "{" in path:
             continue  # 带路径参数的跳过（无边界的 id 无法安全构造）
+        # 只验收 API；静态页面/前端路由不是后端契约。
+        if not path.startswith("/api/v1/"):
+            continue
         routes.append((method, path))
     return routes
 
@@ -126,6 +139,9 @@ def main() -> int:
         status, body, elapsed = call(method, url, token=token)
         if status == 422 and path in EXPECTED_422:
             print(f"{'SKIP':<6} {status:<6} {elapsed:>6.2f}s {path}  (缺前置条件，拒绝正确)")
+            continue
+        if status == 404 and path in EXPECTED_404:
+            print(f"{'SKIP':<6} {status:<6} {elapsed:>6.2f}s {path}  (对象不存在，404 正确)")
             continue
         if status != 200:
             bad += 1
