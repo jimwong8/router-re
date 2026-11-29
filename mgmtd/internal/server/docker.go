@@ -85,6 +85,11 @@ func (s *Server) handleDockerContainerAction(w http.ResponseWriter, r *http.Requ
 			"删除容器不可恢复；请带 confirm:true 重试"))
 		return
 	}
+	if body.Action == "kill" && !body.Confirm {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(10704, "confirm required to kill container",
+			"强制终止容器会立即杀死进程；请带 confirm:true 重试"))
+		return
+	}
 	id := r.PathValue("id")
 	out, err := s.dockerManager().ContainerAction(id, body.Action)
 	if err != nil {

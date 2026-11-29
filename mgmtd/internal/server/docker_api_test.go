@@ -123,6 +123,18 @@ func TestDockerRemoveContainerRequiresConfirm(t *testing.T) {
 	}
 }
 
+func TestDockerKillRequiresConfirm(t *testing.T) {
+	s := &Server{dockerMgr: dockerTestManager(t)}
+	req := httptest.NewRequest("POST", "/api/v1/docker/containers/abc123/action",
+		strings.NewReader(`{"action":"kill"}`))
+	req.SetPathValue("id", "abc123")
+	w := httptest.NewRecorder()
+	s.handleDockerContainerAction(w, req)
+	if w.Code != 422 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestDockerDisableRequiresConfirm(t *testing.T) {
 	r := &dockerTestRunner{active: true}
 	s := &Server{dockerMgr: &dockermgr.Manager{

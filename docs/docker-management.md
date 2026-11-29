@@ -41,7 +41,7 @@ apt-get update && apt-get install -y docker.io
 - 无 confirm 停止 → 422/10681
 - 开启 → active=true、socket=true、version 可见
 - 关闭 → 1 秒后回读 active=false、enabled=false、socket=false
-- 容器 stop/start 真实改变 state；remove 无 confirm → 422/10693
+- 容器 stop/start 真实改变 state；remove 无 confirm → 422/10693；kill 无 confirm → 422/10704
 - 镜像 pull 真实拉取 busybox；image remove 无 confirm → 422/10696
 - 网络 create/remove 真实生效；remove 无 confirm → 422/10699
 - 卷 remove 无 confirm → 422/10701
