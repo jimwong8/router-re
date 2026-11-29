@@ -18,15 +18,15 @@ import (
 
 func main() {
 	var (
-		cloudURL = flag.String("cloud-url", envOr("ROUTER_CLOUD_URL", "https://1.1ai.best"), "管理中心地址")
-		token    = flag.String("cloud-enroll-token", os.Getenv("ROUTER_CLOUD_ENROLL_TOKEN"), "一次性注册令牌（只在首次注册时需要）")
-		state    = flag.String("state", "/etc/router-re/cloud-agent.json", "设备身份文件")
-		local    = flag.String("local", "http://127.0.0.1:8080", "本机 mgmtd 地址")
-		user     = flag.String("local-user", envOr("MGM_ADMIN_USER", "admin"), "本机 mgmtd 账号")
-		name     = flag.String("name", "", "设备显示名（默认取 hostname）")
+		cloudURL  = flag.String("cloud-url", envOr("ROUTER_CLOUD_URL", "https://1.1ai.best"), "管理中心地址")
+		token     = flag.String("cloud-enroll-token", os.Getenv("ROUTER_CLOUD_ENROLL_TOKEN"), "一次性注册令牌（只在首次注册时需要）")
+		state     = flag.String("state", "/etc/router-re/cloud-agent.json", "设备身份文件")
+		local     = flag.String("local", "http://127.0.0.1:8080", "本机 mgmtd 地址")
+		user      = flag.String("local-user", envOr("MGM_ADMIN_USER", "admin"), "本机 mgmtd 账号")
+		name      = flag.String("name", "", "设备显示名（默认取 hostname）")
 		localPass = flag.String("local-pass", envOr("MGM_ADMIN_PASSWORD", "admin123"), "本机 mgmtd 密码")
-	model    = flag.String("model", "router-re", "设备型号")
-		version  = flag.String("version", "", "固件版本（可选）")
+		model     = flag.String("model", "router-re", "设备型号")
+		version   = flag.String("version", "", "固件版本（可选）")
 	)
 	flag.Parse()
 

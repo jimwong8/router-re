@@ -7,7 +7,8 @@ import (
 
 // rsyslog 动作行以 "localX.* @host:port" 的形式写进配置。
 // Address 里一个换行就能追加任意动作模块，例如
-//   action(type="omprog" binary="/bin/sh")  → 远程命令执行。
+//
+//	action(type="omprog" binary="/bin/sh")  → 远程命令执行。
 func TestRenderRsyslogNoInjection(t *testing.T) {
 	cases := []string{
 		"10.0.0.1:514\naction(type=\"omprog\" binary=\"/bin/sh\")",

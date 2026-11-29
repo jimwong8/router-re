@@ -40,6 +40,7 @@ type Config struct {
 //	per-connection: each new connection is hashed to a member (sticky).
 //	per-packet: round-robin per packet — generally not recommended as it
 //	  causes out-of-order delivery for TCP.
+//
 // regexp 白名单：Iface 必须是合法的 Linux 接口名（IFNAMSIZ=15），
 // 且会被渲染进注释行 —— ApplyIpRules 逐行执行，换行即可注入一条新命令。
 var memberIfaceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,14}$`)

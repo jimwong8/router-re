@@ -78,7 +78,7 @@
           </el-select>
         </el-form-item>
         <el-form-item v-if="newRule.action === 'limit'" label="限速(Mbps)">
-          <el-input-number v-model="newRule.rate_mbps" :min="1" :max="1000" />
+          <el-input-number v-model="newRule.rate_mbit" :min="1" :max="1000" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="addRule">添加</el-button>
@@ -185,7 +185,7 @@
           </el-select>
         </el-form-item>
         <el-form-item v-if="newDpiRule.action === 'limit'" label="限速(Mbps)">
-          <el-input-number v-model="newDpiRule.rate_mbps" :min="1" :max="1000" style="width: 100px" />
+          <el-input-number v-model="newDpiRule.rate_mbit" :min="1" :max="1000" style="width: 100px" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="addDpiRule">添加</el-button>
@@ -233,12 +233,13 @@ interface MarkRule {
   dports: number[];
   mark: number;
   action: string;
+  rate_mbit?: number;
   rate_mbps?: number;
   enabled?: boolean;
 }
 
 function emptyRule(): MarkRule {
-  return { app: '', protocol: 'tcp', dports: [], mark: 200, action: 'mark', rate_mbps: 10 };
+  return { app: '', protocol: 'tcp', dports: [], mark: 200, action: 'mark', rate_mbit: 10 };
 }
 
 const newRule = ref<MarkRule>(emptyRule());

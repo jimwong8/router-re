@@ -7,7 +7,9 @@ import (
 
 // validRoot 的全部意义是"把共享目录关在 StorageRoot 里"，但它原来只查
 // 绝对路径和 ".."，不查控制字符。filepath.Clean 原样保留换行，于是
-//   /etc/disk_user/x\n   path = /etc
+//
+//	/etc/disk_user/x\n   path = /etc
+//
 // 通过校验，渲染进 smb.conf 就是第二条 path —— samba 以最后一条为准，
 // 共享目录直接变成 /etc。
 func TestValidRootRejectsControlChars(t *testing.T) {

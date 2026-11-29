@@ -5,7 +5,7 @@ import "testing"
 func TestV6RenderContainsRangeAndRA(t *testing.T) {
 	c := ServerConfig{
 		DHCPConfig: DHCPConfig{
-			Interface: "br-lan",
+			Interface:  "br-lan",
 			RangeStart: "192.168.1.100",
 			RangeEnd:   "192.168.1.200",
 			Netmask:    "255.255.255.0",
@@ -28,7 +28,7 @@ func TestV6RenderContainsRangeAndRA(t *testing.T) {
 func TestV6PrefixLenInvalid(t *testing.T) {
 	base := ServerConfig{
 		DHCPConfig: DHCPConfig{
-			Interface: "br-lan",
+			Interface:  "br-lan",
 			RangeStart: "192.168.1.100",
 			RangeEnd:   "192.168.1.200",
 			Netmask:    "255.255.255.0",
@@ -49,7 +49,7 @@ func TestV6PrefixLenInvalid(t *testing.T) {
 func TestV6EmptyPoolNoRender(t *testing.T) {
 	c := ServerConfig{
 		DHCPConfig: DHCPConfig{
-			Interface: "br-lan",
+			Interface:  "br-lan",
 			RangeStart: "192.168.1.100",
 			RangeEnd:   "192.168.1.200",
 			Netmask:    "255.255.255.0",
@@ -64,7 +64,7 @@ func TestV6EmptyPoolNoRender(t *testing.T) {
 
 func TestV6ValidatePure(t *testing.T) {
 	c := ServerConfig{
-		DHCPConfig: DHCPConfig{Interface: "eth1"},
+		DHCPConfig:   DHCPConfig{Interface: "eth1"},
 		V6RangeStart: "fd00::100",
 		V6RangeEnd:   "fd00::200",
 		V6PrefixLen:  64,
@@ -85,4 +85,5 @@ func contains(s, sub string) bool {
 		return false
 	})()
 }
+
 // p131 validate

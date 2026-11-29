@@ -23,6 +23,7 @@ import (
 //   - app      —— **nft 无法直接按应用名匹配**。这里生成注释说明"由 DPI 模块对
 //     该应用打 meta mark 后按 mark 匹配"，并给每条 app 策略分配一个确定性 mark。
 //     绝不假装能直接按应用名匹配。
+//
 // singleLine 去掉控制字符，让自由文本只能待在一行内。
 // 用于注释里展示的 Name/Target，防止换行把注释劈成两条指令。
 func singleLine(s string) string {

@@ -35,7 +35,7 @@ func TestValidateRejectsMemberNameInjection(t *testing.T) {
 	for _, name := range []string{
 		"wan1\nsh -c id",
 		"wan1\nreboot",
-		"wan 1",   // 空格会让 Fields 切成额外 argv
+		"wan 1", // 空格会让 Fields 切成额外 argv
 		"wan1\ttab",
 		"wan1;id",
 		"wan1`id`",

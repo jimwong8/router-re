@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"strconv"
+	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 )

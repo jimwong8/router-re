@@ -10,15 +10,15 @@ import (
 // 也可能被解释。字符白名单必须挡住全部这些形态。
 func TestApplyRejectsInjectedIface(t *testing.T) {
 	payloads := []string{
-		"eth0 root handle 1: htb",          // 追加 tc 参数
-		"eth0; touch /tmp/pwn",             // shell 元字符
-		"eth0 | id",                        // 管道
-		"$(id)",                            // 命令替换
-		"`id`",                             // 反引号
-		"eth0\neth1",                       // 换行
-		"../../etc/passwd",                 // 路径穿越
-		"-f",                               // 以 - 开头会被当选项
-		"eth0'",                            // 引号
+		"eth0 root handle 1: htb", // 追加 tc 参数
+		"eth0; touch /tmp/pwn",    // shell 元字符
+		"eth0 | id",               // 管道
+		"$(id)",                   // 命令替换
+		"`id`",                    // 反引号
+		"eth0\neth1",              // 换行
+		"../../etc/passwd",        // 路径穿越
+		"-f",                      // 以 - 开头会被当选项
+		"eth0'",                   // 引号
 	}
 	for _, p := range payloads {
 		err := Apply([]RateLimit{{Interface: p, RateMbps: 10, BurstKB: 32, Direction: "egress"}})

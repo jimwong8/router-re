@@ -320,10 +320,15 @@ func LimitRulesToHTB(rules []dpi.MarkRule, iface string, rootMbit float64) Confi
 		if mark <= 0 {
 			mark = 200 + i
 		}
+		// 兼容前端历史字段 rate_mbps；HTB 只认 RateMbit，漏掉回退会生成 0 速率类。
+		rate := r.RateMbit
+		if rate <= 0 {
+			rate = r.RateMbps
+		}
 		classes = append(classes, Class{
 			Name:        r.App,
-			RateMbit:    float64(r.RateMbit),
-			CeilMbit:    float64(r.RateMbit),
+			RateMbit:    float64(rate),
+			CeilMbit:    float64(rate),
 			Priority:    5,
 			MatchDstIPs: []string{},
 			MatchMark:   mark,

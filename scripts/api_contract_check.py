@@ -36,8 +36,10 @@ def normalize(path: str) -> str:
     前端模板串 `/api/v1/users/${encodeURIComponent(x)}` 归一成 `/api/v1/users/*`；
     后端 `/api/v1/users/{username}` 也归一成 `/api/v1/users/*`。
     """
-    path = path.split("?")[0].rstrip("/")
+    # 先替换模板变量再剥 query：模板里可能含 JS 的 `??`，先 split("?")
+    # 会把 `/rules/${... row.id ?? ...}` 截成 `/rules/${... row.id `。
     path = re.sub(r"\$\{[^}]*\}", "*", path)   # 前端模板变量
+    path = path.split("?")[0].rstrip("/")
     path = re.sub(r"\{[^}]*\}", "*", path)     # Go 路由变量
     return path or "/"
 

@@ -13,16 +13,20 @@ func TestLimitRulesToHTB(t *testing.T) {
 		{App: "netflix", Action: "limit", RateMbit: 10},
 		{App: "youtube", Action: "limit", RateMbit: 20},
 		{App: "other", Action: "mark", RateMbit: 0},
+		{App: "legacy", Action: "limit", RateMbps: 7},
 	}
 	cfg := LimitRulesToHTB(rules, "eth0", 100)
-	if len(cfg.Classes) != 2 {
-		t.Fatalf("expected 2 classes, got %d", len(cfg.Classes))
+	if len(cfg.Classes) != 3 {
+		t.Fatalf("expected 3 classes, got %d", len(cfg.Classes))
 	}
 	if cfg.Classes[0].Name != "netflix" || cfg.Classes[0].RateMbit != 10 {
 		t.Fatalf("unexpected class0: %+v", cfg.Classes[0])
 	}
 	if cfg.Classes[1].Name != "youtube" || cfg.Classes[1].RateMbit != 20 {
 		t.Fatalf("unexpected class1: %+v", cfg.Classes[1])
+	}
+	if cfg.Classes[2].Name != "legacy" || cfg.Classes[2].RateMbit != 7 {
+		t.Fatalf("rate_mbps fallback broken: %+v", cfg.Classes[2])
 	}
 	// 每个 limit 类必须带 fwmark，并在脚本里生成 fw 过滤器；否则类存在但流量
 	// 永远命中不到，等于配了个假限速。

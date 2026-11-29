@@ -22,6 +22,7 @@ type MacFilter struct {
 
 // NftMacFilterTable / list args.
 const NftMacFilterTable = "mac_filter"
+
 var NftMacFilterListArgs = []string{"list", "table", "inet", NftMacFilterTable}
 
 // ValidateMacFilter checks mode and MAC syntax.

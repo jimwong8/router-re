@@ -130,6 +130,7 @@ func Apply(r execx.Runner, rs []Rule, confPath string) error {
 // 实际一条都没生效。所以这里按规则类型分流：
 //   - 域名 → dnsmasq（address=/domain/0.0.0.0），这是路由器上拦域名唯一靠谱的方式；
 //   - 字面 IP → nft set（ipv4_addr），走 forward 丢包。
+//
 // 全部规则被删空时，把 dnsmasq 配置清空并删掉 nft 表，避免"删了还在拦"。
 func ApplyWebfilter(r execx.Runner, rules []Rule) (string, error) {
 	return ApplyWebfilterTo(r, rules, "")

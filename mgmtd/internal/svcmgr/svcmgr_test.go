@@ -92,7 +92,7 @@ func TestSetEnabledUnknownService(t *testing.T) {
 
 func TestStatusEnabledRunningFromRunner(t *testing.T) {
 	fr := newFake()
-	fr.Results["/etc/init.d/ssh enabled"] = nil   // enabled
+	fr.Results["/etc/init.d/ssh enabled"] = nil    // enabled
 	fr.Results["/etc/init.d/ssh running"] = fmtErr // not running
 	m := New(fr)
 	st, err := m.Status("ssh")

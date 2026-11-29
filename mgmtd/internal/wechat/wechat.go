@@ -3,8 +3,8 @@ package wechat
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"io"
+	"net/http"
 	"net/url"
 	"time"
 )

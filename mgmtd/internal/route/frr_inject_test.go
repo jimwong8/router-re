@@ -10,8 +10,8 @@ import (
 // BGP peering —— 路由劫持。
 func TestRenderBGPNoInjection(t *testing.T) {
 	cases := []struct {
-		name     string
-		cfg      BGPConfig
+		name      string
+		cfg       BGPConfig
 		forbidden string
 	}{
 		{

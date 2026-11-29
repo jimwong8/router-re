@@ -212,7 +212,6 @@ func TestRenderNft(t *testing.T) {
 	}
 }
 
-
 func TestRenderNftOrderByPriority(t *testing.T) {
 	rs := AssignMarks([]DomainRule{
 		{Domain: "zzz.com", Action: "route", Table: 1, Priority: 30, Enabled: true},
@@ -240,7 +239,6 @@ func TestRenderNftOrderByPriority(t *testing.T) {
 		last = i
 	}
 }
-
 
 func TestRenderIpRules(t *testing.T) {
 	rs := []DomainRule{

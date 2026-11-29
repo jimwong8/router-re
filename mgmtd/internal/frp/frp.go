@@ -14,7 +14,7 @@ import (
 // Tunnel describes one frp tunnel.
 type Tunnel struct {
 	Name       string `json:"name"`
-	Type       string `json:"type"` // tcp | udp  (alias: proto)
+	Type       string `json:"type"`  // tcp | udp  (alias: proto)
 	Proto      string `json:"proto"` // tcp | udp (alias of type)
 	LocalIP    string `json:"local_ip"`
 	LocalPort  int    `json:"local_port"`
@@ -198,9 +198,9 @@ type Status struct {
 }
 
 var (
-	mu      sync.Mutex
-	proc    *exec.Cmd
-	pid     int
+	mu   sync.Mutex
+	proc *exec.Cmd
+	pid  int
 )
 
 // Apply writes config to disk and starts/reloads frpc.

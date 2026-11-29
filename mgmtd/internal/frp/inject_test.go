@@ -11,7 +11,7 @@ func TestRenameCannotInjectSection(t *testing.T) {
 	c := Config{
 		ServerAddr: "1.2.3.4", ServerPort: 7000,
 		Tunnels: []Tunnel{{
-			Name: "evil]\n[admin_ssh]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port=22\nremote_port=2222\n[x",
+			Name:      "evil]\n[admin_ssh]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port=22\nremote_port=2222\n[x",
 			LocalPort: 80, RemotePort: 8080, Proto: "tcp",
 		}},
 	}

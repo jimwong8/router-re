@@ -8,12 +8,12 @@ import (
 
 // Rule 是一条策略路由规则：把满足条件的流量导向指定 table。
 type Rule struct {
-	Priority int    `json:"priority"` // 规则优先级，越小越先匹配
-	From     string `json:"from"`     // 源地址/CIDR，可空
-	To       string `json:"to"`       // 目的地址/CIDR，可空
-	FWMark   int    `json:"fwmark"`   // 防火墙标记，0=不用
-	Table    int    `json:"table"`    // 目标表 ID
-	Iif      string `json:"iif"`      // 入接口，可空
+	Priority int    `json:"priority"`       // 规则优先级，越小越先匹配
+	From     string `json:"from"`           // 源地址/CIDR，可空
+	To       string `json:"to"`             // 目的地址/CIDR，可空
+	FWMark   int    `json:"fwmark"`         // 防火墙标记，0=不用
+	Table    int    `json:"table"`          // 目标表 ID
+	Iif      string `json:"iif"`            // 入接口，可空
 	Hits     uint64 `json:"hits,omitempty"` // 命中计数
 }
 

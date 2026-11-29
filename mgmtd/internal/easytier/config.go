@@ -24,16 +24,16 @@ const (
 
 // Config 是一个 EasyTier 网络实例的配置。
 type Config struct {
-	Enabled       bool   `json:"enabled"`
-	InstanceName  string `json:"instance_name"`
-	NetworkName   string `json:"network_name"`
-	NetworkSecret string `json:"network_secret"` // 只写不读：GET 返回空串 + SecretSet
-	IPv4          string `json:"ipv4"`           // 10.144.0.1/24，留空=只中继不建 TUN
-	RPCPortal     string `json:"rpc_portal"`
+	Enabled       bool     `json:"enabled"`
+	InstanceName  string   `json:"instance_name"`
+	NetworkName   string   `json:"network_name"`
+	NetworkSecret string   `json:"network_secret"` // 只写不读：GET 返回空串 + SecretSet
+	IPv4          string   `json:"ipv4"`           // 10.144.0.1/24，留空=只中继不建 TUN
+	RPCPortal     string   `json:"rpc_portal"`
 	Listeners     []string `json:"listeners"`
 	Peers         []string `json:"peers"`
 	ProxyNetworks []string `json:"proxy_networks"`
-	ExternalNode  string `json:"external_node"`
+	ExternalNode  string   `json:"external_node"`
 	// 让本节点成为出口节点（其他节点可经它上网）
 	EnableExitNode bool `json:"enable_exit_node"`
 	// 中继其他节点的流量（无公网 IP 的节点也能帮别人转发）
@@ -43,11 +43,11 @@ type Config struct {
 // Default 返回一份可直接落盘的默认配置。
 func Default() Config {
 	return Config{
-		Enabled:      false,
-		InstanceName: "default",
-		RPCPortal:    defaultRPCPortal,
-		Listeners:    []string{fmt.Sprintf("tcp://0.0.0.0:%d", defaultListenPort), fmt.Sprintf("udp://0.0.0.0:%d", defaultListenPort)},
-		Peers:        []string{},
+		Enabled:       false,
+		InstanceName:  "default",
+		RPCPortal:     defaultRPCPortal,
+		Listeners:     []string{fmt.Sprintf("tcp://0.0.0.0:%d", defaultListenPort), fmt.Sprintf("udp://0.0.0.0:%d", defaultListenPort)},
+		Peers:         []string{},
 		ProxyNetworks: []string{},
 	}
 }

@@ -28,7 +28,9 @@ func cfgWithClass(name string) Config {
 }
 
 // 真实漏洞回归：Class.Name 曾被直接渲染进注释行
-//   "# 叶子类 <name>：保证 ..."
+//
+//	"# 叶子类 <name>：保证 ..."
+//
 // 而 Apply 把渲染文本逐行 strings.Fields 后 exec argv[0]。
 // 名字里一个换行就能注入 "sh -c id>/tmp/pwn" —— root 下任意命令执行。
 func TestValidateRejectsClassNameInjection(t *testing.T) {

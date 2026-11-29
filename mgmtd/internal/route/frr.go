@@ -11,8 +11,10 @@ import (
 // 这个包原来**一个校验函数都没有**：handleSetBGP 解码 JSON 后直接 store，
 // 再原样渲染进 frr.conf。frr.conf 以行为单位，任何自由字段里一个换行
 // 就能插入任意 FRR 指令。最危险的形态是往 password 里塞换行：
-//     neighbor 10.0.0.2 password pw
-//      neighbor 6.6.6.6 remote-as 1
+//
+//	neighbor 10.0.0.2 password pw
+//	 neighbor 6.6.6.6 remote-as 1
+//
 // 等于让本机与攻击者控制的路由器建立 BGP peering —— 路由劫持。
 func ValidateBGP(c BGPConfig) error {
 	if c.LocalAS < 1 || c.LocalAS > 4294967295 {

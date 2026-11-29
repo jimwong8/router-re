@@ -12,18 +12,18 @@ import (
 
 // Node 是一个 Tailscale 节点（本机或对端）。
 type Node struct {
-	ID        string   `json:"id"`
-	Hostname  string   `json:"hostname"`
-	DNSName   string   `json:"dns_name"`
-	OS        string   `json:"os"`
-	IPs       []string `json:"ips"`
-	Online    bool     `json:"online"`
-	Relay     string   `json:"relay"`
-	ExitNode  bool     `json:"exit_node"`
-	RxBytes   int64    `json:"rx_bytes"`
-	TxBytes   int64    `json:"tx_bytes"`
-	LastSeen  string   `json:"last_seen"`
-	IsSelf    bool     `json:"is_self"`
+	ID       string   `json:"id"`
+	Hostname string   `json:"hostname"`
+	DNSName  string   `json:"dns_name"`
+	OS       string   `json:"os"`
+	IPs      []string `json:"ips"`
+	Online   bool     `json:"online"`
+	Relay    string   `json:"relay"`
+	ExitNode bool     `json:"exit_node"`
+	RxBytes  int64    `json:"rx_bytes"`
+	TxBytes  int64    `json:"tx_bytes"`
+	LastSeen string   `json:"last_seen"`
+	IsSelf   bool     `json:"is_self"`
 }
 
 // Status 是 `tailscale status --json` 整理后的结果。
@@ -94,13 +94,13 @@ func ParseStatus(data []byte) (Status, error) {
 		return Status{}, fmt.Errorf("解析 tailscale status 失败：%w", err)
 	}
 	st := Status{
-		Reachable:    true,
-		BackendState: raw.BackendState,
-		Version:      raw.Version,
+		Reachable:      true,
+		BackendState:   raw.BackendState,
+		Version:        raw.Version,
 		MagicDNSSuffix: raw.MagicDNSSuffix,
-		Health:       raw.Health,
-		AuthURL:      raw.AuthURL,
-		Peers:        make([]Node, 0, len(raw.Peer)),
+		Health:         raw.Health,
+		AuthURL:        raw.AuthURL,
+		Peers:          make([]Node, 0, len(raw.Peer)),
 	}
 	if st.Health == nil {
 		st.Health = []string{}

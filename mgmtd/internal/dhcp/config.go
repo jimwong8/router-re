@@ -284,7 +284,6 @@ func ValidateConfig(c ServerConfig) error {
 	return nil
 }
 
-//
 // NOTE：这里是方法 (ServerConfig.RenderDnsmasq) 而非新包级函数，
 // 目的是避免与已有的包级函数 RenderDnsmasq(DHCPConfig) 发生命名冲突
 // （Go 不允许同名包级函数多态）。调用形式为 cfg.RenderDnsmasq()，

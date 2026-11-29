@@ -86,9 +86,9 @@ func RenderArgs(c Config) []string {
 type iperfJSON struct {
 	End struct {
 		SumSent struct {
-			Bytes          int64   `json:"bytes"`
-			BitsPerSecond  float64 `json:"bits_per_second"`
-			Retransmits    int     `json:"retransmits"`
+			Bytes         int64   `json:"bytes"`
+			BitsPerSecond float64 `json:"bits_per_second"`
+			Retransmits   int     `json:"retransmits"`
 		} `json:"sum_sent"`
 		SumReceived struct {
 			Bytes         int64   `json:"bytes"`

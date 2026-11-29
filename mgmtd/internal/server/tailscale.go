@@ -28,14 +28,14 @@ func (s *Server) handleGetTailscale(w http.ResponseWriter, r *http.Request) {
 	keySet := cfg.AuthKey != ""
 	out.AuthKey = ""
 	writeJSON(w, 200, map[string]interface{}{
-		"config":           out,
-		"key_set":          keySet,
-		"status":           tailscale.FetchStatus(),
-		"binary_exists":    tailscale.BinaryAvailable(),
-		"socket":           tailscale.SocketPath(),
-		"socket_exists":    tailscale.SocketExists(),
-		"system_socket":    tailscale.IsDefaultSocket(),
-		"up_args_preview":  tailscale.MaskArgs(tailscale.BuildUpArgs(cfg)),
+		"config":          out,
+		"key_set":         keySet,
+		"status":          tailscale.FetchStatus(),
+		"binary_exists":   tailscale.BinaryAvailable(),
+		"socket":          tailscale.SocketPath(),
+		"socket_exists":   tailscale.SocketExists(),
+		"system_socket":   tailscale.IsDefaultSocket(),
+		"up_args_preview": tailscale.MaskArgs(tailscale.BuildUpArgs(cfg)),
 	})
 }
 
@@ -71,11 +71,11 @@ func (s *Server) handleSetTailscale(w http.ResponseWriter, r *http.Request) {
 		args = []string{"down"}
 	}
 	resp := map[string]interface{}{
-		"config":    out,
-		"key_set":   cfg.AuthKey != "",
-		"status":    st,
-		"applied":   applyErr == nil,
-		"up_args":   args,
+		"config":  out,
+		"key_set": cfg.AuthKey != "",
+		"status":  st,
+		"applied": applyErr == nil,
+		"up_args": args,
 	}
 	if applyErr != nil {
 		resp["error"] = applyErr.Error()

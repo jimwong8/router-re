@@ -10,11 +10,11 @@ import (
 // 但渲染层不能依赖调用方。
 func TestRenderNftSkipsInvalidKeys(t *testing.T) {
 	out := RenderNft(map[string]bool{
-		"1.2.3.4": true,
-		"1.2.3.5, 9.9.9.9":                    true,
-		"1.2.3.6 }\n table inet evil {":       true,
-		"not-an-ip":                           true,
-		"2001:db8::1":                         true,
+		"1.2.3.4":                       true,
+		"1.2.3.5, 9.9.9.9":              true,
+		"1.2.3.6 }\n table inet evil {": true,
+		"not-an-ip":                     true,
+		"2001:db8::1":                   true,
 	})
 	for _, line := range strings.Split(out, "\n") {
 		trimmed := strings.TrimSpace(line)
