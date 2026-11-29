@@ -63,6 +63,13 @@ else
     cat /tmp/quality_gate_nft.log
 fi
 
+# 无线 AC 是永久取消的设计决定，禁止重新引入空壳/控制器。
+echo "== no wireless AC =="
+if ! python3 "$ROOT/scripts/check_no_wireless_ac.py"; then
+    echo "FAIL: 发现无线 AC/AP 控制器残留（见 docs/permanent-decisions.md）"
+    FAIL=1
+fi
+
 # 错误码不能被不同消息复用；历史冲突已基线化，只阻止新增。
 echo "== error code uniqueness =="
 if ! python3 "$ROOT/scripts/error_code_unique_check.py"; then

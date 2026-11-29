@@ -33,9 +33,9 @@
 | 端口分流 | ❌ 无 | ✅ 已实现 | 包 `internal/portmap/`（`portmap.go`、`policyroute.go`、`portmap_test.go`）；路由 `server.go:327`（`GET /api/v1/portmap/rules`）；HTTP `GET /api/v1/portmap/rules` → `200` |
 | 协议分流 | ❌ 无 | ✅ 已实现 | 包 `internal/l7filter/`（`config.go`、`render.go`）+ `internal/dpi/`（`mark.go`、`rules.go`）；路由 `server.go:237-240`（`GET /api/v1/l7/rules`、`POST /api/v1/l7/rules`、`POST /api/v1/l7/test`、`GET /api/v1/l7/stats`、`POST /api/v1/l7/apply`）、`server.go:275-276`（`GET /api/v1/dpi/rules`、`POST /api/v1/dpi/rules`）；HTTP `GET /api/v1/l7/stats` → `200`（响应 `{"by_action":{},"by_type":{},"enabled":0,"total":0}`，真实 L7 协议分流统计） |
 | 域名分流 | ❌ 无 | ✅ 已实现 | 包 `internal/policyroute/`（`rule.go`、`table.go`）+ `internal/dnsproxy/`；路由 `server.go:330`（`GET /api/v1/policyroute/rules`）、`server.go:228`（`POST /api/v1/dns/resolve`）；HTTP `GET /api/v1/policyroute/rules` → `200`（域名/策略路由规则列表） |
-| AP 管理/分组/批量（AC） | ❌ 已取消 | ❌ 真缺失（设计取消） | 包 `internal/wireless/ac.go:4` 明确声明："It deliberately does NOT implement an AC (Access Controller): managing remote access points requires a CAPWAP/vendor protocol and real hardware"；路由 `server.go:273-274` 仅 `GET /api/v1/wireless/ssids`、`POST /api/v1/wireless/ssids`（SSID 基础设置，非 AC 管理）；`grep -ni 'mesh\|roam\|channel.*scan\|interfer\|group\|batch' internal/wireless/ac.go` → 无匹配（仅 `channel=1` 为 hostapd 渲染）；无 `/api/v1/wireless/ac*`、`/ap/*` 路由 |
+| AP 管理/分组/批量（AC） | ❌ 已取消 | ❌ 真缺失（设计取消） | 包 `internal/wireless/ssid.go:4` 明确声明："It deliberately does NOT implement an AC (Access Controller): managing remote access points requires a CAPWAP/vendor protocol and real hardware"；路由 `server.go:273-274` 仅 `GET /api/v1/wireless/ssids`、`POST /api/v1/wireless/ssids`（SSID 基础设置，非 AC 管理）；`grep -ni 'mesh\|roam\|channel.*scan\|interfer\|group\|batch' internal/wireless/ssid.go` → 无匹配（仅 `channel=1` 为 hostapd 渲染）；无 `/api/v1/wireless/ac*`、`/ap/*` 路由 |
 | AP 固件升级 | ❌ 无 | ✅ 已实现 | 包 `internal/firmware/`（`image.go`、`upgrade.go`）；路由 `server.go:423-426`（`GET /api/v1/firmware/inspect`、`POST /api/v1/firmware/plan`、`POST /api/v1/firmware/confirm`）；`GET /api/v1/firmware/inspect` → `422`（端点存在，需查询参数，非 404；handler 已注册并可执行） |
-| Mesh / 快速漫游 / 漫游灵敏度 | ❌ 无 | ❌ 真缺失 | `grep -ni 'mesh\|roam\|roaming' internal/wireless/*.go` → 无匹配；`internal/wireless/ac.go` 仅 SSID/hostapd 渲染，无 mesh/roaming 配置字段；无 `/api/v1/mesh*`、`/api/v1/roaming*` 路由 |
+| Mesh / 快速漫游 / 漫游灵敏度 | ❌ 无 | ❌ 真缺失 | `grep -ni 'mesh\|roam\|roaming' internal/wireless/*.go` → 无匹配；`internal/wireless/ssid.go` 仅 SSID/hostapd 渲染，无 mesh/roaming 配置字段；无 `/api/v1/mesh*`、`/api/v1/roaming*` 路由 |
 | 信道扫描 / 干扰分析 / 无线网优 | ❌ 无 | ❌ 真缺失 | `grep -ni 'scan\|interfer\|channel.*scan\|optimize\|survey' internal/wireless/*.go` → 无匹配；无 `/api/v1/wireless/scan*`、`/api/v1/wireless/channel*` 路由；`wireless/ssids` 仅返回 SSID 列表 |
 | 认证/ARP/DHCP/DDNS/操作等 11 类日志 | ❌ 完全缺失（连登录审计都没落盘） | ✅ 已实现 | 包 `internal/logcenter/logcenter.go` + `internal/audit/audit.go` + `internal/fwlog/analyze.go`；路由 `server.go:302`（`GET /api/v1/audit/events`）、`server.go:393-394`（`GET /api/v1/firewall/log/analysis`、`GET /api/v1/firewall/log/suggestions`）；HTTP `GET /api/v1/audit/events` → `200`（响应 `{"events":[{"ts":...,"actor":"-","action":"auth.login","target":"admin","result":"ok","remote_ip":"127.0.0.1"}]}`，登录审计已落盘）；`GET /api/v1/firewall/log/analysis` → `200`（防火墙日志分析） |
 | 告警系统 | ❌ 无 | ✅ 已实现 | 包 `internal/alerting/`（`engine.go`：`Engine`、`Evaluate`、cooldown；`rule.go`：`Rule`、`Alert`；`export.go`）+ `internal/notify/`（`smtp.go`、`trap.go`）；路由 `server.go:440-442`（`GET /api/v1/alerts/rules`、`POST /api/v1/alerts/test`）、`server.go:429-432`（`GET /api/v1/notify/smtp`、`GET /api/v1/notify/trap`、`POST /api/v1/notify/smtp/preview`）；HTTP `GET /api/v1/alerts/rules` → `200`（响应 `{"count":1,"rules":[{"id":"r1","name":"SSH","pattern":"failed","severity":"warning","cooldown":60,"enabled":true}]}`，真实告警规则引擎） |
@@ -47,7 +47,7 @@
 **① 代码 grep（包/函数/端点定位）**
 - `grep -nE 'HandleFunc' mgmtd/internal/server/server.go | grep -iE 'online|stats|clients|notify|alert|audit|log|dpi|l7|policyroute|portmap|multiwan|htb|qos|lb|wireless|firmware|traffic'`
 - `ls mgmtd/internal/<pkg>/` + `grep -n '<KeyStruct>' mgmtd/internal/<pkg>/*.go`
-- `grep -ni 'mesh\|roam\|scan\|interfer\|group\|batch\|ac\b' mgmtd/internal/wireless/ac.go`（确认无线 AC/Mesh/信道扫描真缺失）
+- `grep -ni 'mesh\|roam\|scan\|interfer\|group\|batch\|ac\b' mgmtd/internal/wireless/ssid.go`（确认无线 AC/Mesh/信道扫描真缺失）
 
 **② 真实 HTTP（本机 9090，Bearer token 由 `POST /api/v1/auth/login` 获得，已成功获取，len=147 字符 JWT）**
 - 登录：`POST /api/v1/auth/login` `{"username":"admin","password":"admin123"}` → `{"token":"..."}`
@@ -55,7 +55,7 @@
 
 **③ 特殊验证（无线 AC/Mesh/信道扫描真缺失、firmware 端点存在性）**
 - `grep -ni 'mesh\|roam\|scan\|interfer' mgmtd/internal/wireless/*.go` → 无匹配（Mesh/信道扫描真实缺失）
-- `internal/wireless/ac.go:4` 明确声明 "It deliberately does NOT implement an AC (Access Controller)" → AP 管理/分组/批量 (AC) 设计取消，真缺失
+- `internal/wireless/ssid.go:4` 明确声明 "It deliberately does NOT implement an AC (Access Controller)" → AP 管理/分组/批量 (AC) 设计取消，真缺失
 - `GET /api/v1/firmware/inspect` → `422`（端点存在，需查询参数，非 404；handler 已注册并可执行）
 
 ---
