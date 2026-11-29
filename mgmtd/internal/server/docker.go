@@ -297,6 +297,70 @@ func (s *Server) handleDockerSystemDF(w http.ResponseWriter, r *http.Request) {
 	dockerList(w, items, true, "")
 }
 
+// POST /api/v1/docker/containers/create body {name,image,command,ports,env,volumes,restart,confirm}
+func (s *Server) handleDockerContainerCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		dockermgr.ContainerCreateRequest
+		Confirm bool `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(10680, "invalid JSON body", err.Error()))
+		return
+	}
+	if !body.Confirm {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(10718, "confirm required to create container",
+			"创建容器会占用资源并运行镜像；请带 confirm:true 重试"))
+		return
+	}
+	out, err := s.dockerManager().CreateContainer(body.ContainerCreateRequest)
+	if err != nil {
+		switch err.Error() {
+		case "invalid image reference":
+			writeJSON(w, http.StatusBadRequest, errBody(10695, "invalid image reference", err.Error()))
+		case "invalid container name":
+			writeJSON(w, http.StatusBadRequest, errBody(10713, "invalid container name", err.Error()))
+		case "invalid restart policy":
+			writeJSON(w, http.StatusBadRequest, errBody(10714, "invalid restart policy", err.Error()))
+		case "invalid port mapping":
+			writeJSON(w, http.StatusBadRequest, errBody(10715, "invalid port mapping", err.Error()))
+		case "invalid environment variable":
+			writeJSON(w, http.StatusBadRequest, errBody(10716, "invalid environment variable", err.Error()))
+		case "invalid volume mapping":
+			writeJSON(w, http.StatusBadRequest, errBody(10717, "invalid volume mapping", err.Error()))
+		default:
+			writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"applied": true, "output": out})
+}
+
+// POST /api/v1/docker/volumes body {name,driver,confirm?}
+func (s *Server) handleDockerVolumeCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name    string `json:"name"`
+		Driver  string `json:"driver"`
+		Confirm bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(10680, "invalid JSON body", err.Error()))
+		return
+	}
+	out, err := s.dockerManager().CreateVolume(body.Name, body.Driver)
+	if err != nil {
+		switch err.Error() {
+		case "invalid volume name":
+			writeJSON(w, http.StatusBadRequest, errBody(10700, "invalid volume name", err.Error()))
+		case "invalid volume driver":
+			writeJSON(w, http.StatusBadRequest, errBody(10720, "invalid volume driver", err.Error()))
+		default:
+			writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"applied": true, "output": out})
+}
+
 // GET /api/v1/docker/containers/{id}/detail
 func (s *Server) handleDockerContainerDetail(w http.ResponseWriter, r *http.Request) {
 	d, err := s.dockerManager().ContainerDetail(r.PathValue("id"))

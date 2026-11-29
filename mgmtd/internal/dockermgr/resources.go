@@ -143,10 +143,12 @@ func (m *Manager) ContainerAction(id, action string) (string, error) {
 		return "", err
 	}
 	cmd := action
+	args := []string{id}
 	if action == "remove" {
 		cmd = "rm"
+		args = append([]string{"-f"}, args...)
 	}
-	return m.run("30s", cmd, id)
+	return m.run("30s", append([]string{cmd}, args...)...)
 }
 
 // Images returns the local image list.
@@ -258,6 +260,99 @@ func (m *Manager) SystemDF() ([]DiskUsage, error) {
 		return nil, err
 	}
 	return jsonLines[DiskUsage](out)
+}
+
+var (
+	containerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	portMappingPattern   = regexp.MustCompile(`^[0-9]{1,5}:[0-9]{1,5}(/(tcp|udp))?$`)
+	envPattern           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=.+$`)
+	volumeMappingPattern = regexp.MustCompile(`^[A-Za-z0-9_./-]+:[A-Za-z0-9_./-]+$`)
+)
+
+type ContainerCreateRequest struct {
+	Name    string   `json:"name"`
+	Image   string   `json:"image"`
+	Command string   `json:"command"`
+	Ports   []string `json:"ports"`
+	Env     []string `json:"env"`
+	Volumes []string `json:"volumes"`
+	Restart string   `json:"restart"`
+}
+
+// CreateContainer starts a detached container from a validated request.
+func (m *Manager) CreateContainer(req ContainerCreateRequest) (string, error) {
+	if !imageRefPattern.MatchString(req.Image) {
+		return "", errors.New("invalid image reference")
+	}
+	if req.Name != "" && !containerNamePattern.MatchString(req.Name) {
+		return "", errors.New("invalid container name")
+	}
+	if req.Restart == "" {
+		req.Restart = "no"
+	}
+	switch req.Restart {
+	case "no", "always", "unless-stopped", "on-failure":
+	default:
+		return "", errors.New("invalid restart policy")
+	}
+	for _, p := range req.Ports {
+		if !portMappingPattern.MatchString(p) {
+			return "", errors.New("invalid port mapping")
+		}
+	}
+	for _, e := range req.Env {
+		if !envPattern.MatchString(e) {
+			return "", errors.New("invalid environment variable")
+		}
+	}
+	for _, v := range req.Volumes {
+		if !volumeMappingPattern.MatchString(v) {
+			return "", errors.New("invalid volume mapping")
+		}
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return "", err
+	}
+	args := []string{"run", "-d"}
+	if req.Name != "" {
+		args = append(args, "--name", req.Name)
+	}
+	if req.Restart != "no" {
+		args = append(args, "--restart", req.Restart)
+	}
+	for _, p := range req.Ports {
+		args = append(args, "-p", p)
+	}
+	for _, e := range req.Env {
+		args = append(args, "-e", e)
+	}
+	for _, v := range req.Volumes {
+		args = append(args, "-v", v)
+	}
+	args = append(args, req.Image)
+	if cmd := strings.TrimSpace(req.Command); cmd != "" {
+		args = append(args, strings.Fields(cmd)...)
+	}
+	return m.run("180s", args...)
+}
+
+// CreateVolume creates a local volume with a whitelisted driver.
+func (m *Manager) CreateVolume(name, driver string) (string, error) {
+	if !networkNamePattern.MatchString(name) {
+		return "", errors.New("invalid volume name")
+	}
+	if driver == "" {
+		driver = "local"
+	}
+	switch driver {
+	case "local", "nfs", "tmpfs":
+	default:
+		return "", errors.New("invalid volume driver")
+	}
+	if err := requireReady(m.Status()); err != nil {
+		return "", err
+	}
+	return m.run("30s", "volume", "create", "--driver", driver, name)
 }
 
 // ContainerDetail returns a compact inspect view for the UI.

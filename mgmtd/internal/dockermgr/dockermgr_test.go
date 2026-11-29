@@ -57,7 +57,7 @@ func (f *fakeRunner) Run(name string, args ...string) (string, error) {
 		return "PID COMMAND\n1 nginx\n", nil
 	case strings.HasPrefix(key, "timeout 30s docker-compose "), strings.HasPrefix(key, "timeout 8s docker-compose "), strings.HasPrefix(key, "timeout 180s docker-compose "):
 		return "compose ok", nil
-	case key == "timeout 30s docker rm abc123":
+	case key == "timeout 30s docker rm -f abc123":
 		return "abc123", nil
 	case key == "timeout 30s docker rmi sha256:deadbeef":
 		return "sha256:deadbeef", nil

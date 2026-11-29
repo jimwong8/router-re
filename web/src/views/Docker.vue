@@ -59,7 +59,10 @@
         <el-tab-pane label="容器" name="containers">
           <div class="toolbar">
             <span class="muted">容器总数 {{ containers.length }}</span>
-            <el-button size="small" :loading="listLoading" @click="loadContainers">刷新</el-button>
+            <div>
+              <el-button size="small" type="primary" @click="createContainerDialog = true">创建容器</el-button>
+              <el-button size="small" :loading="listLoading" @click="loadContainers">刷新</el-button>
+            </div>
           </div>
           <el-alert v-if="listAvailable === false" :title="listDetail || 'Docker 未运行'" type="warning" :closable="false" style="margin-bottom:10px" />
           <el-table :data="containers" v-loading="listLoading" stripe border style="width:100%">
@@ -141,7 +144,10 @@
         <el-tab-pane label="数据卷" name="volumes">
           <div class="toolbar">
             <span class="muted">Docker 卷 {{ volumes.length }}</span>
-            <el-button size="small" :loading="listLoading" @click="loadVolumes">刷新</el-button>
+            <div>
+              <el-button size="small" type="primary" @click="createVolumeDialog = true">创建卷</el-button>
+              <el-button size="small" :loading="listLoading" @click="loadVolumes">刷新</el-button>
+            </div>
           </div>
           <el-alert v-if="listAvailable === false" :title="listDetail || 'Docker 未运行'" type="warning" :closable="false" style="margin-bottom:10px" />
           <el-table :data="volumes" v-loading="listLoading" stripe border style="width:100%">
@@ -259,6 +265,43 @@
       </div>
       <pre class="pre-box logs-box" style="margin-top:10px">{{ execOutput || '执行后在这里显示输出' }}</pre>
     </el-dialog>
+    <el-dialog v-model="createContainerDialog" title="创建容器" width="760px" @close="createContainerForm = { name: '', image: 'busybox:latest', command: 'sleep 3600', ports: '', env: '', volumes: '', restart: 'no' }">
+      <el-form label-width="100px">
+        <el-form-item label="镜像"><el-input v-model="createContainerForm.image" placeholder="busybox:latest" /></el-form-item>
+        <el-form-item label="容器名"><el-input v-model="createContainerForm.name" placeholder="可留空自动生成" /></el-form-item>
+        <el-form-item label="命令"><el-input v-model="createContainerForm.command" placeholder="sleep 3600" /></el-form-item>
+        <el-form-item label="端口映射"><el-input v-model="createContainerForm.ports" placeholder="80:80/tcp, 443:443" /></el-form-item>
+        <el-form-item label="环境变量"><el-input v-model="createContainerForm.env" placeholder="KEY=value, FOO=bar" /></el-form-item>
+        <el-form-item label="卷映射"><el-input v-model="createContainerForm.volumes" placeholder="/host:/container" /></el-form-item>
+        <el-form-item label="重启策略">
+          <el-select v-model="createContainerForm.restart" style="width:100%">
+            <el-option label="不重启" value="no" />
+            <el-option label="always" value="always" />
+            <el-option label="unless-stopped" value="unless-stopped" />
+            <el-option label="on-failure" value="on-failure" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createContainerDialog = false">取消</el-button>
+        <el-button type="primary" :loading="busy" :disabled="!createContainerForm.image.trim()" @click="createContainer">创建并启动</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="createVolumeDialog" title="创建数据卷" width="520px" @close="createVolumeForm = { name: '', driver: 'local' }">
+      <el-form label-width="90px">
+        <el-form-item label="卷名"><el-input v-model="createVolumeForm.name" placeholder="app-data" autofocus /></el-form-item>
+        <el-form-item label="驱动">
+          <el-select v-model="createVolumeForm.driver" style="width:100%">
+            <el-option v-for="d in ['local']" :key="d" :label="d" :value="d" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="createVolumeDialog = false">取消</el-button>
+        <el-button type="primary" :loading="busy" :disabled="!createVolumeForm.name.trim()" @click="createVolume">创建</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -317,6 +360,10 @@ const statsData = ref<ContainerStats | null>(null);
 const execDialog = ref(false);
 const execCommand = ref('');
 const execOutput = ref('');
+const createContainerDialog = ref(false);
+const createContainerForm = ref({ name: '', image: 'busybox:latest', command: 'sleep 3600', ports: '', env: '', volumes: '', restart: 'no' });
+const createVolumeDialog = ref(false);
+const createVolumeForm = ref({ name: '', driver: 'local' });
 
 function showError(e: any, fallback: string) {
   const d = e?.response?.data;
@@ -510,6 +557,55 @@ async function composeAction(row: ComposeProject, action: string) {
   } catch (e) {
     showError(e, 'Compose 操作失败');
   } finally { busyId.value = ''; }
+}
+
+
+function splitList(s: string) {
+  return s.split(/[,，]/).map(x => x.trim()).filter(Boolean);
+}
+
+async function createContainer() {
+  const form = createContainerForm.value;
+  if (!form.image.trim()) return;
+  try {
+    await ElMessageBox.confirm('创建容器后会立即运行镜像，确定继续？', '确认创建容器', {
+      type: 'warning', confirmButtonText: '创建', cancelButtonText: '取消',
+    });
+  } catch { return; }
+  busy.value = true;
+  try {
+    const res = await api.post('/api/v1/docker/containers/create', {
+      name: form.name.trim(),
+      image: form.image.trim(),
+      command: form.command.trim(),
+      ports: splitList(form.ports),
+      env: splitList(form.env),
+      volumes: splitList(form.volumes),
+      restart: form.restart,
+      confirm: true,
+    });
+    ElMessage.success('容器已创建');
+    createContainerDialog.value = false;
+    await loadContainers();
+    showText('容器创建输出', res.data?.output || '容器创建完成');
+  } catch (e) {
+    showError(e, '创建容器失败');
+  } finally { busy.value = false; }
+}
+
+async function createVolume() {
+  const form = createVolumeForm.value;
+  if (!form.name.trim()) return;
+  busy.value = true;
+  try {
+    const res = await api.post('/api/v1/docker/volumes', { name: form.name.trim(), driver: form.driver, confirm: true });
+    ElMessage.success('数据卷已创建');
+    createVolumeDialog.value = false;
+    await loadVolumes();
+    showText('卷创建输出', res.data?.output || '数据卷创建完成');
+  } catch (e) {
+    showError(e, '创建数据卷失败');
+  } finally { busy.value = false; }
 }
 
 async function pullImage() {
