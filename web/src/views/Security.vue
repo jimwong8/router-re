@@ -29,10 +29,10 @@
 
       <el-form :inline="true" @keyup.enter="addRule">
         <el-form-item label="源 IP">
-          <el-input v-model="form.src_ip" placeholder="留空为 any" />
+          <PresetInput v-model="form.src_ip" :presets="CIDRS" placeholder="留空为 any" />
         </el-form-item>
         <el-form-item label="目的 IP">
-          <el-input v-model="form.dst_ip" placeholder="留空为 any" />
+          <PresetInput v-model="form.dst_ip" :presets="CIDRS" placeholder="留空为 any" />
         </el-form-item>
         <el-form-item label="目的端口">
           <el-input v-model.number="form.dst_port" placeholder="0-65535" />
@@ -143,6 +143,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

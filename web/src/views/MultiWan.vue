@@ -7,10 +7,10 @@
           <el-input v-model="newLink.name" placeholder="如 WAN1" />
         </el-form-item>
         <el-form-item label="接口">
-          <el-input v-model="newLink.interface" placeholder="如 eth0" />
+          <PresetInput v-model="newLink.interface" :presets="IFACES" placeholder="如 eth0" />
         </el-form-item>
         <el-form-item label="网关">
-          <el-input v-model="newLink.gateway" placeholder="如 192.168.1.1" />
+          <PresetInput v-model="newLink.gateway" :presets="PRIVATE_IPS" placeholder="如 192.168.1.1" />
         </el-form-item>
         <el-form-item label="权重">
           <el-input-number v-model="newLink.weight" :min="1" :max="255" />
@@ -81,7 +81,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="目标">
-          <el-input v-model="newProbe.target" placeholder="如 114.114.114.114" style="width: 160px;" />
+          <PresetInput v-model="newProbe.target" :presets="HOSTS" placeholder="如 114.114.114.114" style="width: 160px;" />
         </el-form-item>
         <el-form-item label="间隔(s)">
           <el-input-number v-model="newProbe.interval_sec" :min="1" :max="300" style="width: 120px;" />
@@ -101,10 +101,10 @@
           <el-input v-model="newMember.name" placeholder="名称" style="width: 110px;" />
         </el-form-item>
         <el-form-item label="接口">
-          <el-input v-model="newMember.iface" placeholder="如 eth0" style="width: 110px;" />
+          <PresetInput v-model="newMember.iface" :presets="IFACES" placeholder="如 eth0" style="width: 110px;" />
         </el-form-item>
         <el-form-item label="网关">
-          <el-input v-model="newMember.gateway" placeholder="如 1.2.3.4" style="width: 140px;" />
+          <PresetInput v-model="newMember.gateway" :presets="PRIVATE_IPS" placeholder="如 1.2.3.4" style="width: 140px;" />
         </el-form-item>
         <el-form-item label="权重">
           <el-input-number v-model="newMember.weight" :min="1" :max="100" style="width: 100px;" />
@@ -179,6 +179,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { HOSTS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

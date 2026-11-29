@@ -20,7 +20,7 @@
               <el-switch v-model="cfg.enabled" active-text="保存后立即启停服务" />
             </el-form-item>
             <el-form-item label="服务端地址" required>
-              <el-input v-model="cfg.server_ip" placeholder="192.168.20.1" style="width:220px" />
+              <PresetInput v-model="cfg.server_ip" :presets="PRIVATE_IPS" placeholder="192.168.20.1" style="width:220px" />
               <span class="hint">不能落在地址池内，否则与拨号客户端冲突</span>
             </el-form-item>
             <el-form-item label="监听端口">
@@ -38,8 +38,8 @@
               </el-radio-group>
             </el-form-item>
             <el-form-item label="DNS">
-              <el-input v-model="cfg.dns1" placeholder="223.5.5.5" style="width:170px" />
-              <el-input v-model="cfg.dns2" placeholder="119.29.29.29" style="width:170px; margin-left:8px" />
+              <PresetInput v-model="cfg.dns1" :presets="DNS_SERVERS" placeholder="223.5.5.5" style="width:170px" />
+              <PresetInput v-model="cfg.dns2" :presets="DNS_SERVERS" placeholder="119.29.29.29" style="width:170px; margin-left:8px" />
             </el-form-item>
             <el-form-item label="MTU / MRU">
               <el-input-number v-model="cfg.mtu" :min="1000" :max="1492" controls-position="right" />
@@ -56,7 +56,7 @@
               <template #default="{ row }"><el-input v-model="row.password" size="small" show-password /></template>
             </el-table-column>
             <el-table-column label="固定地址（可选）" width="180">
-              <template #default="{ row }"><el-input v-model="row.ip" size="small" placeholder="须在地址池内" /></template>
+              <template #default="{ row }"><PresetInput v-model="row.ip" :presets="PRIVATE_IPS" size="small" placeholder="须在地址池内" /></template>
             </el-table-column>
             <el-table-column label="备注">
               <template #default="{ row }"><el-input v-model="row.comment" size="small" /></template>
@@ -75,7 +75,7 @@
               <el-switch v-model="cfg.enabled" active-text="保存后立即启停服务" />
             </el-form-item>
             <el-form-item label="服务端地址" required>
-              <el-input v-model="cfg.server_ip" placeholder="192.168.20.1" style="width:220px" />
+              <PresetInput v-model="cfg.server_ip" :presets="PRIVATE_IPS" placeholder="192.168.20.1" style="width:220px" />
               <span class="hint">不能落在地址池内，否则与拨号客户端冲突</span>
             </el-form-item>
             <el-form-item label="监听端口">
@@ -98,15 +98,15 @@
               <el-input v-model="cfg.rightid" placeholder="可空" style="width:260px" />
             </el-form-item>
             <el-form-item label="内网段 (left_subnet)">
-              <el-input v-model="cfg.left_subnet" placeholder="允许客户端访问的内网段 CIDR，可空" style="width:260px" />
+              <PresetInput v-model="cfg.left_subnet" :presets="CIDRS" placeholder="允许客户端访问的内网段 CIDR，可空" style="width:260px" />
             </el-form-item>
             <el-form-item label="最大会话数">
               <el-input-number v-model="cfg.max_sessions" :min="0" :max="1024" controls-position="right" />
               <span class="hint">0 表示不限</span>
             </el-form-item>
             <el-form-item label="DNS">
-              <el-input v-model="cfg.dns1" placeholder="223.5.5.5" style="width:170px" />
-              <el-input v-model="cfg.dns2" placeholder="119.29.29.29" style="width:170px; margin-left:8px" />
+              <PresetInput v-model="cfg.dns1" :presets="DNS_SERVERS" placeholder="223.5.5.5" style="width:170px" />
+              <PresetInput v-model="cfg.dns2" :presets="DNS_SERVERS" placeholder="119.29.29.29" style="width:170px; margin-left:8px" />
             </el-form-item>
             <el-form-item label="MTU / MRU">
               <el-input-number v-model="cfg.mtu" :min="1000" :max="1492" controls-position="right" />
@@ -123,7 +123,7 @@
               <template #default="{ row }"><el-input v-model="row.password" size="small" show-password /></template>
             </el-table-column>
             <el-table-column label="固定地址（可选）" width="180">
-              <template #default="{ row }"><el-input v-model="row.ip" size="small" placeholder="须在地址池内" /></template>
+              <template #default="{ row }"><PresetInput v-model="row.ip" :presets="PRIVATE_IPS" size="small" placeholder="须在地址池内" /></template>
             </el-table-column>
             <el-table-column label="备注">
               <template #default="{ row }"><el-input v-model="row.comment" size="small" /></template>
@@ -155,7 +155,7 @@
 
         <template v-if="proto !== 'openvpn'">
           <el-form-item label="服务端地址" required>
-            <el-input v-model="cfg.server_ip" placeholder="192.168.20.1" style="width:220px" />
+            <PresetInput v-model="cfg.server_ip" :presets="PRIVATE_IPS" placeholder="192.168.20.1" style="width:220px" />
             <span class="hint">不能落在地址池内，否则与拨号客户端冲突</span>
           </el-form-item>
           <el-form-item label="监听端口">
@@ -182,8 +182,8 @@
 
       <template v-if="proto === 'openvpn'">
           <el-form-item label="隧道网段" required>
-            <el-input v-model="cfg.subnet" placeholder="10.8.0.0" style="width:160px" />
-            <el-input v-model="cfg.mask" placeholder="255.255.255.0" style="width:160px; margin-left:8px" />
+            <PresetInput v-model="cfg.subnet" :presets="SUBNET_BASES" placeholder="10.8.0.0" style="width:160px" />
+            <PresetInput v-model="cfg.mask" :presets="NETMASKS" placeholder="255.255.255.0" style="width:160px; margin-left:8px" />
           </el-form-item>
           <el-form-item label="协议 / 端口">
             <el-select v-model="cfg.proto" style="width:110px">
@@ -231,8 +231,8 @@
         </el-form-item>
 
         <el-form-item v-if="proto !== 'openvpn'" label="DNS">
-          <el-input v-model="cfg.dns1" placeholder="223.5.5.5" style="width:170px" />
-          <el-input v-model="cfg.dns2" placeholder="119.29.29.29" style="width:170px; margin-left:8px" />
+          <PresetInput v-model="cfg.dns1" :presets="DNS_SERVERS" placeholder="223.5.5.5" style="width:170px" />
+          <PresetInput v-model="cfg.dns2" :presets="DNS_SERVERS" placeholder="119.29.29.29" style="width:170px; margin-left:8px" />
         </el-form-item>
 
         <el-form-item v-if="proto !== 'openvpn'" label="MTU / MRU">
@@ -251,7 +251,7 @@
           <template #default="{ row }"><el-input v-model="row.password" size="small" show-password /></template>
         </el-table-column>
         <el-table-column label="固定地址（可选）" width="180">
-          <template #default="{ row }"><el-input v-model="row.ip" size="small" placeholder="须在地址池内" /></template>
+          <template #default="{ row }"><PresetInput v-model="row.ip" :presets="PRIVATE_IPS" size="small" placeholder="须在地址池内" /></template>
         </el-table-column>
         <el-table-column label="备注">
           <template #default="{ row }"><el-input v-model="row.comment" size="small" /></template>
@@ -318,7 +318,7 @@
             <span class="hint">所有节点必须一致；空密钥等于谁都能加入</span>
           </el-form-item>
           <el-form-item label="本机 IPv4">
-            <el-input v-model="et.ipv4" placeholder="10.144.0.1/24" style="width:220px" />
+            <PresetInput v-model="et.ipv4" :presets="CIDRS" placeholder="10.144.0.1/24" style="width:220px" />
             <span class="hint">留空 = 只中继，不建 TUN</span>
           </el-form-item>
           <el-form-item label="RPC 管理地址">
@@ -401,7 +401,7 @@
             <div class="hint">只写入不回显；节点已登录时留空即可，只会修改下面的开关</div>
           </el-form-item>
           <el-form-item label="通告子网">
-            <el-input v-model="tsRoutes" type="textarea" :rows="2" placeholder="192.168.1.0/24" />
+            <PresetInput v-model="tsRoutes" :presets="CIDRS" type="textarea" :rows="2" placeholder="192.168.1.0/24" />
             <div class="hint">每行一个 IPv4 CIDR；宣告后还需要在管理台批准（否则状态里会有提示）</div>
           </el-form-item>
           <el-form-item label="角色与开关">
@@ -471,6 +471,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS, DNS_SERVERS, NETMASKS, PRIVATE_IPS, SUBNET_BASES } from '../utils/presets';
 import { onMounted, onUnmounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

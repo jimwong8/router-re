@@ -70,7 +70,7 @@
     <el-dialog v-model="dialog" title="新增链路检测目标" width="560px">
       <el-form :model="form" label-width="110px" size="small">
         <el-form-item label="名称"><el-input v-model="form.name" /></el-form-item>
-        <el-form-item label="接口"><el-input v-model="form.iface" placeholder="如 eth0" /></el-form-item>
+        <el-form-item label="接口"><PresetInput v-model="form.iface" :presets="IFACES" placeholder="如 eth0" /></el-form-item>
         <el-form-item label="类型">
           <el-select v-model="form.kind" style="width:100%">
             <el-option label="icmp" value="icmp" />
@@ -79,10 +79,10 @@
           </el-select>
         </el-form-item>
         <el-form-item v-if="form.kind === 'icmp' || form.kind === 'dns'" label="Host">
-          <el-input v-model="form.host" placeholder="8.8.8.8 或 example.com" />
+          <PresetInput v-model="form.host" :presets="HOSTS" placeholder="8.8.8.8 或 example.com" />
         </el-form-item>
         <el-form-item v-if="form.kind === 'http'" label="URL">
-          <el-input v-model="form.url" placeholder="https://example.com" />
+          <PresetInput v-model="form.url" :presets="URLS" placeholder="https://example.com" />
         </el-form-item>
         <el-form-item label="间隔(s)">
           <el-input-number v-model="form.interval" :min="5" :max="300" />
@@ -109,6 +109,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { HOSTS, IFACES, URLS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

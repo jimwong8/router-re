@@ -5,7 +5,7 @@
       <el-alert v-if="addrError" :title="addrError" type="error" show-icon :closable="false" style="margin-bottom: 12px;" />
       <el-form inline @submit.prevent="addAddr">
         <el-form-item label="接口">
-          <el-input v-model="newAddr.iface" placeholder="ens18" style="width: 100px;" />
+          <PresetInput v-model="newAddr.iface" :presets="IFACES" placeholder="ens18" style="width: 100px;" />
         </el-form-item>
         <el-form-item label="IPv6 地址">
           <el-input v-model="newAddr.addr" placeholder="2001:db8::1" style="width: 200px;" />
@@ -103,7 +103,7 @@
       <el-alert v-if="ndError" :title="ndError" type="error" show-icon :closable="false" style="margin-bottom: 12px;" />
       <el-form label-width="160px" style="max-width: 620px;">
         <el-form-item label="接口">
-          <el-input v-model="nd.config.iface" placeholder="ens18" style="width: 180px;" @change="loadND" />
+          <PresetInput v-model="nd.config.iface" :presets="IFACES" placeholder="ens18" style="width: 180px;" @change="loadND" />
         </el-form-item>
         <el-form-item label="ra_interval_min(秒)">
           <el-input-number v-model="nd.config.ra_interval_min" :min="0" :max="1350" />
@@ -158,10 +158,10 @@
           <el-switch v-model="pd.config.enabled" />
         </el-form-item>
         <el-form-item label="上游接口">
-          <el-input v-model="pd.config.upstream_iface" placeholder="ppp0" style="width: 180px;" />
+          <PresetInput v-model="pd.config.upstream_iface" :presets="IFACES" placeholder="ppp0" style="width: 180px;" />
         </el-form-item>
         <el-form-item label="下游接口">
-          <el-input v-model="pd.config.downstream_iface" placeholder="ens18" style="width: 180px;" />
+          <PresetInput v-model="pd.config.downstream_iface" :presets="IFACES" placeholder="ens18" style="width: 180px;" />
         </el-form-item>
         <el-form-item label="prefix_len">
           <el-input-number v-model="pd.config.prefix_len" :min="32" :max="64" />
@@ -196,6 +196,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { IFACES } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

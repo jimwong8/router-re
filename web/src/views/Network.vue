@@ -18,7 +18,7 @@
               <el-input-number v-model="newPm.ext_port" :min="1" :max="65535" />
             </el-form-item>
             <el-form-item label="内网IP">
-              <el-input v-model="newPm.int_ip" placeholder="192.168.1.100" style="width: 150px;" />
+              <PresetInput v-model="newPm.int_ip" :presets="PRIVATE_IPS" placeholder="192.168.1.100" style="width: 150px;" />
             </el-form-item>
             <el-form-item label="内端口">
               <el-input-number v-model="newPm.int_port" :min="1" :max="65535" />
@@ -65,10 +65,10 @@
               <el-input v-model="newPr.name" placeholder="p1" style="width: 100px;" />
             </el-form-item>
             <el-form-item label="源">
-              <el-input v-model="newPr.src_cidr" placeholder="192.168.1.0/24（可空）" style="width: 190px;" />
+              <PresetInput v-model="newPr.src_cidr" :presets="CIDRS" placeholder="192.168.1.0/24（可空）" style="width: 190px;" />
             </el-form-item>
             <el-form-item label="目的">
-              <el-input v-model="newPr.dst_cidr" placeholder="10.0.0.0/8（可空）" style="width: 170px;" />
+              <PresetInput v-model="newPr.dst_cidr" :presets="CIDRS" placeholder="10.0.0.0/8（可空）" style="width: 170px;" />
             </el-form-item>
             <el-form-item label="表号">
               <el-input-number v-model="newPr.table" :min="1" :max="252" />
@@ -121,6 +121,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

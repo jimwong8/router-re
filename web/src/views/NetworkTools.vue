@@ -8,7 +8,7 @@
         <el-tab-pane label="Ping" name="ping">
           <el-form inline size="small">
             <el-form-item label="目标">
-              <el-input v-model="ping.target" placeholder="IP / 域名" style="width:220px" @keyup.enter="runPing" />
+              <PresetInput v-model="ping.target" :presets="HOSTS" placeholder="IP / 域名" style="width:220px" @keyup.enter="runPing" />
             </el-form-item>
             <el-form-item label="次数">
               <el-input-number v-model="ping.count" :min="1" :max="20" style="width:120px" />
@@ -37,7 +37,7 @@
         <el-tab-pane label="路由追踪" name="traceroute">
           <el-form inline size="small">
             <el-form-item label="目标">
-              <el-input v-model="traceroute.target" placeholder="IP / 域名" style="width:220px" @keyup.enter="runTraceroute" />
+              <PresetInput v-model="traceroute.target" :presets="HOSTS" placeholder="IP / 域名" style="width:220px" @keyup.enter="runTraceroute" />
             </el-form-item>
             <el-form-item label="最大跳数">
               <el-input-number v-model="traceroute.max_hops" :min="1" :max="30" style="width:120px" />
@@ -65,7 +65,7 @@
         <el-tab-pane label="端口探测" name="portprobe">
           <el-form inline size="small">
             <el-form-item label="目标">
-              <el-input v-model="port.target" placeholder="IP / 域名" style="width:220px" @keyup.enter="runPort" />
+              <PresetInput v-model="port.target" :presets="HOSTS" placeholder="IP / 域名" style="width:220px" @keyup.enter="runPort" />
             </el-form-item>
             <el-form-item label="端口">
               <el-input-number v-model="port.port" :min="1" :max="65535" style="width:130px" />
@@ -95,10 +95,10 @@
         <el-tab-pane label="抓包" name="capture">
           <el-form inline size="small">
             <el-form-item label="网卡">
-              <el-input v-model="capture.interface" placeholder="如 eth0 / br-lan" style="width:160px" />
+              <PresetInput v-model="capture.interface" :presets="IFACES" placeholder="如 eth0 / br-lan" style="width:160px" />
             </el-form-item>
             <el-form-item label="过滤表达式">
-              <el-input v-model="capture.filter" placeholder="tcpdump BPF，如 host 192.168.1.1" style="width:260px" />
+              <PresetInput v-model="capture.filter" :presets="BPF_FILTERS" placeholder="tcpdump BPF，如 host 192.168.1.1" style="width:260px" />
             </el-form-item>
             <el-form-item label="时长(s)">
               <el-input-number v-model="capture.seconds" :min="1" :max="600" style="width:100px" />
@@ -156,7 +156,7 @@
         <el-tab-pane label="IPerf3" name="iperf">
           <el-form inline size="small">
             <el-form-item label="目标主机">
-              <el-input v-model="iperf.host" placeholder="如 192.168.1.100" style="width:180px" />
+              <PresetInput v-model="iperf.host" :presets="PRIVATE_IPS" placeholder="如 192.168.1.100" style="width:180px" />
             </el-form-item>
             <el-form-item label="端口">
               <el-input-number v-model="iperf.port" :min="1" :max="65535" style="width:100px" />
@@ -201,7 +201,7 @@
         <el-tab-pane label="子网计算" name="subnet">
           <el-form inline size="small">
             <el-form-item label="CIDR">
-              <el-input v-model="subnet.cidr" placeholder="如 192.168.1.0/24" style="width:200px" @keyup.enter="calcSubnet" />
+              <PresetInput v-model="subnet.cidr" :presets="CIDRS" placeholder="如 192.168.1.0/24" style="width:200px" @keyup.enter="calcSubnet" />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" @click="calcSubnet">计算</el-button>
@@ -224,6 +224,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { BPF_FILTERS, CIDRS, HOSTS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, reactive } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

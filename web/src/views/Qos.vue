@@ -4,7 +4,7 @@
       <template #header>流量控制 (QoS)</template>
       <el-form inline @submit.prevent>
         <el-form-item label="接口">
-          <el-input v-model="newLimit.interface" placeholder="如 eth0" />
+          <PresetInput v-model="newLimit.interface" :presets="IFACES" placeholder="如 eth0" />
         </el-form-item>
         <el-form-item label="速率 (Mbps)">
           <el-input-number v-model="newLimit.rate_mbps" :min="1" :max="10000" />
@@ -69,7 +69,7 @@
           <el-input v-model="newClient.comment" placeholder="如 客厅电视" />
         </el-form-item>
         <el-form-item label="设备">
-          <el-input v-model="clientDevice" placeholder="eth0" />
+          <PresetInput v-model="clientDevice" :presets="IFACES" placeholder="eth0" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="addClientLimit">添加</el-button>
@@ -109,7 +109,7 @@
           <el-input-number v-model="smartRoot" :min="1" :max="10000" />
         </el-form-item>
         <el-form-item label="接口">
-          <el-input v-model="smartIface" placeholder="如 eth0" />
+          <PresetInput v-model="smartIface" :presets="IFACES" placeholder="如 eth0" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="smartLoading" @click="previewSmart">预览</el-button>
@@ -135,7 +135,7 @@
 
       <el-form :model="htbCfg" label-width="110px" size="small">
         <el-form-item label="接口">
-          <el-input v-model="htbCfg.iface" placeholder="如 eth0" style="width:140px" />
+          <PresetInput v-model="htbCfg.iface" :presets="IFACES" placeholder="如 eth0" style="width:140px" />
         </el-form-item>
         <el-form-item label="根带宽 (Mbit)">
           <el-input-number v-model="htbCfg.root_rate_mbit" :min="1" :max="100000" style="width:140px" />
@@ -167,10 +167,10 @@
           <template #default="{ row }"><el-input-number v-model="row.priority" :min="1" :max="7" size="small" controls-position="right" style="width:55px" /></template>
         </el-table-column>
         <el-table-column label="匹配端口" min-width="120">
-          <template #default="{ row }"><el-input v-model="row.match_ports_str" size="small" placeholder="80,443" @change="syncHtbPorts(row)" /></template>
+          <template #default="{ row }"><PresetInput v-model="row.match_ports_str" :presets="PORT_LISTS" size="small" placeholder="80,443" @change="syncHtbPorts(row)" /></template>
         </el-table-column>
         <el-table-column label="匹配目的 IP" min-width="140">
-          <template #default="{ row }"><el-input v-model="row.match_dst_ips_str" size="small" placeholder="10.0.0.0/8" @change="parseHtbDst(row)" /></template>
+          <template #default="{ row }"><PresetInput v-model="row.match_dst_ips_str" :presets="CIDRS" size="small" placeholder="10.0.0.0/8" @change="parseHtbDst(row)" /></template>
         </el-table-column>
         <el-table-column label="fwmark" width="80">
           <template #default="{ row }"><el-input-number v-model="row.match_mark" :min="0" :max="65535" size="small" controls-position="right" style="width:70px" /></template>
@@ -210,7 +210,7 @@
         <div style="display:flex; justify-content:space-between; align-items:center">
           <span>HTB 限速规则（/api/v1/htb/limit-rules）</span>
           <div style="display:flex; gap:8px; align-items:center">
-            <el-input v-model="limitRulesIface" placeholder="接口" style="width:120px" />
+            <PresetInput v-model="limitRulesIface" :presets="IFACES" placeholder="接口" style="width:120px" />
             <el-button size="small" :loading="limitRulesLoading" @click="loadLimitRules">刷新</el-button>
           </div>
         </div>
@@ -240,6 +240,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS, IFACES, PORT_LISTS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

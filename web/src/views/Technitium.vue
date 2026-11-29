@@ -93,7 +93,7 @@
             <el-form-item label="转发器">
               <div class="fwd-list">
                 <div v-for="(f, i) in settings.forwarders" :key="i" class="fwd-row">
-                  <el-input v-model="settings.forwarders[i]" placeholder="1.1.1.1 或 1.1.1.1:53" style="width: 260px;" />
+                  <PresetInput v-model="settings.forwarders[i]" :presets="DNS_SERVERS" placeholder="1.1.1.1 或 1.1.1.1:53" style="width: 260px;" />
                   <el-button size="small" type="danger" @click="settings.forwarders.splice(i, 1)">删除</el-button>
                 </div>
                 <el-button size="small" @click="settings.forwarders.push('')">添加转发器</el-button>
@@ -128,7 +128,7 @@
             <el-form-item label="拦截列表 URL">
               <div class="fwd-list">
                 <div v-for="(u, i) in settings.block_list_urls" :key="i" class="fwd-row">
-                  <el-input v-model="settings.block_list_urls[i]" placeholder="https://.../hosts.txt" style="width: 520px;" />
+                  <PresetInput v-model="settings.block_list_urls[i]" :presets="BLOCKLIST_URLS" placeholder="https://.../hosts.txt" style="width: 520px;" />
                   <el-button size="small" type="danger" @click="settings.block_list_urls.splice(i, 1)">删除</el-button>
                 </div>
                 <el-button size="small" @click="settings.block_list_urls.push('')">添加列表</el-button>
@@ -191,6 +191,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { BLOCKLIST_URLS, DNS_SERVERS } from '../utils/presets';
 import { ref, reactive, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

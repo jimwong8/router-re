@@ -47,7 +47,7 @@
             <el-option label="icmp" value="icmp" />
             <el-option label="any" value="any" />
           </el-select></el-form-item></el-col>
-          <el-col :span="6"><el-form-item label="目的端口"><el-input v-model="newRule.dst_port" placeholder="如 80 或 any" /></el-form-item></el-col>
+          <el-col :span="6"><el-form-item label="目的端口"><PresetInput v-model="newRule.dst_port" :presets="PORTS" placeholder="如 80 或 any" /></el-form-item></el-col>
           <el-col :span="6"><el-form-item label="描述"><el-input v-model="newRule.msg" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="16">
@@ -120,7 +120,7 @@
         </el-table-column>
       </el-table>
       <el-dialog v-model="addBlock" title="添加封禁 IP">
-        <el-input v-model="newBlockIp" placeholder="如 1.2.3.4" />
+        <PresetInput v-model="newBlockIp" :presets="PRIVATE_IPS" placeholder="如 1.2.3.4" />
         <template #footer><el-button @click="addBlock = false">取消</el-button><el-button type="primary" @click="addBlockIp">确定</el-button></template>
       </el-dialog>
     </el-card>
@@ -128,6 +128,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { PORTS, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

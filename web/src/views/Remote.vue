@@ -143,10 +143,10 @@
           <el-input v-model="newTarget.mac" placeholder="aa:bb:cc:dd:ee:ff" style="width:160px" />
         </el-form-item>
         <el-form-item label="接口">
-          <el-input v-model="newTarget.iface" placeholder="eth0" style="width:100px" />
+          <PresetInput v-model="newTarget.iface" :presets="IFACES" placeholder="eth0" style="width:100px" />
         </el-form-item>
         <el-form-item label="广播">
-          <el-input v-model="newTarget.broadcast" placeholder="192.168.1.255" style="width:140px" />
+          <PresetInput v-model="newTarget.broadcast" :presets="BROADCASTS" placeholder="192.168.1.255" style="width:140px" />
         </el-form-item>
         <el-form-item>
           <el-button size="small" @click="addTarget">添加</el-button>
@@ -204,7 +204,7 @@
               </el-select>
             </el-form-item>
             <el-form-item label="本地 IP">
-              <el-input v-model="newTunnel.local_ip" placeholder="127.0.0.1" style="width:120px" />
+              <PresetInput v-model="newTunnel.local_ip" :presets="PRIVATE_IPS" placeholder="127.0.0.1" style="width:120px" />
             </el-form-item>
             <el-form-item label="本地端口">
               <el-input-number v-model="newTunnel.local_port" :min="1" :max="65535" style="width:120px" />
@@ -272,6 +272,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { BROADCASTS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted, onBeforeUnmount } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

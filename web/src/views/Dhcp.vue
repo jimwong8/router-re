@@ -9,16 +9,16 @@
       </template>
 
       <el-form :model="form" label-width="110px">
-        <el-form-item label="接口"><el-input v-model="form.interface" placeholder="如 lan" /></el-form-item>
-        <el-form-item label="地址池"><el-input v-model="form.range_start" placeholder="起始" style="width:38%" />
-          <el-input v-model="form.range_end" placeholder="结束" style="width:38%; margin-left:8px" /></el-form-item>
-        <el-form-item label="子网掩码"><el-input v-model="form.netmask" placeholder="如 255.255.255.0" /></el-form-item>
-        <el-form-item label="租期"><el-input v-model="form.lease_time" placeholder="如 12h / 30m" />
+        <el-form-item label="接口"><PresetInput v-model="form.interface" :presets="IFACES" placeholder="如 lan" /></el-form-item>
+        <el-form-item label="地址池"><PresetInput v-model="form.range_start" :presets="PRIVATE_IPS" placeholder="起始" style="width:38%" />
+          <PresetInput v-model="form.range_end" :presets="PRIVATE_IPS" placeholder="结束" style="width:38%; margin-left:8px" /></el-form-item>
+        <el-form-item label="子网掩码"><PresetInput v-model="form.netmask" :presets="NETMASKS" placeholder="如 255.255.255.0" /></el-form-item>
+        <el-form-item label="租期"><PresetInput v-model="form.lease_time" :presets="LEASE_TIMES" placeholder="如 12h / 30m" />
           <span class="el-form-item__error" v-if="false"></span>
           <span style="color:#909399; font-size:12px">格式: 数字+单位(s/m/h/d)</span>
         </el-form-item>
         <el-form-item label="网关"><el-input v-model="form.gateway" /></el-form-item>
-        <el-form-item label="DNS（逗号分隔）"><el-input v-model="form.dns" placeholder="如 223.5.5.5,114.114.114.114" /></el-form-item>
+        <el-form-item label="DNS（逗号分隔）"><PresetInput v-model="form.dns" :presets="DNS_LINES" placeholder="如 223.5.5.5,114.114.114.114" /></el-form-item>
         <el-form-item label="域名"><el-input v-model="form.domain" placeholder="如 router.local" /></el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="form.enabled" />
@@ -42,7 +42,7 @@
           <tbody>
             <tr v-for="(l, i) in form.static_leases" :key="i">
               <td><el-input v-model="l.mac" size="small" placeholder="aa:bb:cc:dd:ee:ff" /></td>
-              <td><el-input v-model="l.ip" size="small" placeholder="192.168.1.50" /></td>
+              <td><PresetInput v-model="l.ip" :presets="PRIVATE_IPS" size="small" placeholder="192.168.1.50" /></td>
               <td><el-input v-model="l.hostname" size="small" /></td>
               <td><el-button type="danger" link size="small" @click="form.static_leases.splice(i,1)">删除</el-button></td>
             </tr>
@@ -60,14 +60,14 @@
         </div>
       </template>
       <el-form :model="configForm" label-width="110px">
-        <el-form-item label="接口"><el-input v-model="configForm.interface" placeholder="如 lan" /></el-form-item>
-        <el-form-item label="地址池"><el-input v-model="configForm.range_start" placeholder="起始" style="width:38%" />
-          <el-input v-model="configForm.range_end" placeholder="结束" style="width:38%; margin-left:8px" /></el-form-item>
-        <el-form-item label="子网掩码"><el-input v-model="configForm.netmask" placeholder="如 255.255.255.0" /></el-form-item>
-        <el-form-item label="租期"><el-input v-model="configForm.lease_time" placeholder="如 12h / 30m" />
+        <el-form-item label="接口"><PresetInput v-model="configForm.interface" :presets="IFACES" placeholder="如 lan" /></el-form-item>
+        <el-form-item label="地址池"><PresetInput v-model="configForm.range_start" :presets="PRIVATE_IPS" placeholder="起始" style="width:38%" />
+          <PresetInput v-model="configForm.range_end" :presets="PRIVATE_IPS" placeholder="结束" style="width:38%; margin-left:8px" /></el-form-item>
+        <el-form-item label="子网掩码"><PresetInput v-model="configForm.netmask" :presets="NETMASKS" placeholder="如 255.255.255.0" /></el-form-item>
+        <el-form-item label="租期"><PresetInput v-model="configForm.lease_time" :presets="LEASE_TIMES" placeholder="如 12h / 30m" />
           <span style="color:#909399; font-size:12px; margin-left:8px">格式: 数字+单位(s/m/h/d)</span></el-form-item>
         <el-form-item label="网关"><el-input v-model="configForm.gateway" /></el-form-item>
-        <el-form-item label="DNS（逗号分隔）"><el-input v-model="configForm.dns" placeholder="如 223.5.5.5,114.114.114.114" /></el-form-item>
+        <el-form-item label="DNS（逗号分隔）"><PresetInput v-model="configForm.dns" :presets="DNS_LINES" placeholder="如 223.5.5.5,114.114.114.114" /></el-form-item>
         <el-form-item label="域名"><el-input v-model="configForm.domain" placeholder="如 router.local" /></el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="configForm.enabled" />
@@ -125,6 +125,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { DNS_LINES, IFACES, LEASE_TIMES, NETMASKS, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

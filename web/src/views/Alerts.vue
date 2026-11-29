@@ -50,10 +50,10 @@
       <template #header><span>测试匹配</span></template>
       <el-form :inline="true" size="small">
         <el-form-item label="服务名">
-          <el-input v-model="testUnit" placeholder="如 sshd.service" style="width:180px" />
+          <PresetInput v-model="testUnit" :presets="LOG_UNITS" placeholder="如 sshd.service" style="width:180px" />
         </el-form-item>
         <el-form-item label="日志内容">
-          <el-input v-model="testMessage" placeholder="如 Failed password for root" style="width:320px" />
+          <PresetInput v-model="testMessage" :presets="ALERT_PATTERNS" placeholder="如 Failed password for root" style="width:320px" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="testing" @click="runTest">测试</el-button>
@@ -76,7 +76,7 @@
       <template #header><span>SMTP 邮件通知</span></template>
       <el-form :model="smtp" label-width="100px" size="small">
         <el-form-item label="服务器">
-          <el-input v-model="smtp.config.host" placeholder="smtp.example.com" style="width:240px" />
+          <PresetInput v-model="smtp.config.host" :presets="SMTP_HOSTS" placeholder="smtp.example.com" style="width:240px" />
         </el-form-item>
         <el-form-item label="端口">
           <el-input-number v-model="smtp.config.port" :min="1" :max="65535" style="width:140px" />
@@ -132,7 +132,7 @@
       <template #header><span>SNMP Trap 通知</span></template>
       <el-form :model="trap" label-width="100px" size="small">
         <el-form-item label="目标主机">
-          <el-input v-model="trap.target.host" placeholder="10.0.0.100" style="width:200px" />
+          <PresetInput v-model="trap.target.host" :presets="PRIVATE_IPS" placeholder="10.0.0.100" style="width:200px" />
         </el-form-item>
         <el-form-item label="端口">
           <el-input-number v-model="trap.target.port" :min="1" :max="65535" style="width:120px" />
@@ -172,7 +172,7 @@
           <el-input v-model="form.name" placeholder="如 SSH 暴力破解" />
         </el-form-item>
         <el-form-item label="匹配内容">
-          <el-input v-model="form.pattern" placeholder="关键字，或正则表达式" />
+          <PresetInput v-model="form.pattern" :presets="ALERT_PATTERNS" placeholder="关键字，或正则表达式" />
         </el-form-item>
         <el-form-item label="按正则匹配">
           <el-switch v-model="form.is_regex" />
@@ -181,7 +181,7 @@
           </span>
         </el-form-item>
         <el-form-item label="限定服务">
-          <el-input v-model="form.unitsText" placeholder="逗号分隔，留空表示全部服务" />
+          <PresetInput v-model="form.unitsText" :presets="LOG_UNITS" placeholder="逗号分隔，留空表示全部服务" />
         </el-form-item>
         <el-form-item label="级别">
           <el-select v-model="form.severity" style="width:100%">
@@ -207,6 +207,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { ALERT_PATTERNS, LOG_UNITS, PRIVATE_IPS, SMTP_HOSTS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

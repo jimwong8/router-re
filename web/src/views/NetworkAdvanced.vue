@@ -48,7 +48,7 @@
         <el-tab-pane name="tune" label="接口调优">
           <el-form :inline="true" label-width="80px" style="margin-bottom:12px">
             <el-form-item label="接口">
-              <el-input v-model="tuneIface" placeholder="ens18" style="width:160px" />
+              <PresetInput v-model="tuneIface" :presets="IFACES" placeholder="ens18" style="width:160px" />
             </el-form-item>
             <el-form-item>
               <el-button type="primary" size="small" :loading="tuneLoading" @click="loadTune">加载</el-button>
@@ -166,7 +166,7 @@
               <el-input v-model="ospfForm.router_id" placeholder="0.0.0.0" />
             </el-form-item>
             <el-form-item label="区域 (Area)">
-              <el-input v-model="ospfForm.area" placeholder="0.0.0.0" />
+              <PresetInput v-model="ospfForm.area" :presets="OSPF_AREAS" placeholder="0.0.0.0" />
             </el-form-item>
             <el-form-item label="网段 (Networks)">
               <el-input v-model="ospfNetworksText" type="textarea" :rows="3" placeholder="每行一个网段，如 10.0.0.0/24" />
@@ -186,10 +186,10 @@
         <el-tab-pane name="mirror" label="端口镜像">
           <el-form :model="mirrorForm" label-width="110px" style="max-width:640px">
             <el-form-item label="源接口">
-              <el-input v-model="mirrorForm.source_iface" placeholder="eth0" />
+              <PresetInput v-model="mirrorForm.source_iface" :presets="IFACES" placeholder="eth0" />
             </el-form-item>
             <el-form-item label="目标接口">
-              <el-input v-model="mirrorForm.target_iface" placeholder="eth1" />
+              <PresetInput v-model="mirrorForm.target_iface" :presets="IFACES" placeholder="eth1" />
             </el-form-item>
             <el-form-item label="方向">
               <el-select v-model="mirrorForm.direction" style="width:100%">
@@ -222,6 +222,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { IFACES, OSPF_AREAS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

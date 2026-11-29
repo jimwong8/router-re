@@ -19,13 +19,13 @@
           <el-switch v-model="cfg.enabled" />
         </el-form-item>
         <el-form-item label="外网接口">
-          <el-input v-model="cfg.external_iface" placeholder="eth0 / pppoe-wan" />
+          <PresetInput v-model="cfg.external_iface" :presets="IFACES" placeholder="eth0 / pppoe-wan" />
         </el-form-item>
         <el-form-item label="内网接口">
-          <el-input v-model="cfg.internal_iface" placeholder="br-lan" />
+          <PresetInput v-model="cfg.internal_iface" :presets="IFACES" placeholder="br-lan" />
         </el-form-item>
         <el-form-item label="允许网段">
-          <el-input v-model="cfg.allow_cidr" placeholder="192.168.0.0/16" />
+          <PresetInput v-model="cfg.allow_cidr" :presets="CIDRS" placeholder="192.168.0.0/16" />
           <div style="color:#f56c6c; font-size:12px; line-height:1.4; margin-top:4px;">禁止填写 0.0.0.0/0 —— 那会把你内网的 UPnP 映射开放给整个互联网。</div>
         </el-form-item>
         <el-form-item label="最大映射数">
@@ -65,7 +65,7 @@
           </el-select>
         </el-form-item>
         <el-form-item><el-input v-model.number="newMapping.ext_port" placeholder="外端口" style="width: 110px;" /></el-form-item>
-        <el-form-item><el-input v-model="newMapping.int_ip" placeholder="内网IP" style="width: 150px;" /></el-form-item>
+        <el-form-item><PresetInput v-model="newMapping.int_ip" :presets="PRIVATE_IPS" placeholder="内网IP" style="width: 150px;" /></el-form-item>
         <el-form-item><el-input v-model.number="newMapping.int_port" placeholder="内端口" style="width: 110px;" /></el-form-item>
         <el-form-item><el-input v-model="newMapping.description" placeholder="描述(≤64)" style="width: 180px;" /></el-form-item>
         <el-form-item><el-input-number v-model="newMapping.lease_seconds" :min="60" :max="cfg.lease_seconds || 604800" placeholder="租约" style="width: 140px;" /></el-form-item>
@@ -107,6 +107,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

@@ -52,7 +52,7 @@
 
       <el-form inline @submit.prevent>
         <el-form-item label="应用名">
-          <el-input v-model="newRule.app" placeholder="如 netflix" style="width: 150px" />
+          <PresetInput v-model="newRule.app" :presets="APP_NAMES" placeholder="如 netflix" style="width: 150px" />
         </el-form-item>
         <el-form-item label="协议">
           <el-select v-model="newRule.protocol" style="width: 100px">
@@ -61,8 +61,8 @@
           </el-select>
         </el-form-item>
         <el-form-item label="端口">
-          <el-input
-            v-model="portsText"
+          <PresetInput
+            v-model="portsText" :presets="PORT_LISTS"
             placeholder="6881,6882（可空）"
             style="width: 160px"
           />
@@ -159,7 +159,7 @@
 
       <el-form inline @submit.prevent style="margin-top: 12px">
         <el-form-item label="应用名">
-          <el-input v-model="newDpiRule.app" placeholder="如 netflix" style="width: 140px" />
+          <PresetInput v-model="newDpiRule.app" :presets="APP_NAMES" placeholder="如 netflix" style="width: 140px" />
         </el-form-item>
         <el-form-item label="协议">
           <el-select v-model="newDpiRule.protocol" style="width: 100px">
@@ -168,8 +168,8 @@
           </el-select>
         </el-form-item>
         <el-form-item label="端口">
-          <el-input
-            v-model="dpiPortsText"
+          <PresetInput
+            v-model="dpiPortsText" :presets="PORT_LISTS"
             placeholder="6881,6882（可空）"
             style="width: 150px"
           />
@@ -223,6 +223,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { APP_NAMES, PORT_LISTS } from '../utils/presets';
 import { ref, onMounted, reactive } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

@@ -4,19 +4,19 @@
       <template #header>PPPoE 服务配置</template>
       <el-form label-width="120px" @submit.prevent>
         <el-form-item label="接口">
-          <el-input v-model="cfg.interface" placeholder="如 eth0" style="width: 240px" />
+          <PresetInput v-model="cfg.interface" :presets="IFACES" placeholder="如 eth0" style="width: 240px" />
         </el-form-item>
         <el-form-item label="本地 IP">
-          <el-input v-model="cfg.local_ip" placeholder="10.0.0.1" style="width: 200px" />
+          <PresetInput v-model="cfg.local_ip" :presets="PRIVATE_IPS" placeholder="10.0.0.1" style="width: 200px" />
         </el-form-item>
         <el-form-item label="IP 池起始">
-          <el-input v-model="cfg.pool_start" placeholder="10.0.0.100" style="width: 200px" />
+          <PresetInput v-model="cfg.pool_start" :presets="PRIVATE_IPS" placeholder="10.0.0.100" style="width: 200px" />
         </el-form-item>
         <el-form-item label="IP 池结束">
-          <el-input v-model="cfg.pool_end" placeholder="10.0.0.200" style="width: 200px" />
+          <PresetInput v-model="cfg.pool_end" :presets="PRIVATE_IPS" placeholder="10.0.0.200" style="width: 200px" />
         </el-form-item>
         <el-form-item label="DNS">
-          <el-input v-model="dnsStr" placeholder="8.8.8.8, 223.5.5.5" style="width: 280px" />
+          <PresetInput v-model="dnsStr" :presets="DNS_LINES" placeholder="8.8.8.8, 223.5.5.5" style="width: 280px" />
         </el-form-item>
         <el-form-item label="服务名">
           <el-input v-model="cfg.service_name" placeholder="mypppoe" style="width: 200px" />
@@ -117,7 +117,7 @@
           <el-input v-model="newSession.name" placeholder="如 wan1" style="width: 120px;" />
         </el-form-item>
         <el-form-item label="接口">
-          <el-input v-model="newSession.iface" placeholder="如 eth0" style="width: 100px;" />
+          <PresetInput v-model="newSession.iface" :presets="IFACES" placeholder="如 eth0" style="width: 100px;" />
         </el-form-item>
         <el-form-item label="用户名">
           <el-input v-model="newSession.username" placeholder="用户名" style="width: 120px;" />
@@ -155,6 +155,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { DNS_LINES, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

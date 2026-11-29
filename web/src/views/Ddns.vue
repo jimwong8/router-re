@@ -21,7 +21,7 @@
           <el-input v-model="ddnsConfig.domain" placeholder="example.com" />
         </el-form-item>
         <el-form-item label="子域名">
-          <el-input v-model="ddnsConfig.subdomain" placeholder="@" />
+          <PresetInput v-model="ddnsConfig.subdomain" :presets="DDNS_SUBDOMAINS" placeholder="@" />
         </el-form-item>
         <el-form-item label="Token">
           <el-input v-model="ddnsConfig.token" type="password" show-password
@@ -173,7 +173,7 @@
           <el-input v-model="form.domain" placeholder="example.com" />
         </el-form-item>
         <el-form-item label="子域名">
-          <el-input v-model="form.subdomain" placeholder="留空表示 @" />
+          <PresetInput v-model="form.subdomain" :presets="DDNS_SUBDOMAINS" placeholder="留空表示 @" />
         </el-form-item>
         <el-form-item v-if="needsToken" label="Token">
           <el-input v-model="form.token" type="password" show-password
@@ -199,6 +199,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { DDNS_SUBDOMAINS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

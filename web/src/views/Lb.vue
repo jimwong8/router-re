@@ -22,10 +22,10 @@
           <el-input v-model="newMem.name" placeholder="wan1" style="width: 100px;" />
         </el-form-item>
         <el-form-item label="接口">
-          <el-input v-model="newMem.iface" placeholder="eth0" style="width: 100px;" />
+          <PresetInput v-model="newMem.iface" :presets="IFACES" placeholder="eth0" style="width: 100px;" />
         </el-form-item>
         <el-form-item label="网关">
-          <el-input v-model="newMem.gateway" placeholder="1.1.1.1" style="width: 140px;" />
+          <PresetInput v-model="newMem.gateway" :presets="PRIVATE_IPS" placeholder="1.1.1.1" style="width: 140px;" />
         </el-form-item>
         <el-form-item label="权重">
           <el-input-number v-model="newMem.weight" :min="1" :max="100" />
@@ -77,7 +77,7 @@
       <template #header>健康检查</template>
       <el-form label-width="140px" style="max-width: 560px;">
         <el-form-item label="目标 IP">
-          <el-input v-model="cfg.health.target" placeholder="8.8.8.8" style="width: 200px;" />
+          <PresetInput v-model="cfg.health.target" :presets="HOSTS" placeholder="8.8.8.8" style="width: 200px;" />
         </el-form-item>
         <el-form-item label="间隔(秒)">
           <el-input-number v-model="cfg.health.interval_sec" :min="1" :max="300" />
@@ -127,6 +127,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { HOSTS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted, computed } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';

@@ -70,9 +70,9 @@
         </el-form-item>
         <el-form-item label="路由">
           <div v-for="(r, idx) in newTable.routes" :key="idx" style="display:flex; gap:8px; margin-bottom:8px; align-items:center">
-            <el-input v-model="r.dst" placeholder="dst (如 10.0.0.0/8 或 default)" style="width:200px" />
-            <el-input v-model="r.via" placeholder="via (网关IP)" style="width:160px" />
-            <el-input v-model="r.dev" placeholder="dev (接口)" style="width:120px" />
+            <PresetInput v-model="r.dst" :presets="CIDRS" placeholder="dst (如 10.0.0.0/8 或 default)" style="width:200px" />
+            <PresetInput v-model="r.via" :presets="PRIVATE_IPS" placeholder="via (网关IP)" style="width:160px" />
+            <PresetInput v-model="r.dev" :presets="IFACES" placeholder="dev (接口)" style="width:120px" />
             <el-input-number v-model="r.metric" :min="0" placeholder="metric" style="width:100px" />
             <el-button type="danger" size="small" @click="removeRoute(idx)">删</el-button>
           </div>
@@ -92,10 +92,10 @@
           <el-input-number v-model="newRule.priority" :min="1" />
         </el-form-item>
         <el-form-item label="源(from)">
-          <el-input v-model="newRule.from" placeholder="如 10.0.0.0/8" />
+          <PresetInput v-model="newRule.from" :presets="CIDRS" placeholder="如 10.0.0.0/8" />
         </el-form-item>
         <el-form-item label="目的(to)">
-          <el-input v-model="newRule.to" placeholder="如 8.8.8.0/24" />
+          <PresetInput v-model="newRule.to" :presets="CIDRS" placeholder="如 8.8.8.0/24" />
         </el-form-item>
         <el-form-item label="fwmark">
           <el-input-number v-model="newRule.fwmark" :min="0" />
@@ -104,7 +104,7 @@
           <el-input-number v-model="newRule.table" :min="1" :max="252" />
         </el-form-item>
         <el-form-item label="入接口(iif)">
-          <el-input v-model="newRule.iif" placeholder="如 eth0" />
+          <PresetInput v-model="newRule.iif" :presets="IFACES" placeholder="如 eth0" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -116,6 +116,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';

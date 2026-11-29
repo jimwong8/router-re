@@ -81,7 +81,7 @@
 
           <el-divider content-position="left">白名单</el-divider>
           <div v-for="(w, i) in cfg.whitelist" :key="i" style="display:flex; gap:8px; margin-bottom:6px; max-width:520px">
-            <el-input v-model="cfg.whitelist[i]" placeholder="IP / CIDR，如 1.2.3.4 或 10.0.0.0/8" />
+            <PresetInput v-model="cfg.whitelist[i]" :presets="IP_OR_CIDR" placeholder="IP / CIDR，如 1.2.3.4 或 10.0.0.0/8" />
             <el-button :disabled="whitelistSaving" @click="removeWhitelist(i)">删除</el-button>
           </div>
           <el-empty v-if="!cfg.whitelist.length" description="暂无白名单条目" :image-size="40" style="padding-top:0" />
@@ -249,12 +249,12 @@
             <el-table-column prop="Chain" label="链" width="100" />
             <el-table-column prop="Src" label="源地址" min-width="150">
               <template #default="scope">
-                <el-input v-model="scope.row.Src" size="small" placeholder="如 10.0.0.0/8 或留空" style="width:100%" />
+                <PresetInput v-model="scope.row.Src" :presets="CIDRS" size="small" placeholder="如 10.0.0.0/8 或留空" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="Dst" label="目的地址" min-width="150">
               <template #default="scope">
-                <el-input v-model="scope.row.Dst" size="small" placeholder="如 192.168.1.0/24 或留空" style="width:100%" />
+                <PresetInput v-model="scope.row.Dst" :presets="CIDRS" size="small" placeholder="如 192.168.1.0/24 或留空" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="Proto" label="协议" width="100">
@@ -269,7 +269,7 @@
             </el-table-column>
             <el-table-column prop="DPort" label="目的端口" width="120">
               <template #default="scope">
-                <el-input v-model="scope.row.DPort" size="small" placeholder="如 80 或 8000-9000" style="width:100%" />
+                <PresetInput v-model="scope.row.DPort" :presets="PORTS" size="small" placeholder="如 80 或 8000-9000" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="Action" label="动作" width="120">
@@ -316,7 +316,7 @@
             </el-table-column>
             <el-table-column prop="Interface" label="出接口" width="120">
               <template #default="scope">
-                <el-input v-model="scope.row.Interface" size="small" placeholder="如 eth0" style="width:100%" />
+                <PresetInput v-model="scope.row.Interface" :presets="IFACES" size="small" placeholder="如 eth0" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="Proto" label="协议" width="90">
@@ -330,22 +330,22 @@
             </el-table-column>
             <el-table-column prop="SrcPort" label="源端口" width="120">
               <template #default="scope">
-                <el-input v-model="scope.row.SrcPort" size="small" placeholder="如 80" style="width:100%" />
+                <PresetInput v-model="scope.row.SrcPort" :presets="PORTS" size="small" placeholder="如 80" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="DstAddr" label="目的地址" width="140">
               <template #default="scope">
-                <el-input v-model="scope.row.DstAddr" size="small" placeholder="如 192.168.1.10" style="width:100%" />
+                <PresetInput v-model="scope.row.DstAddr" :presets="PRIVATE_IPS" size="small" placeholder="如 192.168.1.10" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="DstPort" label="目的端口" width="120">
               <template #default="scope">
-                <el-input v-model="scope.row.DstPort" size="small" placeholder="如 80" style="width:100%" />
+                <PresetInput v-model="scope.row.DstPort" :presets="PORTS" size="small" placeholder="如 80" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="ToPort" label="映射端口" width="120">
               <template #default="scope">
-                <el-input v-model="scope.row.ToPort" size="small" placeholder="如 8080" style="width:100%" />
+                <PresetInput v-model="scope.row.ToPort" :presets="PORTS" size="small" placeholder="如 8080" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column label="操作" width="90">
@@ -402,7 +402,7 @@
           <el-table :data="wfRules" size="small" border style="width:100%" empty-text="暂无过滤规则">
             <el-table-column prop="Domain" label="域名 / IP" min-width="220">
               <template #default="scope">
-                <el-input v-model="scope.row.Domain" size="small" placeholder="如 example.com 或 1.2.3.4" style="width:100%" />
+                <PresetInput v-model="scope.row.Domain" :presets="HOSTS" size="small" placeholder="如 example.com 或 1.2.3.4" style="width:100%" />
               </template>
             </el-table-column>
             <el-table-column prop="Action" label="动作" width="120">
@@ -482,6 +482,8 @@
 </template>
 
 <script setup lang="ts">
+import PresetInput from '../components/PresetInput.vue';
+import { CIDRS, HOSTS, IFACES, IP_OR_CIDR, PORTS, PRIVATE_IPS } from '../utils/presets';
 import { ref, reactive, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';
