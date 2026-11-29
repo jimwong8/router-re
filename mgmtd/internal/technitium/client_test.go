@@ -2,6 +2,7 @@ package technitium
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,6 +123,43 @@ func TestRedactedHidesPassword(t *testing.T) {
 	}
 	if r.BaseURL != c.BaseURL || r.Username != c.Username {
 		t.Fatalf("Redacted must preserve non-secret fields")
+	}
+}
+
+func TestQueryLogsSendsDisplayNameAndClassPath(t *testing.T) {
+	var gotName, gotClass string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/user/login" {
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "token": "tok"})
+			return
+		}
+		gotName = r.URL.Query().Get("name")
+		gotClass = r.URL.Query().Get("classPath")
+		json.NewEncoder(w).Encode(map[string]any{"status": "ok", "response": map[string]any{"entries": []any{}}})
+	}))
+	defer srv.Close()
+	c := NewClient(Config{Enabled: true, BaseURL: srv.URL, Username: "admin", Password: "x"})
+	if _, err := c.QueryLogs("", 1, 10); err != nil {
+		t.Fatal(err)
+	}
+	if gotName != "Query Logs (Sqlite)" || gotClass != "QueryLogsSqlite.App" {
+		t.Fatalf("wrong query params: name=%q classPath=%q", gotName, gotClass)
+	}
+}
+
+func TestQueryLogsAppMissingSentinel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/user/login" {
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "token": "tok"})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "error", "errorMessage": "DNS application was not found: Query Logs (Sqlite)"})
+	}))
+	defer srv.Close()
+	c := NewClient(Config{Enabled: true, BaseURL: srv.URL, Username: "admin", Password: "x"})
+	_, err := c.QueryLogs("", 1, 10)
+	if !errors.Is(err, ErrQueryLogsAppMissing) {
+		t.Fatalf("want ErrQueryLogsAppMissing, got %v", err)
 	}
 }
 

@@ -254,8 +254,21 @@ func (s *Server) handleTechnitiumQueryLogs(w http.ResponseWriter, r *http.Reques
 		per = 100
 	}
 	client := technitium.NewClient(cfg)
-	logs, err := client.QueryLogs("QueryLogsApp", page, per)
+	logs, err := client.QueryLogs("QueryLogsSqlite.App", page, per)
 	if err != nil {
+		// 服务器没装 Query Logs 应用不是上游故障：返回空日志 + available=false，
+		// 让 UI/巡检能区分“没有日志”与“DNS 服务挂了”。
+		if errors.Is(err, technitium.ErrQueryLogsAppMissing) {
+			writeJSON(w, 200, map[string]interface{}{
+				"response": map[string]interface{}{
+					"pageNumber": page, "totalPages": 0, "totalEntries": 0,
+					"entries": []interface{}{},
+				},
+				"available": false,
+				"detail":    err.Error(),
+			})
+			return
+		}
 		writeJSON(w, 502, errBody(10247, "logs/query failed", err.Error()))
 		return
 	}

@@ -2,6 +2,7 @@ package technitium
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -135,9 +136,9 @@ func (c *Client) Status() (ServerStatus, error) {
 	var setResp struct {
 		Status   string `json:"status"`
 		Response struct {
-			Version        string `json:"version"`
+			Version         string `json:"version"`
 			DNSserverDomain string `json:"dnsServerDomain"`
-			Uptime         string `json:"uptime"`
+			Uptime          string `json:"uptime"`
 		} `json:"response"`
 	}
 	if err := json.Unmarshal(setBody, &setResp); err != nil {
@@ -183,9 +184,13 @@ func (c *Client) Zones() ([]Zone, error) {
 
 // QueryLogs 拉取最近的查询日志（只读，用于 UI 展示 DNS 查询趋势）。
 // 返回原始 JSON 响应体的 response 段，交由上层按需解析（字段多且随版本变化）。
+// ErrQueryLogsAppMissing 表示服务器没安装 Query Logs (Sqlite) 应用。
+// 这不是上游故障，调用方应降级为空日志而不是报 502。
+var ErrQueryLogsAppMissing = errors.New("Query Logs (Sqlite) app not installed")
+
 func (c *Client) QueryLogs(classPath string, page int, perPage int) (json.RawMessage, error) {
 	if classPath == "" {
-		classPath = "QueryLogsApp"
+		classPath = "QueryLogsSqlite.App"
 	}
 	if page <= 0 {
 		page = 1
@@ -194,7 +199,10 @@ func (c *Client) QueryLogs(classPath string, page int, perPage int) (json.RawMes
 		perPage = 25
 	}
 	q := url.Values{}
-	q.Set("name", classPath)
+	// name 是应用的显示名，classPath 才是程序集路径；只传 name=QueryLogsApp
+	// 即使应用存在也会报 "application was not found"。
+	q.Set("name", "Query Logs (Sqlite)")
+	q.Set("classPath", classPath)
 	q.Set("pageNumber", fmt.Sprintf("%d", page))
 	q.Set("entriesPerPage", fmt.Sprintf("%d", perPage))
 	body, err := c.get("/api/logs/query", q)
@@ -202,13 +210,20 @@ func (c *Client) QueryLogs(classPath string, page int, perPage int) (json.RawMes
 		return nil, err
 	}
 	var lr struct {
-		Status   string          `json:"status"`
-		Response json.RawMessage `json:"response"`
+		Status       string          `json:"status"`
+		Response     json.RawMessage `json:"response"`
+		ErrorMessage string          `json:"errorMessage"`
 	}
 	if err := json.Unmarshal(body, &lr); err != nil {
 		return nil, fmt.Errorf("logs/query: invalid response: %w", err)
 	}
 	if lr.Status != "ok" {
+		if strings.Contains(lr.ErrorMessage, "application was not found") {
+			return nil, ErrQueryLogsAppMissing
+		}
+		if lr.ErrorMessage != "" {
+			return nil, fmt.Errorf("logs/query: %s", lr.ErrorMessage)
+		}
 		return nil, fmt.Errorf("logs/query: %s", lr.Status)
 	}
 	return lr.Response, nil
