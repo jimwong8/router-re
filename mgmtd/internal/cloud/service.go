@@ -745,7 +745,10 @@ func (s *Service) handleDeviceUI(w http.ResponseWriter, r *http.Request) {
 		proxyScript := `<script>
 (function(){
   var P="` + proxyBase + `";
-  console.log("PROXY SCRIPT LOADED", P);
+  // 托管标记：这一页是被中心代理打开的。设备身份由 router-agent 在转发时
+  // 注入（它持有设备服务账号的令牌），所以前端不必再要一次设备密码。
+  window.__CLOUD_MANAGED__ = true;
+  console.log("PROXY SCRIPT LOADED", P, "managed");
   // 拦截 history.pushState/replaceState
   var _push=window.history.pushState;
   var _replace=window.history.replaceState;

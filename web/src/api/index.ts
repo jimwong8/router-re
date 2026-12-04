@@ -37,6 +37,13 @@ api.interceptors.response.use(
       }
     }
     if (err?.response?.status === 401) {
+      // 托管模式下 401 不是"登录过期"，而是设备侧拒了 agent 的凭据
+      //（比如有人在本机改了 admin 密码）。此时清 token / 跳登录毫无帮助：
+      // 登录页在托管模式下会被守卫弹回首页，形成死循环。
+      // 报错让人去看 agent 日志，才是可行动的信息。
+      if ((window as any).__CLOUD_MANAGED__ === true) {
+        return Promise.reject(err);
+      }
       localStorage.removeItem('router_token');
       if (window.location.pathname !== '/login') {
         // 静默跳转会让人以为是页面出问题；明确提示是登录态过期

@@ -157,11 +157,24 @@ const router = createRouter({
   routes,
 });
 
+// 云端托管模式：设备被中心管理时，界面由中心代理打开。
+// 此时设备身份由 router-agent 在转发时注入（它会覆盖 Authorization 头），
+// 前端不需要也不应该持有设备令牌——用户不该为了看一台设备再输一次设备密码。
+// 判定靠云代理注入的 window.__CLOUD_MANAGED__，普通直连访问时它不存在。
+function cloudManaged(): boolean {
+  return (window as any).__CLOUD_MANAGED__ === true;
+}
+
 router.beforeEach((to, from, next) => {
+  const managed = cloudManaged();
   const token = localStorage.getItem('router_token');
-  if (to.meta.requiresAuth && !token) {
+  if (to.meta.requiresAuth && !token && !managed) {
     next('/login');
   } else if (to.path === '/login' && token) {
+    next('/');
+  } else if (to.path === '/login' && managed) {
+    // 托管模式下不进登录页：agent 注入的是设备服务账号的凭据，
+    // 在这里输密码既没必要也登不进（登录接口校验的是 body 里的密码）。
     next('/');
   } else {
     next();

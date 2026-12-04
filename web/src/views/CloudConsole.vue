@@ -157,8 +157,10 @@
               <el-table-column label="操作" width="260">
                 <template #default="{ row }">
                   <el-button size="small" @click="openDetail(row)">详情</el-button>
-                  <el-button size="small" type="primary" plain @click="openHomepage(row)">主页</el-button>
-                  <el-button size="small" @click="openExec(row)">执行</el-button>
+                  <el-button size="small" type="primary" plain :disabled="!row.online" @click="openHomepage(row)">
+                    进入管理
+                  </el-button>
+                  <el-button size="small" :disabled="!row.online" @click="openExec(row)">执行</el-button>
                   <el-button size="small" type="danger" plain @click="delDevice(row)">移除</el-button>
                 </template>
               </el-table-column>
@@ -541,14 +543,22 @@ async function loadAlerts() {
 
 function onSelectionChange(rows: any[]) { selectedDevices.value = rows; }
 
-function openHomepage(row: any) {
+async function openHomepage(row: any) {
   if (!row.online) {
-    ElMessage.warning('设备离线，无法打开主页');
+    ElMessage.warning('设备离线，无法打开管理界面');
     return;
   }
   const token = localStorage.getItem('rr_cloud_token') || '';
-  const url = '/cloud/v1/devices/' + row.id + '/ui/?token=' + encodeURIComponent(token);
-  window.open(url, '_blank');
+  const base = '/cloud/v1/devices/' + row.id + '/ui/';
+  // 先用带令牌的请求换一次 proxy_device cookie（HttpOnly，服务端种），
+  // 再打开不带令牌的地址。令牌留在 URL 里会进浏览器历史、Referer 和
+  // 服务端访问日志，而它等于这台设备的完整控制权。
+  try {
+    await fetch(base + '?token=' + encodeURIComponent(token), { credentials: 'include' });
+  } catch {
+    /* cookie 没设上也不阻断：下面的新窗口会再走一次认证 */
+  }
+  window.open(base, '_blank');
 }
 
 function openExec(row: any) { execDev.value = row; execConfirm.value = ''; execOut.value = '选择一项后点「执行」。'; }

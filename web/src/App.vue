@@ -7,9 +7,12 @@
       </button>
       <span class="crumb">{{ crumb }}</span>
       <div class="spacer" />
+      <el-tag v-if="managed" size="small" type="success" effect="plain" style="margin-right: 8px">
+        云端托管
+      </el-tag>
       <span class="user">{{ username }}</span>
-      <button class="icon-btn" @click="showChangePw = true">修改密码</button>
-      <button class="icon-btn" @click="logout">退出</button>
+      <button v-if="!managed" class="icon-btn" @click="showChangePw = true">修改密码</button>
+      <button v-if="!managed" class="icon-btn" @click="logout">退出</button>
     </el-header>
 
     <el-container class="body">
@@ -77,6 +80,11 @@ const collapsed = ref(false);
 const activePath = computed(() => route.path);
 const isLogin = computed(() => route.path === '/login');
 const username = ref(localStorage.getItem('router_user') || 'admin');
+
+// 由云代理注入的 window.__CLOUD_MANAGED__ 决定是否处于托管模式。
+// 托管时设备身份由 router-agent 注入，本页不提供改密/退出：
+// 改设备密码会让 agent 保存的凭据失效，而"退出"在这里没有意义。
+const managed = ref((window as any).__CLOUD_MANAGED__ === true);
 
 // 面包屑：分组 / 页面，和侧栏的分组名一致
 const currentGroup = computed(() =>
