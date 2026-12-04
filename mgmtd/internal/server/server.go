@@ -46,6 +46,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/htb"
 	"github.com/jimwong/router-re/mgmtd/internal/iface"
 	"github.com/jimwong/router-re/mgmtd/internal/iperf"
+	"github.com/jimwong/router-re/mgmtd/internal/iptv"
 	"github.com/jimwong/router-re/mgmtd/internal/ips"
 	"github.com/jimwong/router-re/mgmtd/internal/l2"
 	"github.com/jimwong/router-re/mgmtd/internal/logcenter"
@@ -159,6 +160,12 @@ type Server struct {
 	multiwanMu sync.Mutex
 	// smsStore 是短信验证码的内存存储（发送频次限制、码的生效/作废）。
 	smsStore *sms.MemoryStore
+	// iptvMgr 管理 IPTV 组播转 HTTP 的中继（按需订阅、共享扇出）。
+	// 中继是惰性的：没人看就不订阅组播，最后一个观众离开后按 idle 超时退出。
+	iptvMgr *iptv.Manager
+	// iptvMu 串行化 IPTV 配置的「读整份 → 改整份 → 生效」序列。
+	// 不加锁时两个并发 POST 会互相覆盖，出现「保存成功但频道丢了」。
+	iptvMu sync.Mutex
 	// storeErr 记录配置存储初始化失败的原因（仅当 MGM_CONFIG_FILE 配了却打不开）。
 	// main 检查它并拒绝启动——不能让"配置写进内存、重启全丢"静默发生。
 	storeErr error
@@ -243,8 +250,10 @@ func New(cfg Config) *Server {
 		rbacMgr:       rbac.NewManagerWithFile(cfg.AdminUser, cfg.AdminPassword, cfg.UserFile),
 		threatList:    threat.NewList(),
 		smsStore:      sms.NewMemoryStore(),
+		iptvMgr:       iptv.NewManager(),
 	}
 	s.frp()
+	s.iptv()
 
 	// Start the background stats collector: sample every 30s, run until
 	// process exit. Sleep inside the goroutine so it never blocks requests.
