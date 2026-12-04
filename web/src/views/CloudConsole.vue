@@ -210,7 +210,14 @@
                   <el-button link type="primary" size="small" style="margin-left:4px" @click="openLabels(row)">编辑</el-button>
                 </template>
               </el-table-column>
-              <el-table-column prop="remote_ip" label="远端 IP" width="140" />
+              <el-table-column label="出口 IP" width="210">
+                <template #default="{ row }">
+                  <div class="mono" style="font-size:13px">{{ exitIP(row) || '—' }}</div>
+                  <div v-if="row.remote_geo" class="muted small">{{ row.remote_geo }}</div>
+                  <div v-else-if="exitIP(row) && isPrivateIP(exitIP(row))" class="muted small">内网地址</div>
+                  <div v-else-if="exitIP(row)" class="muted small">归属查询中</div>
+                </template>
+              </el-table-column>
               <el-table-column label="最后心跳" width="110">
                 <template #default="{ row }">{{ ago(row.last_seen) }}</template>
               </el-table-column>
@@ -428,7 +435,11 @@
             </el-descriptions-item>
             <el-descriptions-item label="型号">{{ detailDev.model || '—' }}</el-descriptions-item>
             <el-descriptions-item label="版本">{{ detailDev.version || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="远端 IP">{{ detailDev.remote_ip || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="出口 IP">
+              <span class="mono">{{ exitIP(detailDev) || '—' }}</span>
+              <span v-if="detailDev.remote_geo" class="muted" style="margin-left:8px">{{ detailDev.remote_geo }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item label="连接来源">{{ detailDev.remote_ip || '—' }}</el-descriptions-item>
             <el-descriptions-item label="最后心跳">{{ ago(detailDev.last_seen) }}</el-descriptions-item>
           </el-descriptions>
 
@@ -842,7 +853,7 @@ const filteredDevices = computed(() => {
   }
   if (searchQuery.value) {
     const q = searchQuery.value.toLowerCase();
-    list = list.filter(d => (d.name || '').toLowerCase().includes(q) || (d.remote_ip || '').includes(q) || (d.id || '').includes(q)
+    list = list.filter(d => (d.name || '').toLowerCase().includes(q) || (d.remote_ip || '').includes(q) || ((d as any).exit_ip || '').includes(q) || ((d as any).remote_geo || '').includes(q) || (d.id || '').includes(q)
       || Object.entries(d.labels || {}).some(([k, v]) => k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)));
   }
   return list;
@@ -919,6 +930,23 @@ async function loadAudit() {
       auditActions.value = [...new Set<string>((a.entries || []).map((e: any) => String(e.action || '')).filter(Boolean))].sort();
     }
   } catch { /* ignore */ }
+}
+
+// 设备自报的出口优先；直连场景下没有 exit_ip 才退回 TCP 对端。
+// 走 SNI 分流时 TCP 对端永远是 127.0.0.1，显示它没有任何意义。
+function exitIP(d: any) {
+  if (!d) return '';
+  if (d.exit_ip) return d.exit_ip;
+  if (d.remote_ip && !isPrivateIP(d.remote_ip)) return d.remote_ip;
+  return '';
+}
+
+// 内网地址不显示归属：127.0.0.1 / 10.x 查出来的城市是假的
+function isPrivateIP(ip: string) {
+  if (!ip) return false;
+  if (/^(10\.|127\.|192\.168\.|169\.254\.)/.test(ip)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  return /^(::1|f[cd][0-9a-f]{2}:)/i.test(ip);
 }
 
 function resetAuditFilter() {

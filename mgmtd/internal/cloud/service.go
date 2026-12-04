@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ type Service struct {
 	// enrollLimiter 按 IP 限制注册失败次数：/agent/enroll 是公开端点，
 	// 不限制的话可以被无限次用假令牌试探（每次都要查令牌表）。
 	enrollLimiter loginLimiter
+	// geo 把设备出口 IP 解析成"中国 广西 防城港 · 联通"。
+	// 一个裸 IP 看不出走的是哪条线，多站点之后尤其如此。
+	geo *geoStore
 }
 
 // NewService 打开状态文件并装配服务。
@@ -67,13 +71,17 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.AdminUser == "" {
 		cfg.AdminUser = "admin"
 	}
-	return &Service{
+	svc := &Service{
 		cfg:     cfg,
 		store:   st,
 		hub:     NewHub(),
 		tm:      auth.NewTokenManager(cfg.JWTSecret, cfg.SessionTTL),
 		started: time.Now(),
-	}, nil
+	}
+	if dir := filepath.Dir(cfg.StorePath); dir != "" {
+		svc.geo = newGeoStore(dir)
+	}
+	return svc, nil
 }
 
 // StartAuditAutoSave 启动后台批量落盘：每 interval 检查一次，仅在

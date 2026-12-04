@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -275,6 +276,71 @@ func (a *Agent) streamOnce(ctx context.Context) error {
 	return sc.Err()
 }
 
+var (
+	exitIPMu  sync.Mutex
+	exitIPVal string
+	exitIPAt  time.Time
+)
+
+// detectExitIP 查本机出口公网 IP。
+//
+// 为什么不让云端从连接里取：443 是 nginx stream + ssl_preread 按 SNI 分流，
+// 纯 TCP 转发没有 HTTP 头，云端看到的对端地址永远是 127.0.0.1。
+// 而给 stream 加 PROXY protocol 会打断同一端口上 8443 的 derper。
+// 设备自己查一次，拿到的也正是它真实的出口——多层 NAT 下比 TCP 源地址更准。
+//
+// 缓存 10 分钟：这几个接口对同一 IP 有频率限制，而出口不会分钟级变化。
+func (a *Agent) detectExitIP(ctx context.Context) string {
+	exitIPMu.Lock()
+	defer exitIPMu.Unlock()
+	if exitIPVal != "" && time.Since(exitIPAt) < 10*time.Minute {
+		return exitIPVal
+	}
+	for _, u := range []string{
+		"http://ip-api.com/json/?fields=query",
+		"https://api.ipify.org",
+		"http://members.3322.org/dyndns/getip",
+	} {
+		if ip := fetchIP(ctx, u); ip != "" {
+			exitIPVal, exitIPAt = ip, time.Now()
+			return ip
+		}
+	}
+	return exitIPVal
+}
+
+func fetchIP(ctx context.Context, url string) string {
+	c, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(c, "GET", url, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return ""
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	raw := strings.TrimSpace(string(b))
+	// ip-api 回 JSON，另外两个回纯文本
+	if strings.HasPrefix(raw, "{") {
+		var v struct {
+			Query string `json:"query"`
+		}
+		if json.Unmarshal(b, &v) == nil {
+			raw = strings.TrimSpace(v.Query)
+		}
+	}
+	if net.ParseIP(raw) == nil {
+		return ""
+	}
+	return raw
+}
+
 func (a *Agent) report(ctx context.Context) error {
 	up := int64(0)
 	if b, err := os.ReadFile("/proc/uptime"); err == nil {
@@ -285,9 +351,14 @@ func (a *Agent) report(ctx context.Context) error {
 			up = int64(f)
 		}
 	}
-	body, _ := json.Marshal(map[string]interface{}{
+	payload := map[string]interface{}{
 		"name": a.cfg.Name, "model": a.cfg.Model, "version": a.reportVersion(ctx), "uptime_sec": up,
-	})
+	}
+	// 出口 IP 由设备自己报：云端那一侧看不到（443 是 SNI 分流的 TCP 转发）
+	if ip := a.detectExitIP(ctx); ip != "" {
+		payload["exit_ip"] = ip
+	}
+	body, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, "POST", a.cfg.CloudURL+"/cloud/v1/agent/report", bytes.NewReader(body))
 	if err != nil {
 		return err

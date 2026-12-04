@@ -107,6 +107,9 @@ func (s *Service) handleReport(w http.ResponseWriter, r *http.Request) {
 		Model     string          `json:"model"`
 		UptimeSec int64           `json:"uptime_sec"`
 		Meta      json.RawMessage `json:"meta"`
+		// ExitIP 设备自报的公网出口。云端这一侧拿不到真实源地址
+		// （443 是 nginx stream 按 SNI 分流的 TCP 转发），只能由设备说。
+		ExitIP string `json:"exit_ip"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, 20001, "bad json", err.Error())
@@ -130,7 +133,16 @@ func (s *Service) handleReport(w http.ResponseWriter, r *http.Request) {
 			d.Meta = req.Meta
 		}
 		d.RemoteIP = ip
+		if req.ExitIP != "" && net.ParseIP(req.ExitIP) != nil {
+			d.ExitIP = req.ExitIP
+		}
 	})
+	// 归属按设备自报的出口算；没报则退回 TCP 对端（直连时才有意义）
+	target := req.ExitIP
+	if target == "" {
+		target = ip
+	}
+	s.resolveGeoAsync(dev.ID, target)
 	_ = s.store.Save()
 	writeJSON(w, 200, map[string]interface{}{"ok": true})
 }
@@ -183,6 +195,7 @@ func (s *Service) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	ip := clientIP(r)
 	s.store.Touch(dev.ID, func(d *Device) { d.RemoteIP = ip })
+	s.resolveGeoAsync(dev.ID, ip)
 	s.store.AddAudit(AuditEntry{Actor: "device:" + dev.ID, Device: dev.Name, Action: "tunnel.connect", Result: "ok", Detail: ip})
 
 	// closeFn 在连接被踢掉时触发，让下面的循环立刻退出。

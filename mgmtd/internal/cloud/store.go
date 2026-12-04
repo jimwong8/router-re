@@ -39,6 +39,12 @@ type Device struct {
 	CreatedAt int64             `json:"created_at"`
 	LastSeen  int64             `json:"last_seen"`
 	RemoteIP  string            `json:"remote_ip,omitempty"`
+	// RemoteGeo 是出口 IP 的归属，由云端异步解析后回填。
+	// 空表示没查到（内网 IP 或查询失败），前端此时只显示 IP。
+	RemoteGeo string            `json:"remote_geo,omitempty"`
+	// ExitIP 是设备自报的公网出口。云端看到的 RemoteIP 在 SNI 分流下
+	// 永远是 127.0.0.1，所以真正的出口只能由设备说。
+	ExitIP string            `json:"exit_ip,omitempty"`
 	UptimeSec int64             `json:"uptime_sec,omitempty"`
 	Meta      json.RawMessage   `json:"meta,omitempty"`
 
