@@ -316,6 +316,7 @@
               </el-select>
               <el-button size="small" type="primary" style="margin-left:8px" @click="loadAudit">查询</el-button>
               <el-button size="small" @click="resetAuditFilter">清除</el-button>
+              <el-button size="small" @click="exportAudit">导出 CSV</el-button>
               <span class="sp"></span>
               <span class="muted">匹配 {{ auditMatched }} / 共 {{ auditTotal }} 条</span>
             </div>
@@ -878,6 +879,26 @@ function resetAuditFilter() {
   auditAction.value = '';
   auditResult.value = '';
   loadAudit();
+}
+
+// 导出当前筛选结果。前面加 BOM 是因为 Excel 打开无 BOM 的 UTF-8 CSV
+// 会把中文当 ANSI 解码，整列变成乱码。
+function exportAudit() {
+  if (!audit.value.length) { ElMessage.info('当前没有可导出的记录'); return; }
+  const esc = (v: any) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const head = ['时间', '操作者', '设备', '动作', '结果', '详情'].map(esc).join(',');
+  const body = audit.value.map((e: any) =>
+    [fmtTime(e.ts), e.actor, e.device || '', e.action, e.result, e.detail || ''].map(esc).join(','),
+  ).join('\r\n');
+  const blob = new Blob(['\ufeff' + head + '\r\n' + body], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '');
+  a.href = url;
+  a.download = 'audit-' + ts + '.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+  ElMessage.success('已导出 ' + audit.value.length + ' 条');
 }
 
 async function loadAlerts() {
