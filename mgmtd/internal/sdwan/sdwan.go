@@ -80,6 +80,7 @@ func (m Mesh) Validate() error {
 	}
 	seen := map[string]bool{}
 	pub := map[string]string{}
+	tun := map[string]string{}
 	for i, s := range m.Sites {
 		if s.Name == "" {
 			return fmt.Errorf("sites[%d]: name required", i)
@@ -105,6 +106,16 @@ func (m Mesh) Validate() error {
 		}
 		if m.Transport == TransportGRE && net.ParseIP(s.TunnelIP) == nil {
 			return fmt.Errorf("site %s: tunnel_ip required for GRE", s.Name)
+		}
+		// Two sites sharing a tunnel address is what a copy-pasted row looks
+		// like. Every tunnel gets the *local* site's tunnel_ip as a /32, so the
+		// duplicate is invisible in the generated config and shows up later as
+		// an address conflict on the wire. Catch it here, by name.
+		if m.Transport == TransportGRE {
+			if prev, ok := tun[s.TunnelIP]; ok {
+				return fmt.Errorf("sites %s and %s share tunnel_ip %s", prev, s.Name, s.TunnelIP)
+			}
+			tun[s.TunnelIP] = s.Name
 		}
 	}
 	if m.Transport == TransportIPsec {

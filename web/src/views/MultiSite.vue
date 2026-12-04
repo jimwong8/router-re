@@ -72,6 +72,16 @@
           <el-divider style="margin: 16px 0">计划预览</el-divider>
           <el-alert v-if="planError" type="error" :title="planError" :closable="false" show-icon />
           <template v-else-if="plan">
+            <el-alert
+              v-if="(plan.skipped || []).length"
+              type="warning"
+              :closable="false"
+              show-icon
+              style="margin-bottom: 8px"
+              title="以下对端未能规划，隧道不会建立"
+            >
+              <div v-for="s in plan.skipped" :key="s" class="skip-line">{{ s }}</div>
+            </el-alert>
             <el-descriptions :column="3" size="small" border>
               <el-descriptions-item label="本机站点">{{ plan.local }}</el-descriptions-item>
               <el-descriptions-item label="隧道数">{{ (plan.gre || []).length + (plan.ipsec || []).length }}</el-descriptions-item>
@@ -280,9 +290,22 @@ async function applyMesh() {
       ElMessage.error(res.data?.error || '应用失败');
       return;
     }
-    ElMessage.success(
-      `已应用：GRE ${res.data?.gre || 0} 条、路由 ${res.data?.routes || 0} 条、IPsec ${res.data?.ipsec || 0} 条`,
-    );
+    const gre = res.data?.gre || 0;
+    const routes = res.data?.routes || 0;
+    const ipsec = res.data?.ipsec || 0;
+    const skipped = res.data?.skipped || [];
+    // A partial mesh is the case where a success toast does the most damage:
+    // three sites configured, two tunnels built, everything green. Say what
+    // was left out and why, in the same breath as the success.
+    if (skipped.length) {
+      ElMessage.warning({
+        message: `已应用 ${gre} 条 GRE、${routes} 条路由、${ipsec} 条 IPsec；${skipped.length} 个对端被跳过：${skipped.join('；')}`,
+        duration: 8000,
+        showClose: true,
+      });
+    } else {
+      ElMessage.success(`已应用：GRE ${gre} 条、路由 ${routes} 条、IPsec ${ipsec} 条`);
+    }
     await Promise.all([loadGre(), loadIpsec(), loadPlan()]);
   } catch (e: any) {
     showError(e, '应用失败');
@@ -342,5 +365,9 @@ onMounted(async () => {
   word-break: break-all;
   max-height: 420px;
   overflow: auto;
+}
+.skip-line {
+  font-size: 12px;
+  line-height: 1.7;
 }
 </style>

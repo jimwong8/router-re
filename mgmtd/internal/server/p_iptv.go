@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -44,11 +45,41 @@ func (s *Server) handleGetIptvConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
+	// Absent "enabled" on a channel must mean enabled, same rule as the tunnel
+	// endpoints: Channel.Enabled is a plain bool, so a POST that names a group
+	// and omits the flag would store the channel disabled — and a disabled
+	// channel is never subscribed, so the symptom is silence, not an error.
+	// Decoding twice needs the body twice, hence the buffered read. The cap
+	// keeps a large body from being buffered whole.
+	const maxBody = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "read body: " + err.Error()})
+		return
+	}
+	if len(raw) > maxBody {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]interface{}{"error": "config too large"})
+		return
+	}
+
 	var incoming iptv.Config
-	if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+	if err := json.Unmarshal(raw, &incoming); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid json: " + err.Error()})
 		return
 	}
+	var probe struct {
+		Channels []struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"channels"`
+	}
+	if err := json.Unmarshal(raw, &probe); err == nil {
+		for i := range incoming.Channels {
+			if i < len(probe.Channels) && probe.Channels[i].Enabled == nil {
+				incoming.Channels[i].Enabled = true
+			}
+		}
+	}
+
 	if err := incoming.Validate(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
