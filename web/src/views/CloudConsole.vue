@@ -32,6 +32,9 @@
           <el-option label="在线" value="online" />
           <el-option label="离线" value="offline" />
         </el-select>
+        <el-select v-if="allLabelKeys.length" v-model="labelFilter" size="small" style="width:130px;margin-left:8px" placeholder="标签" clearable>
+          <el-option v-for="k in allLabelKeys" :key="k" :label="'标签:' + k" :value="k" />
+        </el-select>
         <el-button size="small" style="margin-left:8px" @click="refreshAll" :loading="refreshing">刷新</el-button>
         <el-button size="small" type="danger" plain @click="logout">退出</el-button>
         <el-button size="small" plain @click="showChangePw=true">修改密码</el-button>
@@ -160,7 +163,7 @@
                   <el-tag v-if="isOutdated(row)" type="warning" size="small" effect="plain" style="margin-left:4px">可升级</el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="标签" width="150">
+              <el-table-column label="标签" width="190">
                 <template #default="{ row }">
                   <template v-if="row.labels && Object.keys(row.labels).length">
                     <el-tag v-for="(v, k) in row.labels" :key="k" size="small" effect="plain" style="margin:0 3px 3px 0">
@@ -168,6 +171,7 @@
                     </el-tag>
                   </template>
                   <span v-else class="muted">—</span>
+                  <el-button link type="primary" size="small" style="margin-left:4px" @click="openLabels(row)">编辑</el-button>
                 </template>
               </el-table-column>
               <el-table-column prop="remote_ip" label="远端 IP" width="140" />
@@ -457,6 +461,23 @@
           </div>
         </div>
       </el-drawer>
+    <!-- 设备标签编辑。标签只用于分组筛选，不参与设备运行。 -->
+    <el-dialog v-model="labelVisible" title="编辑设备标签" width="520px">
+      <div class="muted small" style="margin-bottom:10px">
+        设备：<b>{{ labelDev?.name }}</b>　（键只能用字母数字和 <code>_ . -</code>，值最长 64 位，最多 16 个）
+      </div>
+      <div v-for="(r, i) in labelRows" :key="i" class="row" style="margin-bottom:8px">
+        <el-input v-model="r.k" placeholder="键，如 site" size="small" style="width:160px" />
+        <el-input v-model="r.v" placeholder="值，如 fangchenggang" size="small" style="flex:1;margin:0 8px" />
+        <el-button size="small" type="danger" plain @click="delLabelRow(i)">删</el-button>
+      </div>
+      <el-button size="small" @click="addLabelRow">+ 添加标签</el-button>
+      <template #footer>
+        <el-button @click="labelVisible=false">取消</el-button>
+        <el-button type="primary" @click="saveLabels" :loading="labelSaving">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 修改密码对话框 -->
     <el-dialog v-model="showChangePw" title="修改密码" width="400px">
       <el-form @submit.prevent="doChangePw">
@@ -527,6 +548,56 @@ const batchLoading = ref(false);
 const latestRelease = ref<any>(null);
 const relLoading = ref(false);
 
+// 标签编辑
+const labelDev = ref<any>(null);
+const labelVisible = ref(false);
+const labelRows = ref<{ k: string; v: string }[]>([]);
+const labelSaving = ref(false);
+const labelFilter = ref('');
+
+// 后端有 Device.Labels 字段，但一个没有编辑入口的标签等于不存在。
+function openLabels(row: any) {
+  labelDev.value = row;
+  const l = row.labels || {};
+  labelRows.value = Object.entries(l).map(([k, v]) => ({ k, v: String(v) }));
+  if (!labelRows.value.length) labelRows.value = [{ k: '', v: '' }];
+  labelVisible.value = true;
+}
+function addLabelRow() {
+  if (labelRows.value.length >= 16) { ElMessage.warning('最多 16 个标签'); return; }
+  labelRows.value.push({ k: '', v: '' });
+}
+function delLabelRow(i: number) { labelRows.value.splice(i, 1); }
+
+async function saveLabels() {
+  const map: Record<string, string> = {};
+  for (const r of labelRows.value) {
+    const k = (r.k || '').trim();
+    const v = (r.v || '').trim();
+    if (!k) continue;
+    if (!/^[A-Za-z0-9_.-]{1,32}$/.test(k)) { ElMessage.error('键只能用字母数字和 _ . -，最长 32 位'); return; }
+    if (v.length > 64) { ElMessage.error('值最长 64 位'); return; }
+    map[k] = v;
+  }
+  labelSaving.value = true;
+  try {
+    await apiCall('/cloud/v1/devices/' + labelDev.value.id + '/labels', {
+      method: 'PATCH', body: JSON.stringify({ labels: map }),
+    });
+    ElMessage.success('标签已保存');
+    labelVisible.value = false;
+    await refreshAll();
+  } catch (e: any) { ElMessage.error(e?.message || '保存失败'); }
+  finally { labelSaving.value = false; }
+}
+
+// 已被任何设备使用过的标签键，用作筛选项
+const allLabelKeys = computed(() => {
+  const s = new Set<string>();
+  for (const d of devices.value) for (const k of Object.keys(d.labels || {})) s.add(k);
+  return [...s].sort();
+});
+
 // exec
 const execDev = ref<any>(null);
 const execPath = ref('/api/v1/system/info');
@@ -578,9 +649,13 @@ const filteredDevices = computed(() => {
   let list = devices.value;
   if (statusFilter.value === 'online') list = list.filter(d => d.online);
   else if (statusFilter.value === 'offline') list = list.filter(d => !d.online);
+  if (labelFilter.value) {
+    list = list.filter(d => d.labels && d.labels[labelFilter.value] !== undefined);
+  }
   if (searchQuery.value) {
     const q = searchQuery.value.toLowerCase();
-    list = list.filter(d => (d.name || '').toLowerCase().includes(q) || (d.remote_ip || '').includes(q) || (d.id || '').includes(q));
+    list = list.filter(d => (d.name || '').toLowerCase().includes(q) || (d.remote_ip || '').includes(q) || (d.id || '').includes(q)
+      || Object.entries(d.labels || {}).some(([k, v]) => k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q)));
   }
   return list;
 });

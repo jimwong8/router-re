@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,6 +121,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /cloud/v1/overview", s.authed(s.handleOverview))
 	mux.HandleFunc("GET /cloud/v1/devices", s.authed(s.handleDevices))
 	mux.HandleFunc("DELETE /cloud/v1/devices/{id}", s.authed(s.handleDeleteDevice))
+	mux.HandleFunc("PATCH /cloud/v1/devices/{id}/labels", s.authed(s.handleSetLabels))
 	mux.HandleFunc("POST /cloud/v1/devices/{id}/exec", s.authed(s.handleExec))
 	// UI 代理在 handleConsole 中处理，避免与 GET / 冲突
 	mux.HandleFunc("GET /cloud/v1/tokens", s.authed(s.handleListTokens))
@@ -514,6 +516,63 @@ func (s *Service) handleDevices(w http.ResponseWriter, r *http.Request) {
 		devs[i].Online = online[devs[i].ID]
 	}
 	writeJSON(w, 200, map[string]interface{}{"devices": devs})
+}
+
+// 标签会渲染进表格、写进审计和日志，所以限制得很死：
+// 数量、key 字符集、value 长度，并禁掉控制字符——
+// 一个带换行的值就能把审计日志切碎，一个超长值能把表格撑破。
+var labelKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+
+func validLabelValue(v string) bool {
+	if len(v) > 64 {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) handleSetLabels(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dev, ok := s.store.GetDevice(id)
+	if !ok {
+		writeErr(w, 404, 20201, "device not found", id)
+		return
+	}
+	var body struct {
+		Labels map[string]string `json:"labels"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+		writeErr(w, 400, 20210, "invalid body", err.Error())
+		return
+	}
+	if len(body.Labels) > 16 {
+		writeErr(w, 400, 20211, "too many labels", "最多 16 个")
+		return
+	}
+	for k, v := range body.Labels {
+		if !labelKeyRe.MatchString(k) {
+			writeErr(w, 400, 20212, "invalid label key", k)
+			return
+		}
+		if !validLabelValue(v) {
+			writeErr(w, 400, 20213, "invalid label value", k)
+			return
+		}
+	}
+	if err := s.store.SetLabels(id, body.Labels); err != nil {
+		writeErr(w, 500, 20214, "save failed", err.Error())
+		return
+	}
+	s.store.AddAudit(AuditEntry{
+		Actor: actor(r), Device: dev.Name, Action: "device.labels",
+		Result: "ok", Detail: fmt.Sprintf("%d 个标签", len(body.Labels)),
+	})
+	_ = s.store.Save()
+	writeJSON(w, 200, map[string]interface{}{"ok": true, "labels": body.Labels})
 }
 
 func (s *Service) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {

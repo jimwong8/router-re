@@ -393,6 +393,25 @@ func (s *Store) ListDevices() []Device {
 	return out
 }
 
+// SetLabels 只改标签，不碰 LastSeen。
+// 复用 Touch 会让管理员改个标签就把离线设备的"最后心跳"刷成现在，
+// 而那正是判断设备是否失联的依据，不能被人为操作污染。
+func (s *Store) SetLabels(id string, labels map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.st.Devices {
+		if d.ID == id {
+			if len(labels) == 0 {
+				d.Labels = nil
+			} else {
+				d.Labels = labels
+			}
+			return s.saveLocked()
+		}
+	}
+	return ErrNotFound
+}
+
 // GetDevice 取单台设备。
 func (s *Store) GetDevice(id string) (Device, bool) {
 	s.mu.RLock()
