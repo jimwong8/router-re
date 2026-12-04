@@ -262,6 +262,7 @@ func New(cfg Config) *Server {
 	s.iptv()
 	s.gre()
 	s.ipsec()
+	s.sdwan()
 
 	// Start the background stats collector: sample every 30s, run until
 	// process exit. Sleep inside the goroutine so it never blocks requests.
