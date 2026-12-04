@@ -1,0 +1,189 @@
+# 多站点组网（Mesh / GRE / IPsec）
+
+把几个分散的办公点连成一张网：每个站点一台 router-re，站点之间自动建隧道，
+各自的局域网互相可达。
+
+## 三层结构
+
+```
+        站点定义（Mesh）              ← 人写这个：有几个站、各自地址段
+              │
+              ▼
+       Plan(localName)               ← 算出「本机」该建哪些隧道
+              │
+     ┌────────┴────────┐
+     ▼                 ▼
+  GRE 隧道          IPsec 隧道        ← 实际动内核/strongSwan
+  + 静态路由
+```
+
+**为什么要有 Plan 这一层**：Mesh 是全局拓扑，但每台路由器只该应用自己那一半。
+同一份 Mesh 文档原样发到每个站点，`Plan("hq")` 生成 hq 到其他站的隧道，
+`Plan("branch-a")` 生成 branch-a 到其他站的隧道。区别只在传进去的名字。
+
+**这才是 iKuai 4.0 真正的东西**。它的 OSPF、GRE、IPsec 单独看都很普通；
+让「多站点组网」好用的是「描述站点，隧道自己出来」。GRE 和 IPsec 本身对
+“谁跟谁连”没有意见，那是编排层的事。
+
+## GRE 还是 IPsec
+
+| | GRE | IPsec |
+|---|---|---|
+| 加密 | 无 | 有 |
+| 对端要求 | 双方都能建 GRE | 双方支持 IKE |
+| 跨 NAT | 困难 | 容易 |
+| 抓包 | 明文，好排查 | 加密，要解密才能看 |
+| 适合 | 受信任的内网互联、调试期 | 走公网、有合规要求 |
+
+不确定时用 IPsec。GRE 的优势完全在“出问题能抓包看”这一条。
+
+## API
+
+```
+GET  /api/v1/sdwan/mesh        读拓扑
+POST /api/v1/sdwan/mesh        保存拓扑 {mesh, local}
+GET  /api/v1/sdwan/plan        预览本机将生成的隧道和路由
+POST /api/v1/sdwan/apply       按拓扑建隧道
+
+GET  /api/v1/tunnel/gre            GRE 定义
+POST /api/v1/tunnel/gre
+POST /api/v1/tunnel/gre/apply
+GET  /api/v1/tunnel/gre/status
+
+GET  /api/v1/tunnel/ipsec          IPsec 连接（PSK 打码）
+POST /api/v1/tunnel/ipsec
+POST /api/v1/tunnel/ipsec/apply
+GET  /api/v1/tunnel/ipsec/status
+```
+
+### 拓扑示例
+
+```json
+{
+  "local": "hq",
+  "mesh": {
+    "name": "wan",
+    "transport": "gre",
+    "sites": [
+      { "name": "hq",       "public_ip": "203.0.113.1",  "subnets": ["10.1.0.0/24"],              "tunnel_ip": "10.255.0.1" },
+      { "name": "branch-a", "public_ip": "198.51.100.2", "subnets": ["10.2.0.0/24"],              "tunnel_ip": "10.255.0.2" },
+      { "name": "branch-b", "public_ip": "192.0.2.3",    "subnets": ["10.3.0.0/24", "10.3.1.0/24"], "tunnel_ip": "10.255.0.3" }
+    ]
+  }
+}
+```
+
+`local` 是「这台路由器是哪一站」。把 `local` 换成 `branch-a` 发给 branch-a 那台，
+其余内容一个字不改。
+
+IPsec 模式下去掉 `tunnel_ip`，加 `"psk": "至少八位"`。
+
+### 预览输出
+
+```json
+{
+  "ok": true,
+  "plan": {
+    "local": "hq",
+    "gre": [
+      { "name": "gre-hqbra-5884", "local": "203.0.113.1", "remote": "198.51.100.2", "address": "10.255.0.1/32" },
+      { "name": "gre-hqbra-5d3d", "local": "203.0.113.1", "remote": "192.0.2.3",    "address": "10.255.0.1/32" }
+    ],
+    "routes": [
+      { "destination": "10.2.0.0/24", "device": "gre-hqbra-5884" },
+      { "destination": "10.3.0.0/24", "device": "gre-hqbra-5d3d" },
+      { "destination": "10.3.1.0/24", "device": "gre-hqbra-5d3d" }
+    ]
+  }
+}
+```
+
+先看预览再应用——应用会断开正在跑的隧道，预览不会。
+
+## GRE 为什么还要生成路由
+
+GRE 链路本身不携带路由信息。建完隧道，你知道对端的公网地址，但不知道
+对端内网有多少网段。所以 `Plan` 会为每个对端 subnet 生成一条
+`ip route ... dev gre-xxx`。
+
+没有这些路由的现象很特别：隧道是 up 的，`ping` 对端隧道地址通，
+但 `ping` 对端**内网**不通。看起来像“VPN 建好了但对面不回”，实际是路由没写。
+
+路由带 `proto static`，`ip route` 能看出是我们建的，清理时不用猜。
+
+## 名字为什么要带哈希
+
+GRE 接口名上限 15 字符。第一版是截断生成的，结果 `branch-a` 和 `branch-b`
+都截成 `branch`，第二条隧道静默覆盖第一条——三个站点只连上两个，没有任何报错。
+
+现在格式是 `gre-` + 可读前缀 + 4 位哈希：`gre-hqbra-5884`。
+哈希按站点对计算，稳定且唯一。
+
+## IPsec 的关键细节
+
+**PSK 不出进程**。`GET /api/v1/tunnel/ipsec` 返回的 `psk` 是 `********`。
+如果原样把这份数据再 `POST` 回来，后端会认出这是打码值，保留原来存的密钥，
+而不是把 `********` 当成新密钥存下来。
+
+**配置文件权限 0600**。生成的文件里有明文预共享密钥。
+
+**禁用的连接不写进文件**。`swanctl --load-all` 会把文件里没有的连接卸载掉，
+所以「禁用」在 IPsec 上是真的卸载，不是留着不走流量。
+
+## 验证到哪一步了
+
+GRE：
+
+```
+✅ 创建、查询、删除都对真实内核生效
+   ip link add gre-e2e type gre ...
+   → 1217: gre-e2e@NONE: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1476
+           link/gre 10.100.1.18 peer 10.100.1.110
+✅ 三站点 mesh 一条命令建出 2 条隧道 + 3 条路由
+❌ 与真实对端建立连接后跑流量 —— 需要一个真实对端
+```
+
+IPsec：
+
+```
+✅ 生成的 swanctl 配置被 strongSwan 6.0.1 真实解析并加载
+   site-b: IKEv2 / TUNNEL / TS 10.1.0.0/24 ↔ 10.2.0.0/24
+❌ 两端真实 IKE 协商、SA 建立、隧道内流量 —— 未验证
+```
+
+**IPsec 这一项要如实看待**：配置正确、被 strongSwan 接受，但不等于两端能协商起来。
+在两台真机（或支持 systemd 的环境）联调之前，不要说“IPsec 组网能用”。
+
+本机验证受阻的具体原因，记录在这里免得下次重踩：
+
+- `charon-systemd` 强依赖 systemd，非 systemd 环境启动即 rc=66
+- 传统 `charon` 用 `STRONGSWAN_CONF` 指向非默认路径时，报
+  `abort initialization due to invalid configuration`；
+  同样内容放 `/etc/strongswan.conf` 却正常
+- `charon-cmd` 不支持 `--psk`，只认证书
+- `swanctl` 连不上 vici 时会把插件列表和用法打出来，真正的错误被淹在前面；
+  看到 `loaded plugins: ...` 那一串就别读了，直接查 `charon.vici` 在不在
+
+## 联调清单（拿到第二台机器后）
+
+```bash
+# 1. 两台都存同一份拓扑，只改 local
+# 2. 各自预览，确认隧道和路由符合预期
+curl -s -H "Authorization: Bearer $TOK" http://A/api/v1/sdwan/plan | python3 -m json.tool
+
+# 3. 各自应用
+curl -s -X POST -H "Authorization: Bearer $TOK" http://A/api/v1/sdwan/apply
+
+# 4. GRE：看接口和路由
+ip -o link show | grep gre-
+ip route | grep 'proto static'
+
+# 5. IPsec：看 SA 有没有真的起来
+swanctl --list-sas
+ip xfrm state
+
+# 6. 从 A 的内网 ping B 的内网
+ping -c 3 10.2.0.1
+```
+
+第 6 步通才叫完成。

@@ -14,7 +14,13 @@ Router-RE 是一个**现代化软路由系统**，架构理念模仿 [iKuai](htt
 - **VPN** (`internal/vpn`)：WireGuard 密钥/配置
 - **系统信息** (`internal/system`)：真实 /proc 读取
 - **云管理 / 无线 / DPI** (`internal/cloud`, `internal/wireless`, `internal/dpi`)
+- **IPTV 组播转 HTTP** (`internal/iptv`)：运营商组播 → 任意播放器可开的 HTTP 流
+- **GRE 隧道** (`internal/gretun`)：`ip link` 建链，重建式 apply
+- **IPsec 站点互联** (`internal/ipsec`)：生成 swanctl 配置交给 strongSwan
+- **多站点编排** (`internal/sdwan`)：描述站点，自动生成隧道与路由
 - **REST API** (`internal/server`)：HTTP 服务端（`/api/v1/*` 端点）
+
+详细说明见 `docs/iptv.md` 与 `docs/multisite.md`。
 
 ## 架构
 
