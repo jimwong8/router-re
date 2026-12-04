@@ -160,6 +160,8 @@ type Server struct {
 	multiwanMu sync.Mutex
 	// smsStore 是短信验证码的内存存储（发送频次限制、码的生效/作废）。
 	smsStore *sms.MemoryStore
+	// swanctlRunner 执行 swanctl 加载 IPsec 配置（测试可注入）。
+	swanctlRunner execx.Runner
 	// greRunner 执行 ip(8) 命令建 GRE 隧道（测试可注入）。
 	greRunner execx.Runner
 	// iptvMgr 管理 IPTV 组播转 HTTP 的中继（按需订阅、共享扇出）。
@@ -254,10 +256,12 @@ func New(cfg Config) *Server {
 		smsStore:      sms.NewMemoryStore(),
 		iptvMgr:       iptv.NewManager(),
 		greRunner:     execx.DefaultRunner{},
+		swanctlRunner: execx.DefaultRunner{},
 	}
 	s.frp()
 	s.iptv()
 	s.gre()
+	s.ipsec()
 
 	// Start the background stats collector: sample every 30s, run until
 	// process exit. Sleep inside the goroutine so it never blocks requests.
