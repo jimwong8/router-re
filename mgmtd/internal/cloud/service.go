@@ -880,14 +880,55 @@ func (s *Service) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleAudit(w http.ResponseWriter, r *http.Request) {
-	n := 100
-	if v := r.URL.Query().Get("limit"); v != "" {
+	q := r.URL.Query()
+	n := 0
+	if v := q.Get("limit"); v != "" {
 		var x int
 		if _, err := fmtSscan(v, &x); err == nil && x > 0 {
 			n = x
 		}
 	}
-	writeJSON(w, 200, map[string]interface{}{"entries": s.store.ListAudit(n)})
+	if n == 0 {
+		n = 200
+	}
+	// 过滤在服务端做：审计是排障和追责用的，几百条在浏览器里翻跟没有一样。
+	dev := q.Get("device")
+	action := q.Get("action") // 按前缀匹配，方便用 device. 一把捞全部设备操作
+	result := q.Get("result")
+	kw := strings.ToLower(q.Get("q"))
+
+	all := s.store.ListAudit(0)
+	filtered := make([]AuditEntry, 0, len(all))
+	for _, e := range all {
+		if dev != "" && e.Device != dev {
+			continue
+		}
+		if action != "" && !strings.HasPrefix(e.Action, action) {
+			continue
+		}
+		if result != "" && e.Result != result {
+			continue
+		}
+		if kw != "" {
+			hay := strings.ToLower(e.Actor + " " + e.Device + " " + e.Action + " " + e.Result + " " + e.Detail)
+			if !strings.Contains(hay, kw) {
+				continue
+			}
+		}
+		filtered = append(filtered, e)
+	}
+	// matched 必须是过滤后的总数，不是返回条数——界面要显示"匹配 N / 共 M"，
+	// 拿截断后的长度当 N 会让人以为只有这么多条符合。
+	matched := len(filtered)
+	out := filtered
+	if len(out) > n {
+		out = out[:n]
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"entries": out,
+		"total":   len(all),
+		"matched": matched,
+	})
 }
 
 func (s *Service) handlePolicy(w http.ResponseWriter, r *http.Request) {

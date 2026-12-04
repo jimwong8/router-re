@@ -301,9 +301,23 @@
           </el-tab-pane>
 
           <el-tab-pane label="审计" name="aud">
-            <div class="row" style="margin-bottom:12px;justify-content:space-between">
-              <span class="muted">最近 {{ audit.length }} 条记录</span>
-              <el-button size="small" @click="loadAudit">刷新</el-button>
+            <div class="row" style="margin-bottom:12px">
+              <el-input v-model="auditQ" placeholder="搜索操作者/设备/动作/详情" size="small" style="width:240px" clearable @keyup.enter="loadAudit" />
+              <el-select v-model="auditDevice" size="small" style="width:150px;margin-left:8px" placeholder="设备" clearable>
+                <el-option v-for="d in devices" :key="d.id" :label="d.name" :value="d.name" />
+              </el-select>
+              <el-select v-model="auditAction" size="small" style="width:150px;margin-left:8px" placeholder="动作" clearable>
+                <el-option v-for="a in auditActions" :key="a" :label="a" :value="a" />
+              </el-select>
+              <el-select v-model="auditResult" size="small" style="width:110px;margin-left:8px" placeholder="结果" clearable>
+                <el-option label="成功" value="ok" />
+                <el-option label="失败" value="fail" />
+                <el-option label="拒绝" value="deny" />
+              </el-select>
+              <el-button size="small" type="primary" style="margin-left:8px" @click="loadAudit">查询</el-button>
+              <el-button size="small" @click="resetAuditFilter">清除</el-button>
+              <span class="sp"></span>
+              <span class="muted">匹配 {{ auditMatched }} / 共 {{ auditTotal }} 条</span>
             </div>
             <el-table :data="audit" border stripe style="width:100%">
               <el-table-column label="时间" width="150">
@@ -574,6 +588,14 @@ const overview = ref<any>({});
 const alerts = ref<any[]>([]);
 const searchQuery = ref('');
 const statusFilter = ref('');
+// 审计筛选：几百条记录没有筛选就等于查不了
+const auditQ = ref('');
+const auditDevice = ref('');
+const auditAction = ref('');
+const auditResult = ref('');
+const auditActions = ref<string[]>([]);
+const auditMatched = ref(0);
+const auditTotal = ref(0);
 const selectedDevices = ref<any[]>([]);
 const refreshing = ref(false);
 const rebootLoading = ref(false);
@@ -834,9 +856,28 @@ async function loadRelease() {
 
 async function loadAudit() {
   try {
-    const a = await apiCall('/cloud/v1/audit?limit=100');
+    const qs = new URLSearchParams({ limit: '300' });
+    if (auditQ.value) qs.set('q', auditQ.value);
+    if (auditDevice.value) qs.set('device', auditDevice.value);
+    if (auditAction.value) qs.set('action', auditAction.value);
+    if (auditResult.value) qs.set('result', auditResult.value);
+    const a = await apiCall('/cloud/v1/audit?' + qs.toString());
     audit.value = a.entries || [];
+    auditMatched.value = a.matched ?? audit.value.length;
+    auditTotal.value = a.total ?? audit.value.length;
+    // 动作清单从全量取，否则筛过一次之后下拉就只剩筛过的值
+    if (!auditAction.value) {
+      auditActions.value = [...new Set((a.entries || []).map((e: any) => e.action).filter(Boolean))].sort();
+    }
   } catch { /* ignore */ }
+}
+
+function resetAuditFilter() {
+  auditQ.value = '';
+  auditDevice.value = '';
+  auditAction.value = '';
+  auditResult.value = '';
+  loadAudit();
 }
 
 async function loadAlerts() {
