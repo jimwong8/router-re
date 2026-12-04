@@ -143,47 +143,53 @@ GRE：
 ❌ 与真实对端建立连接后跑流量 —— 需要一个真实对端
 ```
 
-IPsec：
+IPsec：**已在两台真机上跑通全程**（10.100.1.18 ↔ 10.100.1.15）
 
 ```
 ✅ 生成的 swanctl 配置被 strongSwan 6.0.1 真实解析并加载
-   site-b: IKEv2 / TUNNEL / TS 10.1.0.0/24 ↔ 10.2.0.0/24
-❌ 两端真实 IKE 协商、SA 建立、隧道内流量 —— 未验证
+✅ 两端真实 IKEv2 协商，SA 建立
+   e2e: #3, ESTABLISHED, IKEv2, 1e4d3b3791423a2f_i* 0d5f92d76aa2b7c9_r
+     AES_CBC-256/HMAC_SHA2_256_128/PRF_HMAC_SHA2_256/MODP_2048
+   e2e: #2, reqid 1, INSTALLED, TUNNEL, ESP:AES_GCM_16-256
+✅ 双向流量通过隧道
+   in  c1c48234, 420 bytes, 5 packets
+   out c7c7f020, 420 bytes, 5 packets
+   ping 10.20.1.1 → 10.20.2.1  3/3 回包 0% 丢包
+   ping 10.20.2.1 → 10.20.1.1  3/3 回包 0% 丢包
+✅ 两端 SPI 镜像、计数器对齐
 ```
 
-**IPsec 这一项要如实看待**：配置正确、被 strongSwan 接受，但不等于两端能协商起来。
-在两台真机（或支持 systemd 的环境）联调之前，不要说“IPsec 组网能用”。
+复现脚本：`scripts/ipsec-e2e.sh <peer-ip>`。它用两个 mgmtd 实例、走产品自己的 API
+配置两端，然后检查 SA、xfrm 计数和穿隧道 ping——三步都成立才算通。
 
-本机验证受阻的具体原因，记录在这里免得下次重踩：
+判据写死在脚本末尾：第 7 步要有 `ESTABLISHED` + `INSTALLED`，第 9/10 步要有回包，
+第 11 步字节数要大于第 8 步。
 
-- `charon-systemd` 强依赖 systemd，非 systemd 环境启动即 rc=66
-- 传统 `charon` 用 `STRONGSWAN_CONF` 指向非默认路径时，报
-  `abort initialization due to invalid configuration`；
-  同样内容放 `/etc/strongswan.conf` 却正常
-- `charon-cmd` 不支持 `--psk`，只认证书
-- `swanctl` 连不上 vici 时会把插件列表和用法打出来，真正的错误被淹在前面；
-  看到 `loaded plugins: ...` 那一串就别读了，直接查 `charon.vici` 在不在
+### 这套环境踩到的坑（下次直接跳过）
 
-## 联调清单（拿到第二台机器后）
+**陈旧 vici socket**。`ls /var/run/charon.vici` 有文件、`ss -xl` 也显示 LISTEN，
+但 `swanctl` 报 `Connection refused`。根因是 inode 对不上：文件是 225760，
+进程 listen 的是 113478943——socket 被删过重建，或者 charon 重启后文件残留。
+判据：`stat -c %i /var/run/charon.vici` 与 `ss -xlp` 里的 inode 比较，不一致就重启
+`strongswan-starter`。
 
-```bash
-# 1. 两台都存同一份拓扑，只改 local
-# 2. 各自预览，确认隧道和路由符合预期
-curl -s -H "Authorization: Bearer $TOK" http://A/api/v1/sdwan/plan | python3 -m json.tool
+**swanctl 连不上 vici 时打的是 usage**。输出里出现 `loaded plugins: test-vectors ldap
+pkcs11 ...` 加一串 `swanctl --xxx` 用法行，那不是参数错误，是连接失败。别读那段，
+直接查 socket。
 
-# 3. 各自应用
-curl -s -X POST -H "Authorization: Bearer $TOK" http://A/api/v1/sdwan/apply
+**mgmtd 二进制是动态链接的**。传到别的机器上要先确认 `ldd | grep "not found"` 为空。
+依赖 `libndpi.so.4.2`，Debian 12 上 `apt install libndpi-dev` 能补齐（版本是 4.2）。
+从 Debian 13 往 Debian 12 拷 `.so` 不行——那个库要 `GLIBC_2.38`，Debian 12 只有 2.36。
 
-# 4. GRE：看接口和路由
-ip -o link show | grep gre-
-ip route | grep 'proto static'
+**`POST /api/v1/tunnel/ipsec` 收裸数组**，不是 `{"conns": [...]}`。包成对象会返回
+`cannot unmarshal object into Go value of type []ipsec.Conn`。
 
-# 5. IPsec：看 SA 有没有真的起来
-swanctl --list-sas
-ip xfrm state
+**macOS/Linux 的 `start_action = trap` 需要流量触发**。第一次 ping 会丢一两包（那时
+才开始协商）。脚本里先 ping 再核对，别拿第一包的成功率当结论。
 
-# 6. 从 A 的内网 ping B 的内网
-ping -c 3 10.2.0.1
-```
+### 还没做的
 
-第 6 步通才叫完成。
+GRE 与真实对端跑流量：需要一个愿意改配置的对端（比如 10.100.1.110）。
+IPsec 这边已经证明机制是通的，GRE 是同一套编排逻辑，所以风险主要在“对端怎么配”
+而不在“我们生成得对不对”。
+
