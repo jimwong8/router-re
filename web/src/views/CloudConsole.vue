@@ -902,17 +902,46 @@ function exportAudit() {
 }
 
 async function loadAlerts() {
+  const now = Date.now() / 1000;
+  const DAY = 86400;
   const newAlerts: any[] = [];
+
   for (const d of devices.value) {
     if (!d.online) {
-      newAlerts.push({ ts: d.last_seen || Date.now()/1000, device: d.name, level: 'warning', message: '设备离线' });
+      newAlerts.push({ ts: d.last_seen || now, device: d.name, level: 'warning', message: '设备离线' });
+    } else if (isOutdated(d)) {
+      newAlerts.push({
+        ts: d.last_seen || now, device: d.name, level: 'info',
+        message: '版本落后（' + d.version + ' → ' + latestVersion.value + '）',
+      });
     }
   }
-  for (const e of audit.value) {
-    if (e.result === 'deny') {
-      newAlerts.push({ ts: e.ts, device: e.device || '—', level: 'critical', message: e.detail || e.action });
+
+  // 安全事件独立取数：不能读 audit.value —— 那是审计页的筛选结果，
+  // 用户在审计页筛一下，告警就跟着变，这不对。
+  // 另外这里必须包含 fail：以前只认 deny，而登录失败、enroll 失败
+  // 记的都是 fail，所以告警页一直是空的。
+  try {
+    const [fails, denies] = await Promise.all([
+      apiCall('/cloud/v1/audit?result=fail&limit=60'),
+      apiCall('/cloud/v1/audit?result=deny&limit=60'),
+    ]);
+    for (const e of (fails.entries || [])) {
+      if (now - e.ts > DAY) continue; // 只报最近 24h，历史失败不该每天重复吵
+      newAlerts.push({
+        ts: e.ts, device: e.device || '—', level: 'critical',
+        message: e.action + (e.detail ? ' · ' + e.detail : ''),
+      });
     }
-  }
+    for (const e of (denies.entries || [])) {
+      if (now - e.ts > DAY) continue;
+      newAlerts.push({
+        ts: e.ts, device: e.device || '—', level: 'critical',
+        message: '拒绝 · ' + e.action + (e.detail ? ' · ' + e.detail : ''),
+      });
+    }
+  } catch { /* 告警取数失败不该让整页刷新失败 */ }
+
   alerts.value = newAlerts.sort((a, b) => b.ts - a.ts).slice(0, 50);
 }
 
