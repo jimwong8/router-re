@@ -118,8 +118,66 @@
         <el-card shadow="never">
           <template #header>
             <div class="card-head">
-              <span>GRE 链路</span>
-              <el-button size="small" :loading="greLoading" @click="loadGre">刷新</el-button>
+              <span>隧道定义</span>
+              <div>
+                <el-button size="small" :loading="greLoading" @click="loadGre">刷新</el-button>
+                <el-button size="small" :loading="greSaveLoading" @click="saveGre">保存</el-button>
+                <el-button size="small" type="primary" :loading="greApplyLoading" @click="applyGre">应用</el-button>
+              </div>
+            </div>
+          </template>
+          <el-table :data="greDefs" size="small" border>
+            <el-table-column label="接口名" width="150">
+              <template #default="{ row }">
+                <el-input v-model="row.name" size="small" placeholder="gre-office" />
+              </template>
+            </el-table-column>
+            <el-table-column label="本端地址" width="150">
+              <template #default="{ row }">
+                <el-input v-model="row.local" size="small" placeholder="留空由内核选" />
+              </template>
+            </el-table-column>
+            <el-table-column label="对端地址" width="150">
+              <template #default="{ row }">
+                <el-input v-model="row.remote" size="small" placeholder="203.0.113.2" />
+              </template>
+            </el-table-column>
+            <el-table-column label="隧道地址" width="150">
+              <template #default="{ row }">
+                <el-input v-model="row.address" size="small" placeholder="10.10.0.1/30" />
+              </template>
+            </el-table-column>
+            <el-table-column label="TTL" width="90">
+              <template #default="{ row }">
+                <el-input-number v-model="row.ttl" :min="0" :max="255" size="small" controls-position="right" style="width: 80px" />
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="70">
+              <template #default="{ row }">
+                <el-switch v-model="row.enabled" size="small" />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="70">
+              <template #default="{ $index }">
+                <el-button link type="danger" size="small" @click="greDefs.splice($index, 1)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-button size="small" style="margin-top: 8px" @click="addGre">+ 添加隧道</el-button>
+          <el-alert
+            type="info"
+            :closable="false"
+            show-icon
+            style="margin-top: 8px"
+            title="保存只改定义，不会动内核；应用才会建链或删链。"
+          />
+        </el-card>
+
+        <el-card shadow="never" style="margin-top: 12px">
+          <template #header>
+            <div class="card-head">
+              <span>运行状态</span>
+              <span class="hint">来自内核，不是配置</span>
             </div>
           </template>
           <el-table :data="greStatus" size="small" border>
@@ -133,7 +191,7 @@
             </el-table-column>
             <el-table-column prop="detail" label="内核信息" show-overflow-tooltip />
           </el-table>
-          <el-empty v-if="!greStatus.length" description="还没有 GRE 隧道，先在「站点拓扑」里应用一次" :image-size="60" />
+          <el-empty v-if="!greStatus.length" description="还没有 GRE 隧道，先定义并应用" :image-size="60" />
         </el-card>
       </el-tab-pane>
 
@@ -142,28 +200,79 @@
         <el-card shadow="never">
           <template #header>
             <div class="card-head">
-              <span>IPsec 连接</span>
-              <el-button size="small" :loading="ipsecLoading" @click="loadIpsec">刷新</el-button>
+              <span>连接定义</span>
+              <div>
+                <el-button size="small" :loading="ipsecLoading" @click="loadIpsec">刷新</el-button>
+                <el-button size="small" :loading="ipsecSaveLoading" @click="saveIpsec">保存</el-button>
+                <el-button size="small" type="primary" :loading="ipsecApplyLoading" @click="applyIpsec">应用</el-button>
+              </div>
             </div>
           </template>
-          <el-table :data="ipsecConns" size="small" border>
-            <el-table-column prop="name" label="连接名" width="170" />
-            <el-table-column prop="local" label="本端" width="150" />
-            <el-table-column prop="remote" label="对端" width="150" />
-            <el-table-column label="本端子网">
-              <template #default="{ row }">{{ (row.local_ts || []).join(', ') }}</template>
-            </el-table-column>
-            <el-table-column label="对端子网">
-              <template #default="{ row }">{{ (row.remote_ts || []).join(', ') }}</template>
-            </el-table-column>
-            <el-table-column label="密钥" width="90">
+          <el-table :data="ipsecDefs" size="small" border>
+            <el-table-column label="连接名" width="140">
               <template #default="{ row }">
-                <el-tag size="small" type="info">{{ row.psk === '********' ? '已配置' : '未设置' }}</el-tag>
+                <el-input v-model="row.name" size="small" placeholder="site-b" />
+              </template>
+            </el-table-column>
+            <el-table-column label="本端地址" width="140">
+              <template #default="{ row }">
+                <el-input v-model="row.local" size="small" placeholder="203.0.113.1" />
+              </template>
+            </el-table-column>
+            <el-table-column label="对端地址" width="140">
+              <template #default="{ row }">
+                <el-input v-model="row.remote" size="small" placeholder="198.51.100.2" />
+              </template>
+            </el-table-column>
+            <el-table-column label="本端子网（逗号分隔）">
+              <template #default="{ row }">
+                <el-input v-model="row.localTsText" size="small" placeholder="10.1.0.0/24" />
+              </template>
+            </el-table-column>
+            <el-table-column label="对端子网（逗号分隔）">
+              <template #default="{ row }">
+                <el-input v-model="row.remoteTsText" size="small" placeholder="10.2.0.0/24" />
+              </template>
+            </el-table-column>
+            <el-table-column label="预共享密钥" width="160">
+              <template #default="{ row }">
+                <el-input
+                  v-model="row.psk"
+                  size="small"
+                  type="password"
+                  show-password
+                  placeholder="至少 8 位"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="70">
+              <template #default="{ row }">
+                <el-switch v-model="row.enabled" size="small" />
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="70">
+              <template #default="{ $index }">
+                <el-button link type="danger" size="small" @click="ipsecDefs.splice($index, 1)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-if="!ipsecConns.length" description="还没有 IPsec 连接" :image-size="60" />
-          <el-divider style="margin: 16px 0">协商状态（strongSwan）</el-divider>
+          <el-button size="small" style="margin-top: 8px" @click="addIpsec">+ 添加连接</el-button>
+          <el-alert
+            type="warning"
+            :closable="false"
+            show-icon
+            style="margin-top: 8px"
+            title="读取时密钥显示为 ********。不改它就直接保存，会保留原密钥；改了才会替换。"
+          />
+        </el-card>
+
+        <el-card shadow="never" style="margin-top: 12px">
+          <template #header>
+            <div class="card-head">
+              <span>协商状态（strongSwan）</span>
+              <el-button size="small" :loading="ipsecLoading" @click="loadIpsec">刷新</el-button>
+            </div>
+          </template>
           <pre class="tool-pre">{{ ipsecSas || '暂无已建立的 SA' }}</pre>
         </el-card>
       </el-tab-pane>
@@ -192,10 +301,15 @@ const mesh = reactive<any>({
 });
 
 const greStatus = ref<any[]>([]);
+const greDefs = ref<any[]>([]);
 const greLoading = ref(false);
-const ipsecConns = ref<any[]>([]);
+const greSaveLoading = ref(false);
+const greApplyLoading = ref(false);
+const ipsecDefs = ref<any[]>([]);
 const ipsecSas = ref('');
 const ipsecLoading = ref(false);
+const ipsecSaveLoading = ref(false);
+const ipsecApplyLoading = ref(false);
 
 function showError(e: any, fallback: string) {
   const d = e?.response?.data;
@@ -317,12 +431,72 @@ async function applyMesh() {
 async function loadGre() {
   greLoading.value = true;
   try {
-    const res = await api.get('/api/v1/tunnel/gre/status');
-    greStatus.value = res.data?.status || [];
+    const [defs, st] = await Promise.all([
+      api.get('/api/v1/tunnel/gre'),
+      api.get('/api/v1/tunnel/gre/status'),
+    ]);
+    greDefs.value = (defs.data?.tunnels || []).map((t: any) => ({
+      name: t.name,
+      local: t.local || '',
+      remote: t.remote,
+      address: t.address || '',
+      ttl: t.ttl || 0,
+      enabled: !!t.enabled,
+    }));
+    greStatus.value = st.data?.status || [];
   } catch (e: any) {
-    showError(e, '加载 GRE 状态失败');
+    showError(e, '加载 GRE 失败');
   } finally {
     greLoading.value = false;
+  }
+}
+
+function addGre() {
+  greDefs.value.push({ name: '', local: '', remote: '', address: '', ttl: 0, enabled: true });
+}
+
+async function saveGre() {
+  greSaveLoading.value = true;
+  try {
+    // The endpoint takes a bare array. enabled is sent explicitly: the server
+    // treats an absent field as enabled, but being explicit here keeps the
+    // switch in the table the single source of truth.
+    const payload = greDefs.value
+      .filter((t: any) => (t.name || '').trim() && (t.remote || '').trim())
+      .map((t: any) => ({
+        name: t.name.trim(),
+        local: (t.local || '').trim(),
+        remote: t.remote.trim(),
+        address: (t.address || '').trim(),
+        ttl: Number(t.ttl) || 0,
+        enabled: !!t.enabled,
+      }));
+    await api.post('/api/v1/tunnel/gre', payload);
+    ElMessage.success(`已保存 ${payload.length} 条隧道定义`);
+    await loadGre();
+  } catch (e: any) {
+    showError(e, '保存失败');
+  } finally {
+    greSaveLoading.value = false;
+  }
+}
+
+async function applyGre() {
+  greApplyLoading.value = true;
+  try {
+    const res = await api.post('/api/v1/tunnel/gre/apply');
+    const applied = res.data?.applied || 0;
+    const disabled = res.data?.disabled || 0;
+    if (disabled) {
+      ElMessage.warning(`已应用 ${applied} 条，另有 ${disabled} 条停用（链路被拆除）`);
+    } else {
+      ElMessage.success(`已应用 ${applied} 条隧道`);
+    }
+    await loadGre();
+  } catch (e: any) {
+    showError(e, '应用失败');
+  } finally {
+    greApplyLoading.value = false;
   }
 }
 
@@ -333,12 +507,83 @@ async function loadIpsec() {
       api.get('/api/v1/tunnel/ipsec'),
       api.get('/api/v1/tunnel/ipsec/status'),
     ]);
-    ipsecConns.value = conns.data?.conns || [];
+    // The server returns the PSK as ********. Keeping that literal value in
+    // the model is what makes "save without touching the field" preserve the
+    // stored secret — the handler recognises the placeholder.
+    ipsecDefs.value = (conns.data?.conns || []).map((c: any) => ({
+      name: c.name,
+      local: c.local,
+      remote: c.remote,
+      localTsText: (c.local_ts || []).join(', '),
+      remoteTsText: (c.remote_ts || []).join(', '),
+      psk: c.psk || '',
+      enabled: !!c.enabled,
+    }));
     ipsecSas.value = sas.data?.raw || sas.data?.error || '';
   } catch (e: any) {
-    showError(e, '加载 IPsec 状态失败');
+    showError(e, '加载 IPsec 失败');
   } finally {
     ipsecLoading.value = false;
+  }
+}
+
+function addIpsec() {
+  ipsecDefs.value.push({
+    name: '',
+    local: '',
+    remote: '',
+    localTsText: '',
+    remoteTsText: '',
+    psk: '',
+    enabled: true,
+  });
+}
+
+async function saveIpsec() {
+  ipsecSaveLoading.value = true;
+  try {
+    const payload = ipsecDefs.value
+      .filter((c: any) => (c.name || '').trim() && (c.remote || '').trim())
+      .map((c: any) => ({
+        name: c.name.trim(),
+        local: (c.local || '').trim(),
+        remote: c.remote.trim(),
+        local_ts: String(c.localTsText || '')
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+        remote_ts: String(c.remoteTsText || '')
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean),
+        psk: c.psk || '********',
+        enabled: !!c.enabled,
+      }));
+    await api.post('/api/v1/tunnel/ipsec', payload);
+    ElMessage.success(`已保存 ${payload.length} 条连接定义`);
+    await loadIpsec();
+  } catch (e: any) {
+    showError(e, '保存失败');
+  } finally {
+    ipsecSaveLoading.value = false;
+  }
+}
+
+async function applyIpsec() {
+  ipsecApplyLoading.value = true;
+  try {
+    const res = await api.post('/api/v1/tunnel/ipsec/apply');
+    if (res.data?.ok === false) {
+      ElMessage.error(res.data?.error || '应用失败');
+      return;
+    }
+    ElMessage.success(`已写入 ${res.data?.conns || 0} 条连接并重新加载 strongSwan`);
+    await loadIpsec();
+  } catch (e: any) {
+    const d = e?.response?.data;
+    showError(e, d?.error || '应用失败');
+  } finally {
+    ipsecApplyLoading.value = false;
   }
 }
 
