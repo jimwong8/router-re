@@ -67,6 +67,7 @@
             <div class="row">
               <el-button size="small" type="warning" @click="batchReboot" :loading="batchLoading">批量重启</el-button>
               <el-button size="small" type="primary" @click="batchUpgrade" :loading="batchLoading">批量升级</el-button>
+              <el-button size="small" @click="openBatchExec" :disabled="batchLoading">批量执行</el-button>
               <el-button size="small" @click="selectedDevices=[]">取消选择</el-button>
             </div>
           </div>
@@ -461,6 +462,41 @@
           </div>
         </div>
       </el-drawer>
+    <!-- 批量执行：对选中的设备跑同一个 API，结果并排看 -->
+    <el-dialog v-model="batchExecVisible" title="批量执行" width="820px">
+      <div class="row" style="margin-bottom:12px">
+        <span style="margin-right:8px">接口</span>
+        <el-select v-model="batchExecPath" filterable style="flex:1" :disabled="batchExecRunning">
+          <el-option v-for="p in execPaths" :key="p" :label="p" :value="p" />
+        </el-select>
+        <el-button type="primary" style="margin-left:8px" :loading="batchExecRunning" @click="runBatchExec">
+          执行
+        </el-button>
+      </div>
+      <div class="muted small" style="margin-bottom:8px">
+        已选 {{ batchExecTargets.length }} 台，其中在线 {{ batchExecTargets.filter(d => d.online).length }} 台。
+        读操作 4 路并发；写操作串行并要求输入 CONFIRM。
+      </div>
+      <el-table :data="batchExecRows" border size="small" style="width:100%" max-height="380">
+        <el-table-column prop="name" label="设备" width="150" />
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag v-if="row.ok === true" type="success" size="small">{{ row.status }}</el-tag>
+            <el-tag v-else-if="row.ok === false" type="danger" size="small">{{ row.status }}</el-tag>
+            <el-tag v-else type="info" size="small">{{ row.status }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="summary" label="返回（截断）" min-width="420">
+          <template #default="{ row }">
+            <span class="mono small" style="word-break:break-all">{{ row.summary }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="batchExecVisible=false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 设备标签编辑。标签只用于分组筛选，不参与设备运行。 -->
     <el-dialog v-model="labelVisible" title="编辑设备标签" width="520px">
       <div class="muted small" style="margin-bottom:10px">
@@ -617,6 +653,87 @@ const execPaths = [
 const execConfirm = ref('');
 const execOut = ref('选择一项后点「执行」。');
 const execLoading = ref(false);
+
+// 批量执行
+const batchExecVisible = ref(false);
+const batchExecPath = ref('/api/v1/wan/status');
+const batchExecRows = ref<any[]>([]);
+const batchExecRunning = ref(false);
+// 打开弹窗时表格会被隐藏，Element Plus 会触发 selection-change 把选中清空。
+// 所以进弹窗前先快照一份，后面全用这份，不去读 selectedDevices。
+const batchExecTargets = ref<any[]>([]);
+
+function openBatchExec() {
+  batchExecTargets.value = [...selectedDevices.value];
+  batchExecPath.value = '/api/v1/wan/status';
+  batchExecRows.value = [];
+  batchExecVisible.value = true;
+}
+
+// 把一条返回压成能塞进表格的一行：JSON 去掉空白后截断。
+// 完整内容在这张表里没有意义，运维要的是"哪台不对"，细节点单台执行看。
+function summarizeExec(raw: string): string {
+  if (!raw) return '';
+  try {
+    const s = JSON.stringify(JSON.parse(raw));
+    return s.length > 140 ? s.slice(0, 140) + '…' : s;
+  } catch {
+    return raw.replace(/\s+/g, ' ').slice(0, 140);
+  }
+}
+
+async function runBatchExec() {
+  const list = batchExecTargets.value.filter((d: any) => d.online);
+  if (!list.length) { ElMessage.warning('选中的设备都不在线'); return; }
+
+  const parts = batchExecPath.value.split(' ');
+  const method = parts.length > 1 ? parts[0] : 'GET';
+  const path = parts.length > 1 ? parts[1] : parts[0];
+  const isWrite = method !== 'GET';
+
+  if (isWrite) {
+    // 批量写操作会在多台设备上同时触发重启/清缓存，必须让人明确确认一次
+    const r = await ElMessageBox.prompt(
+      '这是写操作 ' + method + ' ' + path + '，将对 ' + list.length + ' 台设备执行。输入 CONFIRM 继续：',
+      '确认批量写操作',
+      { inputValidator: (v: string) => v === 'CONFIRM' || '请输入 CONFIRM' },
+    ).catch(() => null);
+    if (!r) return;
+  }
+
+  batchExecRunning.value = true;
+  batchExecRows.value = list.map((d: any) => ({ id: d.id, name: d.name, status: '等待', ok: null, summary: '' }));
+
+  // 读操作 4 并发；写操作串行——同时让十台设备重启会一起掉线，也分不清谁失败
+  const limit = isWrite ? 1 : 4;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const idx = cursor++;
+      const row = batchExecRows.value[idx];
+      row.status = '执行中';
+      try {
+        const r = await apiCall('/cloud/v1/devices/' + row.id + '/exec', {
+          method: 'POST', body: JSON.stringify({ method, path }),
+        });
+        const ok = r.status >= 200 && r.status < 300;
+        row.ok = ok;
+        row.status = 'HTTP ' + r.status;
+        const raw = r.body ? atob(r.body) : (r.error || '');
+        row.summary = summarizeExec(raw);
+      } catch (e: any) {
+        row.ok = false;
+        row.status = '失败';
+        row.summary = e?.message || '失败';
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, () => worker()));
+  batchExecRunning.value = false;
+  const bad = batchExecRows.value.filter((r: any) => r.ok === false).length;
+  if (bad) ElMessage.warning('完成，' + bad + ' 台失败');
+  else ElMessage.success('全部成功');
+}
 
 // detail drawer
 const detailVisible = ref(false);
@@ -997,6 +1114,7 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer); });
 .login-title { font-weight: 600; }
 .muted { color: var(--el-text-color-secondary); font-size: 12px; }
 .small { font-size: 11px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:14px; margin-bottom:20px; }
 .card { cursor:pointer; transition: transform .15s; }
 .card:hover { transform: translateY(-2px); }
