@@ -22,9 +22,14 @@
     <!-- 主界面 -->
     <template v-else>
       <header class="cc-header">
-        <span class="cc-title">router-re 远程管理中心</span>
-        <el-tag :type="onlineCount > 0 ? 'success' : 'info'" size="small">{{ onlineCount }}/{{ devices.length }} 在线</el-tag>
-        <el-tag v-if="alertCount > 0" type="danger" size="small" style="margin-left:4px">{{ alertCount }} 告警</el-tag>
+        <span class="cc-title">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#4794eb" stroke-width="2">
+            <rect x="2" y="14" width="20" height="7" rx="1.5"/><path d="M6 14V8a6 6 0 0112 0v6"/><circle cx="12" cy="17.5" r="1.2" fill="#4794eb"/>
+          </svg>
+          router-re 远程管理中心
+        </span>
+        <span class="pill" :class="offlineCount ? 'warn' : 'on'">{{ onlineCount }}/{{ devices.length }} 在线</span>
+        <span v-if="alertCount" class="pill err">{{ alertCount }} 告警</span>
         <span class="sp"></span>
         <el-input v-model="searchQuery" placeholder="搜索设备名/IP" size="small" style="width:200px" clearable prefix-icon="Search" />
         <el-select v-model="statusFilter" size="small" style="width:100px;margin-left:8px" placeholder="状态">
@@ -41,25 +46,6 @@
       </header>
 
       <main class="cc-main">
-        <!-- 概览卡片 -->
-        <div class="cards">
-          <el-card shadow="never" class="card" @click="statusFilter=''; searchQuery=''">
-            <div class="k">设备总数</div><div class="v">{{ devices.length }}</div>
-          </el-card>
-          <el-card shadow="never" class="card" @click="statusFilter='online'">
-            <div class="k">在线</div><div class="v" style="color:var(--el-color-success)">{{ onlineCount }}</div>
-          </el-card>
-          <el-card shadow="never" class="card" @click="statusFilter='offline'">
-            <div class="k">离线</div><div class="v" style="color:var(--el-color-info)">{{ devices.length - onlineCount }}</div>
-          </el-card>
-          <el-card shadow="never" class="card">
-            <div class="k">告警</div><div class="v" style="color:var(--el-color-danger)">{{ alertCount }}</div>
-          </el-card>
-          <el-card shadow="never" class="card">
-            <div class="k">服务运行时长</div><div class="v" style="font-size:18px">{{ dur(overview.server_uptime) }}</div>
-          </el-card>
-        </div>
-
         <!-- 批量操作栏 -->
         <el-card v-if="selectedDevices.length > 0" shadow="never" style="margin-bottom:12px;padding:8px 16px">
           <div class="row" style="justify-content:space-between">
@@ -76,65 +62,116 @@
         <!-- 选项卡 -->
         <el-tabs v-model="activeTab" type="card">
           <el-tab-pane label="概览" name="overview">
-            <div class="cards" style="margin-bottom:20px">
+            <div class="cards">
               <el-card shadow="never" class="card" @click="activeTab='dev'">
                 <div class="k">设备总数</div><div class="v">{{ devices.length }}</div>
+                <div class="sub">托管中</div>
               </el-card>
               <el-card shadow="never" class="card" @click="statusFilter='online'; activeTab='dev'">
-                <div class="k">在线</div><div class="v" style="color:var(--el-color-success)">{{ onlineCount }}</div>
+                <div class="k">在线</div><div class="v" style="color:#0f9f3c">{{ onlineCount }}</div>
+                <div class="sub">在线率 {{ onlineRate }}%</div>
               </el-card>
               <el-card shadow="never" class="card" @click="statusFilter='offline'; activeTab='dev'">
-                <div class="k">离线</div><div class="v" style="color:var(--el-color-info)">{{ devices.length - onlineCount }}</div>
+                <div class="k">离线</div>
+                <div class="v" :style="{color: offlineCount ? '#f05252' : '#8c8c8c'}">{{ offlineCount }}</div>
+                <div class="sub">{{ offlineCount ? '需要关注' : '全部在线' }}</div>
               </el-card>
               <el-card shadow="never" class="card" @click="activeTab='alerts'">
-                <div class="k">告警</div><div class="v" style="color:var(--el-color-danger)">{{ alertCount }}</div>
-              </el-card>
-              <el-card shadow="never" class="card">
-                <div class="k">服务运行时长</div><div class="v" style="font-size:18px">{{ dur(overview.server_uptime) }}</div>
-              </el-card>
-              <el-card shadow="never" class="card">
-                <div class="k">注册令牌</div><div class="v">{{ tokens.length }}</div>
+                <div class="k">待处理告警</div>
+                <div class="v" :style="{color: alertCount ? '#f05252' : '#0f9f3c'}">{{ alertCount }}</div>
+                <div class="sub">{{ criticalCount }} 条严重</div>
               </el-card>
               <el-card shadow="never" class="card" @click="activeTab='rel'">
                 <div class="k">待升级</div>
-                <div class="v" :style="{color: outdatedCount ? 'var(--el-color-warning)' : 'var(--el-color-success)'}">{{ outdatedCount }}</div>
+                <div class="v" :style="{color: outdatedCount ? '#d46b08' : '#0f9f3c'}">{{ outdatedCount }}</div>
+                <div class="sub">当前 {{ latestVersion }}</div>
+              </el-card>
+              <el-card shadow="never" class="card">
+                <div class="k">服务运行</div>
+                <div class="v" style="font-size:19px">{{ dur(overview.server_uptime) }}</div>
+                <div class="sub">{{ tokens.length }} 个令牌</div>
               </el-card>
             </div>
-            <!-- 设备健康概览 -->
-            <el-card shadow="never" style="margin-bottom:16px">
-              <template #header><span style="font-weight:600">设备健康状态</span></template>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
-                <div v-for="d in devices" :key="d.id" style="display:flex;align-items:center;gap:8px;padding:8px;border:1px solid var(--el-border-color);border-radius:8px">
-                  <el-tag :type="d.online ? 'success' : 'info'" size="small" effect="dot">{{ d.online ? '在线' : '离线' }}</el-tag>
-                  <div style="flex:1">
-                    <div style="font-weight:600;font-size:13px">{{ d.name }}</div>
-                    <div class="muted small">{{ d.model }} · {{ d.remote_ip || '—' }}</div>
+
+            <div class="dash dash-3">
+              <div class="panel">
+                <div class="panel-h">
+                  <span class="panel-t">设备状态</span>
+                  <span class="panel-more" @click="activeTab='dev'">全部设备 ›</span>
+                </div>
+                <div class="stat-line">
+                  <span class="stat-num" :style="{color: offlineCount ? '#0f9f3c' : '#0f9f3c'}">{{ onlineCount }}</span>
+                  <span class="stat-unit">/ {{ devices.length }} 台在线 · {{ onlineRate }}%</span>
+                </div>
+                <div class="bar-wrap">
+                  <div class="bar" :style="{width: onlineRate + '%', background:'#1fcb4f'}"></div>
+                </div>
+                <div class="legend">
+                  <span><i style="background:#1fcb4f"></i>在线 {{ onlineCount }}</span>
+                  <span><i style="background:#d9d9d9"></i>离线 {{ offlineCount }}</span>
+                  <span><i style="background:#faad14"></i>落后 {{ outdatedCount }}</span>
+                </div>
+                <div style="margin-top:10px">
+                  <div v-for="d in devices.slice(0, 5)" :key="d.id" class="alert-row">
+                    <span class="pill" :class="d.online ? 'on' : 'off'">{{ d.online ? '在线' : '离线' }}</span>
+                    <span class="alert-msg">{{ d.name }}</span>
+                    <span class="alert-time">{{ ago(d.last_seen) }}</span>
                   </div>
-                  <div style="text-align:right">
-                    <div class="muted small">心跳 {{ ago(d.last_seen) }}</div>
-                  </div>
+                  <div v-if="!devices.length" class="empty-hint">还没有设备接入</div>
                 </div>
               </div>
-            </el-card>
-            <!-- 最近告警 -->
-            <el-card shadow="never">
-              <template #header><span style="font-weight:600">最近告警</span></template>
-              <el-table v-if="alerts.length" :data="alerts.slice(0,10)" border stripe size="small" style="width:100%">
-                <el-table-column prop="ts" label="时间" width="160">
-                  <template #default="{ row }">{{ fmtTime(row.ts) }}</template>
-                </el-table-column>
-                <el-table-column prop="device" label="设备" width="140" />
-                <el-table-column prop="level" label="级别" width="90">
-                  <template #default="{ row }">
-                    <el-tag :type="row.level==='critical'?'danger':(row.level==='warning'?'warning':'info')" size="small">{{ row.level }}</el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="message" label="消息" />
-              </el-table>
-              <div v-else class="muted" style="text-align:center;padding:20px">暂无告警</div>
-            </el-card>
+
+              <div class="panel">
+                <div class="panel-h">
+                  <span class="panel-t">最近告警</span>
+                  <span class="panel-more" @click="activeTab='alerts'">更多 ›</span>
+                </div>
+                <template v-if="alerts.length">
+                  <div v-for="(a, i) in alerts.slice(0, 6)" :key="i" class="alert-row">
+                    <span class="pill" :class="a.level === 'critical' ? 'err' : (a.level === 'warning' ? 'warn' : 'info')">{{ a.level === 'critical' ? '严重' : (a.level === 'warning' ? '警告' : '提示') }}</span>
+                    <span class="alert-msg" :title="a.message">{{ a.message }}</span>
+                    <span class="alert-time">{{ ago(a.ts) }}</span>
+                  </div>
+                </template>
+                <div v-else class="empty-hint">暂无告警，一切正常</div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-h">
+                  <span class="panel-t">版本分布</span>
+                  <span class="panel-more" @click="activeTab='rel'">版本发布 ›</span>
+                </div>
+                <div class="stat-line">
+                  <span class="stat-num" style="font-size:22px">{{ latestVersion || '—' }}</span>
+                  <span class="stat-unit">当前发布</span>
+                </div>
+                <div style="margin-top:10px">
+                  <div v-for="v in versionDist" :key="v.v" class="alert-row">
+                    <span class="pill" :class="v.v === latestVersion ? 'on' : 'warn'">{{ v.v }}</span>
+                    <span class="alert-msg">{{ v.n }} 台</span>
+                    <span class="alert-time">{{ v.v === latestVersion ? '最新' : '落后' }}</span>
+                  </div>
+                  <div v-if="!versionDist.length" class="empty-hint">暂无设备</div>
+                </div>
+              </div>
+            </div>
           </el-tab-pane>
           <el-tab-pane label="设备" name="dev">
+            <!-- 分类计数标签：点一下就是筛选，和爱快云设备页的 路由(32)/AP(0) 一个意思 -->
+            <div class="count-tabs">
+              <div class="count-tab" :class="{ active: !statusFilter }" @click="statusFilter=''">
+                全部<span class="n">({{ devices.length }})</span>
+              </div>
+              <div class="count-tab" :class="{ active: statusFilter==='online' }" @click="statusFilter='online'">
+                在线<span class="n">({{ onlineCount }})</span>
+              </div>
+              <div class="count-tab" :class="{ active: statusFilter==='offline' }" @click="statusFilter='offline'">
+                离线<span class="n">({{ offlineCount }})</span>
+              </div>
+              <div class="count-tab" :class="{ active: statusFilter==='outdated' }" @click="statusFilter='outdated'">
+                待升级<span class="n">({{ outdatedCount }})</span>
+              </div>
+            </div>
             <el-table :data="filteredDevices" border stripe style="width:100%" @selection-change="onSelectionChange">
               <el-table-column type="selection" width="45" />
               <el-table-column label="类型" width="70" align="center">
@@ -144,11 +181,9 @@
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="状态" width="90">
+              <el-table-column label="状态" width="86">
                 <template #default="{ row }">
-                  <el-tag :type="row.online ? 'success' : 'info'" size="small">
-                    <span class="dot" :class="row.online ? 'on' : 'off'"></span>{{ row.online ? '在线' : '离线' }}
-                  </el-tag>
+                  <span class="pill" :class="row.online ? 'on' : 'off'">{{ row.online ? '在线' : '离线' }}</span>
                 </template>
               </el-table-column>
               <el-table-column prop="name" label="名称" min-width="140">
@@ -179,15 +214,13 @@
               <el-table-column label="最后心跳" width="110">
                 <template #default="{ row }">{{ ago(row.last_seen) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="330">
+              <el-table-column label="操作" width="300">
                 <template #default="{ row }">
-                  <el-button size="small" @click="openDetail(row)">详情</el-button>
-                  <el-button size="small" type="primary" plain :disabled="!row.online" @click="openHomepage(row)">
-                    进入管理
-                  </el-button>
-                  <el-button size="small" :disabled="!row.online || !isOutdated(row)" @click="upgradeDevice(row)">升级</el-button>
-                  <el-button size="small" :disabled="!row.online" @click="openExec(row)">执行</el-button>
-                  <el-button size="small" type="danger" plain @click="delDevice(row)">移除</el-button>
+                  <button class="act" @click="openHomepage(row)" :disabled="!row.online">进入管理</button>
+                  <button class="act" @click="openDetail(row)">详情</button>
+                  <button class="act" @click="openExec(row)" :disabled="!row.online">执行</button>
+                  <button class="act" @click="upgradeDevice(row)" :disabled="!row.online || !isOutdated(row)">升级</button>
+                  <button class="act danger" @click="delDevice(row)">移除</button>
                 </template>
               </el-table-column>
             </el-table>
@@ -772,8 +805,22 @@ const tokNote = ref('');
 const tokTTL = ref(60);
 
 const onlineCount = computed(() => devices.value.filter(d => d.online).length);
-const alertCount = computed(() => alerts.value.length);
+const offlineCount = computed(() => devices.value.filter(d => !d.online).length);
+const onlineRate = computed(() => (devices.value.length ? Math.round((onlineCount.value / devices.value.length) * 100) : 0));
 const latestVersion = computed(() => latestRelease.value?.version || '');
+const alertCount = computed(() => alerts.value.length);
+const criticalCount = computed(() => alerts.value.filter((a: any) => a.level === 'critical').length);
+// 版本分布：一眼看出有几台跑在旧版本上，比"待升级 N 台"更能说明散布情况
+const versionDist = computed(() => {
+  const m: Record<string, number> = {};
+  for (const d of devices.value) {
+    const v = (d as any).version || '未知';
+    m[v] = (m[v] || 0) + 1;
+  }
+  return Object.entries(m)
+    .map(([v, n]) => ({ v, n }))
+    .sort((a, b) => (a.v === latestVersion.value ? -1 : b.v === latestVersion.value ? 1 : b.n - a.n));
+});
 
 // 版本落后：只有云端有发布版本、设备报了版本号、且两者不同才算。
 // 设备版本为 dev 说明是本地构建，也归入"非发布版"提醒，但不参与一键升级。
@@ -789,6 +836,7 @@ const filteredDevices = computed(() => {
   let list = devices.value;
   if (statusFilter.value === 'online') list = list.filter(d => d.online);
   else if (statusFilter.value === 'offline') list = list.filter(d => !d.online);
+  else if (statusFilter.value === 'outdated') list = list.filter((d: any) => isOutdated(d));
   if (labelFilter.value) {
     list = list.filter(d => d.labels && d.labels[labelFilter.value] !== undefined);
   }
@@ -868,7 +916,7 @@ async function loadAudit() {
     auditTotal.value = a.total ?? audit.value.length;
     // 动作清单从全量取，否则筛过一次之后下拉就只剩筛过的值
     if (!auditAction.value) {
-      auditActions.value = [...new Set((a.entries || []).map((e: any) => e.action).filter(Boolean))].sort();
+      auditActions.value = [...new Set<string>((a.entries || []).map((e: any) => String(e.action || '')).filter(Boolean))].sort();
     }
   } catch { /* ignore */ }
 }
@@ -1199,30 +1247,89 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer); });
 </script>
 
 <style scoped>
-.cloud-console { font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif; }
-.login-wrap { display:flex; align-items:center; justify-content:center; min-height:100vh; background: var(--el-bg-color-page); }
+/* 视觉基准取自爱快云 ICC：页面淡蓝灰底，卡片纯白浮起，
+   表头 12px/#666/#f9f9f9，状态用胶囊标签而不是小圆点。 */
+.cloud-console { font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif; background:#f6f7fd; min-height:100vh; }
+.login-wrap { display:flex; align-items:center; justify-content:center; min-height:100vh; background:#f6f7fd; }
 .login-card { width: 380px; }
 .login-title { font-weight: 600; }
 .muted { color: var(--el-text-color-secondary); font-size: 12px; }
 .small { font-size: 11px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:14px; margin-bottom:20px; }
-.card { cursor:pointer; transition: transform .15s; }
-.card:hover { transform: translateY(-2px); }
-.card .k { color: var(--el-text-color-secondary); font-size: 12px; }
-.card .v { font-size: 24px; font-weight: 600; margin-top: 4px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:10px; }
+.card { cursor:pointer; transition: transform .15s, box-shadow .15s; background:#fff; border:0 !important; border-radius:8px; }
+.card:hover { transform: translateY(-2px); box-shadow:0 4px 14px rgba(23,42,80,.08); }
+.card .k { color: #8c8c8c; font-size: 12px; }
+.card .v { font-size: 24px; font-weight: 600; margin-top: 2px; line-height:1.25; }
+.card .sub { color:#a0a0a0; font-size:11px; margin-top:2px; }
 .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
 .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:middle; }
-.dot.on { background: var(--el-color-success); box-shadow: 0 0 6px rgba(103,194,58,.7); }
-.dot.off { background: var(--el-color-info); }
-.cc-header { display:flex; align-items:center; gap:8px; padding:14px 20px; background: var(--el-bg-color); border-bottom:1px solid var(--el-border-color); position:sticky; top:0; z-index:10; flex-wrap:wrap; }
-.cc-title { font-size:15px; font-weight:600; }
-.cc-main { padding:20px; max-width:1400px; margin:0 auto; }
+.dot.on { background: #1fcb4f; box-shadow: 0 0 6px rgba(31,203,79,.6); }
+.dot.off { background: #b8b8b8; }
+.cc-header { display:flex; align-items:center; gap:10px; padding:0 20px; height:48px; background:#fff; box-shadow:0 4px 10px rgba(0,0,0,.03); position:sticky; top:0; z-index:10; flex-wrap:nowrap; }
+.cc-title { font-size:15px; font-weight:600; display:flex; align-items:center; gap:8px; }
+.cc-main { padding:10px; max-width:1680px; margin:0 auto; }
 .sp { flex:1; }
-.pol-pre { background: var(--el-fill-color-lighter); border:1px solid var(--el-border-color); border-radius:8px; padding:12px; overflow:auto; max-height:420px; font-size:12px; margin:0; }
-.exec-out { background: var(--el-fill-color-lighter); border:1px solid var(--el-border-color); border-radius:8px; padding:12px; overflow:auto; max-height:420px; font-size:12px; margin:0; }
+.pol-pre { background:#f9f9f9; border:0; border-radius:8px; padding:12px; overflow:auto; max-height:420px; font-size:12px; margin:0; }
+.exec-out { background:#f9f9f9; border:0; border-radius:8px; padding:12px; overflow:auto; max-height:420px; font-size:12px; margin:0; }
 .detail-content { padding: 0 4px; }
-.detail-stat { display:flex; flex-direction:column; gap:2px; padding:8px; background: var(--el-fill-color-lighter); border-radius:6px; margin-bottom:8px; }
-.detail-stat .k { color: var(--el-text-color-secondary); font-size:11px; }
+.detail-stat { display:flex; flex-direction:column; gap:2px; padding:8px; background:#f6f7fd; border-radius:6px; margin-bottom:8px; }
+.detail-stat .k { color: #8c8c8c; font-size:11px; }
 .detail-stat .v { font-size:14px; font-weight:600; }
+
+/* 状态胶囊：爱快云用 999px 圆角 + 12px 字 + 淡底深字，
+   比 Element 的实心 tag 更轻，一排看过去不刺眼。 */
+.pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; line-height:18px; white-space:nowrap; }
+.pill.on   { color:#0f9f3c; background:rgba(31,203,79,.12); }
+.pill.off  { color:#8c8c8c; background:rgba(140,140,140,.12); }
+.pill.warn { color:#d46b08; background:rgba(250,173,20,.14); }
+.pill.err  { color:#cf1322; background:rgba(255,77,79,.12); }
+.pill.info { color:#4794eb; background:rgba(71,148,235,.12); }
+
+/* 表格：表头浅灰、12px、500 字重，正文 13px */
+:deep(.el-table th.el-table__cell) {
+  background:#f9f9f9 !important; color:#666 !important;
+  font-size:12px !important; font-weight:500 !important; height:40px; padding:0;
+}
+:deep(.el-table td.el-table__cell) { font-size:13px; padding:8px 0; }
+:deep(.el-table--border), :deep(.el-table--border .el-table__cell) { border-color:#f0f0f5; }
+:deep(.el-table .cell) { padding:0 12px; }
+
+/* 操作列用文字链接，和爱快云一致（远程登录 服务码 重启 都是无底色蓝字） */
+.act { color:#4794eb; font-size:13px; cursor:pointer; background:none; border:0; padding:0; margin-right:10px; }
+.act:hover { text-decoration:underline; }
+.act.danger { color:#f05252; }
+.act:disabled { color:#c8c8c8; cursor:not-allowed; text-decoration:none; }
+
+/* 顶部计数标签：路由(32) 这种"分类+计数"，点击即筛选 */
+.count-tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+.count-tab {
+  padding:4px 12px; border-radius:6px; font-size:13px; cursor:pointer;
+  background:#fff; color:#595959; border:1px solid transparent; transition:all .15s;
+}
+.count-tab:hover { color:#4794eb; }
+.count-tab.active { background:#4794eb; color:#fff; }
+.count-tab .n { opacity:.75; margin-left:2px; }
+
+/* 仪表盘三栏 */
+.dash { display:grid; gap:10px; }
+.dash-3 { grid-template-columns:repeat(3,1fr); }
+.dash-2 { grid-template-columns:2fr 1fr; }
+@media (max-width:1100px){ .dash-3, .dash-2 { grid-template-columns:1fr; } }
+.panel { background:#fff; border-radius:8px; padding:14px 16px; }
+.panel-h { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
+.panel-t { font-size:14px; font-weight:600; color:#262626; }
+.panel-more { font-size:12px; color:#4794eb; cursor:pointer; }
+.stat-line { display:flex; align-items:baseline; gap:8px; }
+.stat-num { font-size:30px; font-weight:600; line-height:1.1; }
+.stat-unit { font-size:12px; color:#8c8c8c; }
+.legend { display:flex; gap:14px; font-size:12px; color:#8c8c8c; margin-top:10px; }
+.legend i { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:5px; }
+.alert-row { display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid #f5f5f8; font-size:13px; }
+.alert-row:last-child { border-bottom:0; }
+.alert-msg { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#434343; }
+.alert-time { color:#a0a0a0; font-size:11px; white-space:nowrap; }
+.bar-wrap { height:8px; background:#f0f2f8; border-radius:999px; overflow:hidden; margin-top:10px; }
+.bar { height:100%; border-radius:999px; transition:width .4s; }
+.empty-hint { color:#bfbfbf; font-size:12px; text-align:center; padding:24px 0; }
 </style>
