@@ -63,6 +63,7 @@
             <span>已选 {{ selectedDevices.length }} 台设备</span>
             <div class="row">
               <el-button size="small" type="warning" @click="batchReboot" :loading="batchLoading">批量重启</el-button>
+              <el-button size="small" type="primary" @click="batchUpgrade" :loading="batchLoading">批量升级</el-button>
               <el-button size="small" @click="selectedDevices=[]">取消选择</el-button>
             </div>
           </div>
@@ -89,6 +90,10 @@
               </el-card>
               <el-card shadow="never" class="card">
                 <div class="k">注册令牌</div><div class="v">{{ tokens.length }}</div>
+              </el-card>
+              <el-card shadow="never" class="card" @click="activeTab='rel'">
+                <div class="k">待升级</div>
+                <div class="v" :style="{color: outdatedCount ? 'var(--el-color-warning)' : 'var(--el-color-success)'}">{{ outdatedCount }}</div>
               </el-card>
             </div>
             <!-- 设备健康概览 -->
@@ -149,17 +154,33 @@
                 </template>
               </el-table-column>
               <el-table-column prop="model" label="型号" width="120" />
-              <el-table-column prop="version" label="版本" width="100" />
+              <el-table-column label="版本" width="130">
+                <template #default="{ row }">
+                  <span>{{ row.version || '—' }}</span>
+                  <el-tag v-if="isOutdated(row)" type="warning" size="small" effect="plain" style="margin-left:4px">可升级</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="标签" width="150">
+                <template #default="{ row }">
+                  <template v-if="row.labels && Object.keys(row.labels).length">
+                    <el-tag v-for="(v, k) in row.labels" :key="k" size="small" effect="plain" style="margin:0 3px 3px 0">
+                      {{ k }}={{ v }}
+                    </el-tag>
+                  </template>
+                  <span v-else class="muted">—</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="remote_ip" label="远端 IP" width="140" />
               <el-table-column label="最后心跳" width="110">
                 <template #default="{ row }">{{ ago(row.last_seen) }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="260">
+              <el-table-column label="操作" width="330">
                 <template #default="{ row }">
                   <el-button size="small" @click="openDetail(row)">详情</el-button>
                   <el-button size="small" type="primary" plain :disabled="!row.online" @click="openHomepage(row)">
                     进入管理
                   </el-button>
+                  <el-button size="small" :disabled="!row.online || !isOutdated(row)" @click="upgradeDevice(row)">升级</el-button>
                   <el-button size="small" :disabled="!row.online" @click="openExec(row)">执行</el-button>
                   <el-button size="small" type="danger" plain @click="delDevice(row)">移除</el-button>
                 </template>
@@ -168,6 +189,78 @@
             <p v-if="!filteredDevices.length" class="muted" style="margin-top:12px">
               {{ devices.length ? '没有匹配的设备' : '还没有设备。先在「注册令牌」生成一个令牌，然后在路由终端上注册。' }}
             </p>
+          </el-tab-pane>
+
+          <el-tab-pane label="版本发布" name="rel">
+            <el-card v-if="latestRelease" shadow="never" style="margin-bottom:16px">
+              <template #header>
+                <div class="row" style="justify-content:space-between">
+                  <span style="font-weight:600">当前发布版本</span>
+                  <el-button size="small" @click="loadRelease" :loading="relLoading">重新读取</el-button>
+                </div>
+              </template>
+              <div class="cards" style="margin:0">
+                <div class="card" style="cursor:default">
+                  <div class="k">版本</div><div class="v" style="font-size:20px">{{ latestRelease.version }}</div>
+                </div>
+                <div class="card" style="cursor:default">
+                  <div class="k">大小</div><div class="v" style="font-size:20px">{{ formatBytes(latestRelease.size) }}</div>
+                </div>
+                <div class="card" style="cursor:default">
+                  <div class="k">发布时间</div><div class="v" style="font-size:14px">{{ fmtTime(latestRelease.updated_at) }}</div>
+                </div>
+                <div class="card" style="cursor:default">
+                  <div class="k">待升级</div>
+                  <div class="v" :style="{color: outdatedCount ? 'var(--el-color-warning)' : 'var(--el-color-success)'}">{{ outdatedCount }}</div>
+                </div>
+              </div>
+              <div v-if="latestRelease.sha256" class="muted small" style="margin-top:10px;word-break:break-all">
+                SHA256 {{ latestRelease.sha256 }}
+              </div>
+              <div v-if="latestRelease.notes" class="muted small" style="margin-top:6px;white-space:pre-wrap">{{ latestRelease.notes }}</div>
+            </el-card>
+            <el-alert v-else type="info" :closable="false" show-icon style="margin-bottom:16px"
+              title="云端还没有配置发布版本"
+              description="在云端发布目录放置 mgmtd 二进制与 latest.json 后，这里会显示版本信息，并可对落后的设备一键升级。" />
+
+            <div class="row" style="justify-content:space-between;margin-bottom:12px">
+              <span class="muted">
+                共 {{ devices.length }} 台，{{ devices.length - outdatedCount }} 台已是最新，{{ outdatedCount }} 台待升级
+              </span>
+              <el-button type="primary" :disabled="!outdatedCount || batchLoading" @click="upgradeAllOutdated" :loading="batchLoading">
+                升级所有落后设备
+              </el-button>
+            </div>
+            <el-table :data="devices" border stripe style="width:100%">
+              <el-table-column label="设备" min-width="160">
+                <template #default="{ row }">
+                  <b>{{ row.name }}</b>
+                  <div class="muted small">{{ row.id }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? '在线' : '离线' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="当前版本" width="140">
+                <template #default="{ row }">{{ row.version || '—' }}</template>
+              </el-table-column>
+              <el-table-column label="对比" width="120">
+                <template #default="{ row }">
+                  <el-tag v-if="isOutdated(row)" type="warning" size="small" effect="plain">落后</el-tag>
+                  <el-tag v-else type="success" size="small" effect="plain">最新</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="最后心跳" width="120">
+                <template #default="{ row }">{{ ago(row.last_seen) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="120">
+                <template #default="{ row }">
+                  <el-button size="small" :disabled="!row.online || !isOutdated(row)" @click="upgradeDevice(row)">升级</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
           </el-tab-pane>
 
           <el-tab-pane label="注册令牌" name="tok">
@@ -430,6 +523,10 @@ const rebootLoading = ref(false);
 const upgradeLoading = ref(false);
 const batchLoading = ref(false);
 
+// 最新发布版本。设备表要拿它和每台的 version 比，才知道谁落后。
+const latestRelease = ref<any>(null);
+const relLoading = ref(false);
+
 // exec
 const execDev = ref<any>(null);
 const execPath = ref('/api/v1/system/info');
@@ -465,6 +562,17 @@ const tokTTL = ref(60);
 
 const onlineCount = computed(() => devices.value.filter(d => d.online).length);
 const alertCount = computed(() => alerts.value.length);
+const latestVersion = computed(() => latestRelease.value?.version || '');
+
+// 版本落后：只有云端有发布版本、设备报了版本号、且两者不同才算。
+// 设备版本为 dev 说明是本地构建，也归入"非发布版"提醒，但不参与一键升级。
+function isOutdated(d: any) {
+  const lv = latestVersion.value;
+  if (!lv || !d.version) return false;
+  return d.version !== lv;
+}
+const outdatedDevices = computed(() => devices.value.filter(isOutdated));
+const outdatedCount = computed(() => outdatedDevices.value.length);
 
 const filteredDevices = computed(() => {
   let list = devices.value;
@@ -517,6 +625,19 @@ async function refreshAll() {
     await loadAlerts();
   } catch (e: any) { ElMessage.error(e?.message || '刷新失败'); }
   finally { refreshing.value = false; }
+  // 版本信息独立加载：没配发布目录时 404 是正常的，
+  // 不能让它把整页刷新拖成"刷新失败"。
+  loadRelease();
+}
+
+async function loadRelease() {
+  relLoading.value = true;
+  try {
+    const r = await apiCall('/cloud/v1/releases/latest');
+    latestRelease.value = r?.release || null;
+  } catch {
+    latestRelease.value = null;
+  } finally { relLoading.value = false; }
 }
 
 async function loadAudit() {
@@ -694,6 +815,60 @@ async function batchReboot() {
   batchLoading.value = false;
   ElMessage.success('重启完成：成功 ' + ok + '，失败 ' + fail);
   selectedDevices.value = [];
+}
+
+// 批量升级走逐台下发，不并发：设备升级会重启服务、抢下行带宽，
+// 同时推十台既压中心也压链路，串行还能把失败的原因记清楚。
+async function batchUpgrade() {
+  const list = selectedDevices.value.filter((d: any) => d.online);
+  if (!list.length) { ElMessage.warning('选中的设备都不在线'); return; }
+  const ver = latestVersion.value ? '到 ' + latestVersion.value + ' ' : '到最新版本 ';
+  try {
+    await ElMessageBox.confirm(
+      '确认把 ' + list.length + ' 台设备升级' + ver + '？\n升级期间各自断连，串行执行。',
+      '批量升级', { type: 'warning', confirmButtonText: '开始升级' }
+    );
+  } catch { return; }
+  batchLoading.value = true;
+  let ok = 0; const fails: string[] = [];
+  for (const dev of list) {
+    try {
+      await apiCall('/cloud/v1/devices/' + dev.id + '/upgrade', {
+        method: 'POST', body: JSON.stringify({ confirm: dev.name }),
+      });
+      ok++;
+    } catch (e: any) { fails.push(dev.name + '：' + (e?.message || '失败')); }
+  }
+  batchLoading.value = false;
+  if (fails.length) ElMessage.warning('升级完成：成功 ' + ok + '，失败 ' + fails.length + '（' + fails[0] + '）');
+  else ElMessage.success('已下发升级：' + ok + ' 台');
+  selectedDevices.value = [];
+  setTimeout(refreshAll, 3000);
+}
+
+async function upgradeAllOutdated() {
+  const list = outdatedDevices.value.filter((d: any) => d.online && d.version !== 'dev');
+  if (!list.length) { ElMessage.info('没有可升级的在线设备'); return; }
+  try {
+    await ElMessageBox.confirm(
+      '有 ' + list.length + ' 台设备停留在旧版本，全部升级到 ' + latestVersion.value + '？',
+      '升级所有落后设备', { type: 'warning', confirmButtonText: '全部升级' }
+    );
+  } catch { return; }
+  batchLoading.value = true;
+  let ok = 0; const fails: string[] = [];
+  for (const dev of list) {
+    try {
+      await apiCall('/cloud/v1/devices/' + dev.id + '/upgrade', {
+        method: 'POST', body: JSON.stringify({ confirm: dev.name }),
+      });
+      ok++;
+    } catch (e: any) { fails.push(dev.name + '：' + (e?.message || '失败')); }
+  }
+  batchLoading.value = false;
+  if (fails.length) ElMessage.warning('成功 ' + ok + '，失败 ' + fails.length);
+  else ElMessage.success('已下发升级：' + ok + ' 台');
+  setTimeout(refreshAll, 3000);
 }
 
 function fmtTime(ts: number) { if (!ts) return '—'; return new Date(ts * 1000).toLocaleString('zh-CN', { hour12:false }); }
