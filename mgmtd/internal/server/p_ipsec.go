@@ -49,10 +49,28 @@ func (s *Server) handleGetIPsec(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetIPsec(w http.ResponseWriter, r *http.Request) {
-	var incoming []ipsec.Conn
-	if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+	// Same absent-means-enabled rule as the GRE endpoint: a Conn's Enabled is a
+	// plain bool, so omitting the field would silently store the connection
+	// disabled and apply would write it out of the config file.
+	var raws []json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raws); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid json: " + err.Error()})
 		return
+	}
+	incoming := make([]ipsec.Conn, 0, len(raws))
+	for i, raw := range raws {
+		var c ipsec.Conn
+		if err := json.Unmarshal(raw, &c); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "conns[" + strconv.Itoa(i) + "]: " + err.Error()})
+			return
+		}
+		var probe struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.Unmarshal(raw, &probe); err == nil && probe.Enabled == nil {
+			c.Enabled = true
+		}
+		incoming = append(incoming, c)
 	}
 	// A GET returns the PSK as "********"; if that comes back in a PUT the
 	// caller did not change the secret and we must keep the stored one.

@@ -132,16 +132,54 @@ GRE 接口名上限 15 字符。第一版是截断生成的，结果 `branch-a` 
 
 ## 验证到哪一步了
 
-GRE：
+GRE：**也在真实数据路径上跑通了**（对端是网络命名空间里的内核对端）
 
 ```
 ✅ 创建、查询、删除都对真实内核生效
-   ip link add gre-e2e type gre ...
-   → 1217: gre-e2e@NONE: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1476
-           link/gre 10.100.1.18 peer 10.100.1.110
+   gre-e2e@NONE: <POINTOPOINT,UP,LOWER_UP> mtu 1476
+   link/gre 10.99.1.2 peer 10.99.1.1   inet 10.30.1.1/30
+✅ 隧道内地址互通
+   ping 10.30.1.1 → 10.30.1.2  2/2, 0% 丢包
+✅ 跨私有网段双向流量
+   ping 10.40.1.1 → 10.40.2.1  3/3, 0% 丢包
+   ping 10.40.2.1 → 10.40.1.1  3/3, 0% 丢包
+✅ tcpdump 抓到实际封装
+   IP 10.99.1.2 > 10.99.1.1: GREv0, length 72
+✅ 计数器增长  RX 728 bytes/9 pkts · TX 1928 bytes/20 pkts
 ✅ 三站点 mesh 一条命令建出 2 条隧道 + 3 条路由
-❌ 与真实对端建立连接后跑流量 —— 需要一个真实对端
 ```
+
+复现脚本：`scripts/gre-e2e.sh`（需要 root）。用 netns 做对端是可行的，因为 GRE
+不像 IPsec 需要两端都跑守护进程——内核原生支持，netns 有完整路由表，是个忠实对端。
+这样就不用改生产路由器。
+
+### 建隧道时踩到的两个真 bug
+
+**省略 `enabled` 等于禁用**。`Tunnel.Enabled` 是普通 bool，JSON 里没有这个字段就
+解码成 false，`Commands()` 于是返回 `ip link del`——想建隧道，实际执行的是删链路。
+传个名字和対端地址（最自然的写法）什么都建不出来，而且没有任何报错。
+
+修法是在 API 入口用 `json.RawMessage` 二次解析，把"字段缺失"和"显式 false"区分开：
+缺失视为启用，显式 false 仍然保留（那是停用隧道的方式，不能不认）。
+
+**`applied` 计数撒谎**。`applied++` 无条件递增，disabled 的隧道走的是删链路分支，
+一条接口没建也计入。于是 `{"applied":1}` 回答的是"我走了几条定义"而不是"现在有几条
+隧道是 up 的"——而这两个数在出问题时恰好不一样。
+
+修成 applied / disabled 分开报。判据也不一样了：`applied` 要等于启用数，
+`disabled` 要等于你明确停用的数。
+
+两个 bug 都有回归测试：`internal/server/tunnel_enabled_default_test.go`。
+
+### netns 测试环境的坑
+
+**Tailscale 抢路由**。`ip route get 10.40.2.1 from 10.40.1.1` 返回
+`dev tailscale0 table 52`——Tailscale 的 ip rule 把若干私有网段指向 table 52，
+优先级高于 main。测试网段落进去，包从 tailscale0 走了，现象是"隧道建好、隧道内
+地址能 ping、私有网段不通"，看起来像 GRE 路由有问题。
+
+修法：`ip rule add to 10.40.2.0/24 lookup main priority 5`。
+先查 `ip route get`，别先怀疑隧道。
 
 IPsec：**已在两台真机上跑通全程**（10.100.1.18 ↔ 10.100.1.15）
 
@@ -189,7 +227,8 @@ pkcs11 ...` 加一串 `swanctl --xxx` 用法行，那不是参数错误，是连
 
 ### 还没做的
 
-GRE 与真实对端跑流量：需要一个愿意改配置的对端（比如 10.100.1.110）。
-IPsec 这边已经证明机制是通的，GRE 是同一套编排逻辑，所以风险主要在“对端怎么配”
-而不在“我们生成得对不对”。
+没有剩下的了。GRE 和 IPsec 都在真实数据路径上验证过，mesh 编排层有内核证据和浏览器证据。
+
+真机联调（把一条隧道连到实体的第二台路由器上）还没做，但那验证的是
+"对端怎么配"，不是"我们生成得对不对"——两个复现脚本已经把后者钉住了。
 
