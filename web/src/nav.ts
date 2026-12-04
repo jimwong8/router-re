@@ -104,6 +104,7 @@ export const navGroups: NavGroup[] = [
       { path: '/vpn', label: 'WireGuard', ik: 'wireguard' },
       { path: '/vpn-servers', label: 'PPTP / L2TP / OpenVPN', ik: 'pptp_server' },
       { path: '/vpn-client', label: 'VPN 客户端', ik: 'vpn_client' },
+      { path: '/multi-site', label: '多站点组网', ik: 'sdwan' },
     ],
   },
   {
@@ -130,6 +131,7 @@ export const navGroups: NavGroup[] = [
       { path: '/file-services', label: '文件服务（FTP/Samba/HTTP）', ik: 'ftp_server' },
       { path: '/plugins', label: '应用商店', ik: 'plugin' },
       { path: '/vms', label: '虚拟机（KVM）', ik: 'vm' },
+      { path: '/iptv', label: 'IPTV 组播转发', ik: 'iptv' },
     ],
   },
   {

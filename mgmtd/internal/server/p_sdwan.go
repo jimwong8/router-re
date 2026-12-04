@@ -126,7 +126,10 @@ func (s *Server) handleMeshApply(w http.ResponseWriter, r *http.Request) {
 		// Routes over the tunnels: without them only the tunnel endpoints are
 		// reachable, which looks like "the VPN works but nothing replies".
 		for _, rt := range plan.Routes {
-			if _, err := s.greRunner.Run("ip", "route", "replace", rt.Destination, "dev", rt.Device); err != nil {
+			// proto static tags the route as ours: `ip route` then shows where
+			// it came from, and a cleanup can remove exactly these instead of
+			// guessing by destination.
+			if _, err := s.greRunner.Run("ip", "route", "replace", rt.Destination, "dev", rt.Device, "proto", "static"); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
 					"ok": false, "transport": "gre", "error": "route " + rt.Destination + ": " + err.Error(),
 				})
