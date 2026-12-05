@@ -504,6 +504,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/interfaces/config", s.auth(s.handleGetInterfacesConfig))
 	s.mux.HandleFunc("POST /api/v1/interfaces/config", s.auth(s.auditWrap("iface.config.set", s.handleSetInterfacesConfig)))
 	s.mux.HandleFunc("GET /api/v1/route/static", s.auth(s.handleGetStaticRoutes))
+	s.mux.HandleFunc("GET /api/v1/route/current", s.auth(s.handleGetCurrentRoutes))
 	s.mux.HandleFunc("POST /api/v1/route/static", s.auth(s.auditWrap("route.static.set", s.handleSetStaticRoutes)))
 	s.mux.HandleFunc("GET /api/v1/audit/events", s.auth(s.handleGetAuditEvents))
 	s.mux.HandleFunc("GET /api/v1/wan/status", s.auth(s.handleWANStatus))
@@ -5507,4 +5508,44 @@ func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, msg := htb.Apply(execx.DefaultRunner{}, cfg)
 	writeJSON(w, 200, map[string]interface{}{"applied": ok, "detail": msg})
+}
+
+// handleGetCurrentRoutes 返回系统当前生效的路由表（只读）。
+//
+// 和 /api/v1/route/static 的区别：那个是"用户配置了哪些静态路由"，
+// 这个读的是内核里此刻真实存在的。页面上必须分开显示——把"我配了两条"
+// 和"系统里有七条"混成一个列表，用户就分不清哪条是自己加的、哪条是
+// 内核自己生成的（直连网段、ppp 对端等）。
+func (s *Server) handleGetCurrentRoutes(w http.ResponseWriter, r *http.Request) {
+	out, err := exec.Command("ip", "-json", "route", "show").Output()
+	if err != nil {
+		writeJSON(w, 500, errBody(10140, "route read failed", err.Error()))
+		return
+	}
+	var items []struct {
+		Dst      string `json:"dst"`
+		Gateway  string `json:"gateway"`
+		Dev      string `json:"dev"`
+		Protocol string `json:"protocol"`
+		Scope    string `json:"scope"`
+		Prefsrc  string `json:"prefsrc"`
+		Metric   int    `json:"metric"`
+	}
+	if err := json.Unmarshal(out, &items); err != nil {
+		writeJSON(w, 500, errBody(10141, "route parse failed", err.Error()))
+		return
+	}
+	rows := make([]map[string]interface{}, 0, len(items))
+	for _, it := range items {
+		rows = append(rows, map[string]interface{}{
+			"dst":      it.Dst,
+			"gateway":  it.Gateway,
+			"dev":      it.Dev,
+			"protocol": it.Protocol,
+			"scope":    it.Scope,
+			"prefsrc":  it.Prefsrc,
+			"metric":   it.Metric,
+		})
+	}
+	writeJSON(w, 200, map[string]interface{}{"routes": rows, "count": len(rows)})
 }
