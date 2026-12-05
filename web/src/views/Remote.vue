@@ -275,7 +275,7 @@
 import PresetInput from '../components/PresetInput.vue';
 import { BROADCASTS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, onMounted, onBeforeUnmount } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 interface Access {
@@ -476,10 +476,16 @@ async function applyFrp() {
 async function stopFrp() {
   frpStopping.value = true;
   try {
+    await ElMessageBox.confirm(
+      '停止 FRP 会断开通过它建立的内网穿透通道。如果正靠这个通道远程管理，你将失去连接。',
+      '确认停止 FRP',
+      { confirmButtonText: '停止', cancelButtonText: '取消', type: 'warning' },
+    );
     await api.post('/api/v1/frp/stop');
     ElMessage.success('FRP 已停止');
     frpStatus.value = { running: false };
   } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return;
     showError(e);
   } finally {
     frpStopping.value = false;

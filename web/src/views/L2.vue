@@ -82,7 +82,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 const vlans = ref<any[]>([]);
@@ -140,10 +140,16 @@ async function addVlan() {
 
 async function delVlan(name: string) {
   try {
+    await ElMessageBox.confirm(
+      `删除 VLAN "${name}"。挂在这个 VLAN 上的接口和地址会一起失效。`,
+      '确认删除 VLAN',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
     await api.delete(`/api/v1/vlan/${encodeURIComponent(name)}`);
     ElMessage.success('已删除');
     await loadVlans();
   } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return;
     const msg = e?.response?.data?.detail || e?.response?.data?.message || e.message || '删除失败';
     vlanError.value = msg;
     ElMessage.error(msg);
@@ -183,10 +189,16 @@ async function addBridge() {
 
 async function delBridge(name: string) {
   try {
+    await ElMessageBox.confirm(
+      `删除网桥 "${name}"。桥上的所有成员接口会失去二层连通，管理口如果在这个桥上就断开了。`,
+      '确认删除网桥',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
     await api.delete(`/api/v1/bridge/${encodeURIComponent(name)}`);
     ElMessage.success('已删除');
     await loadBridges();
   } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return;
     const msg = e?.response?.data?.detail || e?.response?.data?.message || e.message || '删除失败';
     bridgeError.value = msg;
     ElMessage.error(msg);

@@ -19,6 +19,15 @@
       style="margin-bottom: 12px"
     />
 
+    <el-alert
+      v-if="failedParts.length && !loadError"
+      type="warning"
+      show-icon
+      :closable="true"
+      style="margin-bottom: 12px"
+      :title="`部分数据未取到：${failedParts.join('、')}（下方对应区域显示的是空值，不代表真实状态）`"
+    />
+
     <!-- 概览卡片 -->
     <el-row :gutter="16" class="stat-row">
       <el-col :span="4">
@@ -154,6 +163,13 @@ const memAvail = ref(0);
 const memTotal = ref(0);
 const osVersion = ref('-');
 const loadError = ref('');
+// 子模块各自失败时不该整页报错，但也不能静默显示 0——
+// 那样用户会以为"接口没了"，而不是"这次没取到"。
+const failedParts = ref<string[]>([]);
+// 5 秒定时刷新会反复失败，不加去重会堆出"接口列表、接口列表、接口列表…"
+function markFailed(name: string) {
+  if (!failedParts.value.includes(name)) failedParts.value.push(name);
+}
 const loading = ref(false);
 const systemOnline = ref(true);
 
@@ -249,21 +265,21 @@ async function loadStats() {
     lastRx = s.rx_bytes || 0;
     lastTx = s.tx_bytes || 0;
     lastTs = now;
-  } catch { /* ignore */ }
+  } catch { markFailed('接口列表'); }
 }
 
 async function loadInterfaces() {
   try {
     const ifs = await api.get('/api/v1/interfaces');
     interfaces.value = ifs.data.interfaces || [];
-  } catch { /* ignore */ }
+  } catch { markFailed('终端列表'); }
 }
 
 async function loadClients() {
   try {
     const r = await api.get('/api/v1/clients');
     clientCount.value = (r.data.clients || r.data || []).length || 0;
-  } catch { /* ignore */ }
+  } catch { markFailed('WAN 状态'); }
 }
 
 async function loadWan() {
@@ -271,12 +287,13 @@ async function loadWan() {
   try {
     const r = await api.get('/api/v1/wan/status');
     wanStatus.value = r.data.status || [];
-  } catch { /* ignore */ }
+  } catch { markFailed('WAN 明细'); }
   finally { wanLoading.value = false; }
 }
 
 async function loadAll() {
   loading.value = true;
+  failedParts.value = [];
   await Promise.all([loadSystem(), loadStats(), loadInterfaces(), loadClients(), loadWan()]);
   loading.value = false;
 }

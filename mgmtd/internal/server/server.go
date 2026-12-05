@@ -275,6 +275,9 @@ func New(cfg Config) *Server {
 	// Start the background stats collector: sample every 30s, run until
 	// process exit. Sleep inside the goroutine so it never blocks requests.
 	go s.collectStatsLoop()
+	// 接口速率需要秒级采样。以前只在有人请求时才采，"速率"实际是
+	// "距上次查看这段时间的平均"，十分钟没打开页面就显示十分钟均值。
+	go s.trafficSamplerLoop()
 	// Audit logger: MGM_AUDIT_LOG env or default; degrade to ./audit.jsonl
 	// if the default dir cannot be created (never fail startup for logging).
 	auditPath := os.Getenv("MGM_AUDIT_LOG")
@@ -3085,6 +3088,34 @@ func (s *Server) collectStatsLoop() {
 				}
 			}
 		}
+	}
+}
+
+// trafficSamplerLoop 每 3 秒推进一帧接口计数器，让"实时速率"真的接近实时。
+//
+// 采样放在后台的意义：读 /proc/net/dev 是微秒级开销，但只有当两次采样
+// 间隔稳定时，差出来的速率才有意义。按需采样会让间隔等于"用户多久没看"，
+// 长间隔下显示的是一段长时间的平均值，看起来像网络突然变慢或变快。
+func (s *Server) trafficSamplerLoop() {
+	const interval = 3 * time.Second
+	// 先采一帧建立基线，否则打开流量页的第一屏全是 0。
+	if _, _, err := s.sampleTrafficRates(); err != nil {
+		log.Printf("traffic sampler: initial sample failed: %v", err)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	fails := 0
+	for range ticker.C {
+		if _, _, err := s.sampleTrafficRates(); err != nil {
+			fails++
+			//  counters 读不到通常意味着系统层面出了问题，但每 3 秒刷屏
+			// 会把真正有用的日志淹掉，所以只在第 1 次和每 100 次记一条。
+			if fails == 1 || fails%100 == 0 {
+				log.Printf("traffic sampler: sample failed (%d consecutive): %v", fails, err)
+			}
+			continue
+		}
+		fails = 0
 	}
 }
 

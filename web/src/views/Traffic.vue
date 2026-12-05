@@ -6,7 +6,13 @@
           <span>流量统计</span>
           <div style="display:flex; align-items:center; gap:12px">
             <span style="font-size:12px; color:#888">
-              每 3 秒自动刷新<template v-if="elapsedSec > 0">（采样间隔 {{ elapsedSec.toFixed(2) }}s）</template>
+              每 3 秒自动刷新
+              <template v-if="elapsedSec > 0">
+                · 采样间隔 {{ elapsedSec.toFixed(1) }}s
+                <!-- 后端是 3 秒一采；间隔明显变大说明采样器没在跑，
+                     此时数字是"这段时间的平均"，不提示会被当成实时速率 -->
+                <span v-if="elapsedSec > 8" style="color:#e6a23c">（偏大，速率为这段时间的平均值）</span>
+              </template>
             </span>
             <el-button size="small" :loading="loading" @click="loadRates">刷新</el-button>
           </div>

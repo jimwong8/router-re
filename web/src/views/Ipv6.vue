@@ -199,7 +199,7 @@
 import PresetInput from '../components/PresetInput.vue';
 import { IFACES } from '../utils/presets';
 import { ref, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 const addrs = ref<any[]>([]);
@@ -328,10 +328,16 @@ async function addAddr() {
 
 async function delAddr(row: any) {
   try {
+    await ElMessageBox.confirm(
+      `删除 ${row.iface} 上的 ${row.addr}/${row.prefix_len}。如果这是当前管理地址，你会立刻断开。`,
+      '确认删除地址',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
     await api.delete('/api/v1/ipv6/addresses', { data: { iface: row.iface, addr: row.addr, prefix_len: row.prefix_len } });
     ElMessage.success('已删除');
     await loadAddrs();
   } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return;
     const msg = e?.response?.data?.message || e?.response?.data?.detail || e.message || '删除失败';
     addrError.value = msg;
     ElMessage.error(msg);

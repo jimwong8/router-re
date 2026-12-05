@@ -60,7 +60,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 
 interface DiagSection {
@@ -125,6 +125,9 @@ async function loadReport() {
     loading.value = false;
   }
 }
+
+// 诊断只要 78ms，进去就自动出报告；空白页会让人以为功能坏了。
+onMounted(() => { loadReport(); });
 
 async function exportText() {
   if (!report.value) return;
