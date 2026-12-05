@@ -82,6 +82,9 @@ cp -a "${REMOTE_BIN}" "\$BACKUP"
 chmod +x "\${TMP}"
 mv -f "\${TMP}" "${REMOTE_BIN}"
 rm -f "\${TMP}.gz"
+# 备份只留最近 10 个。每次部署都留一个的话，几十次之后磁盘就满了
+# （实测 43 个备份占了 948MB）。只删 .bak-*，绝不动本体。
+ls -1t ${REMOTE_BIN}.bak-* 2>/dev/null | tail -n +11 | while read -r old; do rm -f "\$old"; done
 systemctl restart router-re-mgmtd.service
 sleep 6
 if ! systemctl is-active --quiet router-re-mgmtd.service; then

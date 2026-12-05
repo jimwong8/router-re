@@ -169,7 +169,13 @@ async function saveConfig() {
   try {
     const res = await api.post('/api/v1/portal/config', { ...cfg });
     Object.assign(cfg, res.data || {});
-    ElMessage.success('设置已保存');
+    if (res.data?.applied === false) {
+      // 配置存下来了，但认证页服务没起起来（端口被占之类）。
+      // 这种情况下说"设置已保存"会让人以为认证页已经能用了。
+      ElMessage.error(`设置已保存，但认证页服务未启动：${res.data?.error || '未知原因'}`);
+    } else {
+      ElMessage.success(cfg.enabled ? '设置已保存，认证页已启动' : '设置已保存，认证页已关闭');
+    }
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
