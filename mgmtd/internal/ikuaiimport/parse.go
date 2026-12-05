@@ -300,7 +300,7 @@ func parseInsert(s string) (table string, vals []string, ok bool) {
 	return table, vals, true
 }
 
-// splitValues 解析 (a,b,'c''d',NULL) 里的每一项。
+// splitValues 解析 (a,b,'c”d',NULL) 里的每一项。
 //
 // SQLite 的字符串用单引号，内部单引号写成两个单引号。
 // 不能简单按逗号 split：字符串里可以有逗号和括号。

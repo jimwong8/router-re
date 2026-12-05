@@ -37,14 +37,14 @@ type Plan struct {
 // DHCPPlan 对应一条 dhcp_server 记录。
 type DHCPPlan struct {
 	SourceID    int      `json:"source_id"`
-	Interface   string   `json:"interface"`    // iKuai 的接口名（如 lan1）
-	RangeStart  string   `json:"range_start"`  // 从 addr_pool 拆出
-	RangeEnd    string   `json:"range_end"`    //
+	Interface   string   `json:"interface"`   // iKuai 的接口名（如 lan1）
+	RangeStart  string   `json:"range_start"` // 从 addr_pool 拆出
+	RangeEnd    string   `json:"range_end"`   //
 	Netmask     string   `json:"netmask"`
 	Gateway     string   `json:"gateway"`
 	DNS         []string `json:"dns,omitempty"`
 	Domain      string   `json:"domain,omitempty"`
-	LeaseTime   string   `json:"lease_time"`   // 转成 dnsmasq 能吃的形式
+	LeaseTime   string   `json:"lease_time"` // 转成 dnsmasq 能吃的形式
 	Enabled     bool     `json:"enabled"`
 	Comment     string   `json:"comment,omitempty"`
 	BlockedHere string   `json:"blocked_here,omitempty"` // 不能直接用的原因

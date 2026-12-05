@@ -50,9 +50,14 @@ func TestReplaceListRejectsMissingField(t *testing.T) {
 				t.Fatalf("%s %s: body=%s 不应返回 200（会静默清空配置），实际 200: %s",
 					c.name, c.action, body, rr.Body.String())
 			}
-			if !strings.Contains(rr.Body.String(), "10099") && !strings.Contains(rr.Body.String(), "missing list field") {
-				t.Fatalf("%s %s: body=%s 应返回 10099 missing list field，实际 %d: %s",
-					c.name, c.action, body, rr.Code, rr.Body.String())
+			// 10099 是 handler 自己判的"缺 list 字段"；空对象守卫返回的 code
+			// 会随重编号变化（当前 10528），所以这里判语义而不是判数字。
+			respBody := rr.Body.String()
+			if !strings.Contains(respBody, "10099") &&
+				!strings.Contains(respBody, "missing list field") &&
+				!strings.Contains(respBody, "empty request body") {
+				t.Fatalf("%s %s: body=%s 应说明缺少必需字段（10099 / empty request body），实际 %d: %s",
+					c.name, c.action, body, rr.Code, respBody)
 			}
 		}
 	}

@@ -47,6 +47,7 @@ type Config struct {
 //   - dhcp-range=<start>,<end>,<netmask>,<leasetime>：地址池
 //   - dhcp-option=3,<gateway>：网关
 //   - dhcp-option=6,<dns1>,<dns2>,...：DNS
+//
 // RenderDnsmasq 是包级入口，等价于 Config 转 ServerConfig 后渲染。
 //
 // 保留它是因为 Config 和 ServerConfig 字段几乎相同，而历史调用方用 Config。

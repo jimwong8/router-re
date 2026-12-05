@@ -64,8 +64,8 @@ func TestChannelValidate(t *testing.T) {
 	bad := []Channel{
 		{Name: "", Group: "239.1.1.1:5000"},
 		{Name: "a/b", Group: "239.1.1.1:5000"},
-		{Name: "ok", Group: "10.0.0.1:5000"},   // not multicast
-		{Name: "ok", Group: "239.1.1.1"},       // no port
+		{Name: "ok", Group: "10.0.0.1:5000"}, // not multicast
+		{Name: "ok", Group: "239.1.1.1"},     // no port
 		{Name: "ok", Group: "notanip:5000"},
 		{Name: "ok", Group: "239.1.1.1:5000", Iface: "eth0/x"},
 	}

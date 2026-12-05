@@ -12,12 +12,12 @@ func TestMatchErrorIP_PrefixSegment(t *testing.T) {
 		addr string
 		hit  bool
 	}{
-		{"10.248.130.77", true},   // 段内任意
+		{"10.248.130.77", true}, // 段内任意
 		{"10.248.130.1", true},
 		{"172.33.178.99", true},
-		{"10.248.131.1", false},   // 相邻段不算
-		{"10.248.13.5", false},    // 前缀相同但不是同一段——直接 HasPrefix 会误命中
-		{"10.248.1300.5", false},  // 非法地址，解析失败即不匹配
+		{"10.248.131.1", false},  // 相邻段不算
+		{"10.248.13.5", false},   // 前缀相同但不是同一段——直接 HasPrefix 会误命中
+		{"10.248.1300.5", false}, // 非法地址，解析失败即不匹配
 	}
 
 	for _, c := range cases {

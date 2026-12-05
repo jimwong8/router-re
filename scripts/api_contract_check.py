@@ -68,13 +68,21 @@ METHOD_RE = re.compile(r"^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+", re.I)
 
 
 def collect_registered() -> set[str]:
-    if not SERVER.exists():
-        sys.exit(f"找不到 {SERVER}")
-    text = SERVER.read_text(encoding="utf-8")
+    # 路由分散在 server.go 和各模块文件里（p_iptv.go、p_sdwan.go、p_gretun.go、
+    # p_ipsec.go…）。只读 server.go 会把 p_*.go 里注册的路径全判成"未注册"，
+    # 实测一次报了 11 个假问题（iptv 2 个 + sdwan/gre/ipsec 9 个）——
+    # 真去"修"就会把好好的功能删掉。扫描整个 server 包。
+    files = sorted(SERVER.parent.glob("*.go"))
+    if not files:
+        sys.exit(f"找不到 {SERVER.parent} 下的 Go 文件")
     out = set()
-    for m in REG_RE.finditer(text):
-        raw = METHOD_RE.sub("", m.group(1).strip())
-        out.add(normalize(raw))
+    for f in files:
+        if f.name.endswith("_test.go"):
+            continue
+        text = f.read_text(encoding="utf-8")
+        for m in REG_RE.finditer(text):
+            raw = METHOD_RE.sub("", m.group(1).strip())
+            out.add(normalize(raw))
     return out
 
 

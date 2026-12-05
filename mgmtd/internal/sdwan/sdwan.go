@@ -52,10 +52,10 @@ type Mesh struct {
 
 // Plan is what one router should apply.
 type Plan struct {
-	Local   string           `json:"local"`
-	GRE     []gretun.Tunnel  `json:"gre,omitempty"`
-	IPsec   []ipsec.Conn     `json:"ipsec,omitempty"`
-	Routes  []Route          `json:"routes,omitempty"`
+	Local  string          `json:"local"`
+	GRE    []gretun.Tunnel `json:"gre,omitempty"`
+	IPsec  []ipsec.Conn    `json:"ipsec,omitempty"`
+	Routes []Route         `json:"routes,omitempty"`
 	// Skipped records peers that could not be planned and why, so a partially
 	// usable mesh reports its gaps instead of silently connecting less.
 	Skipped []string `json:"skipped,omitempty"`

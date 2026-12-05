@@ -33,8 +33,8 @@ func TestV6LeaseTimeUsesConfig(t *testing.T) {
 	// 设置 LeaseTime="8h"，v6 行应带 ,8h 而非硬编码的 ,12h
 	c := ServerConfig{
 		DHCPConfig: DHCPConfig{
-			Interface:  "br-lan",
-			LeaseTime:  "8h",
+			Interface: "br-lan",
+			LeaseTime: "8h",
 		},
 		Enabled:      true,
 		V6RangeStart: "fd00::100",

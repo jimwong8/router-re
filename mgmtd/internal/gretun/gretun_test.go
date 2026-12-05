@@ -9,7 +9,7 @@ import (
 
 // stubRunner records commands and replays canned responses.
 type stubRunner struct {
-	calls    [][]string
+	calls     [][]string
 	responses map[string]string
 	errs      map[string]error
 }

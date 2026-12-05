@@ -17,23 +17,23 @@ func (s *Server) handleGetHTBSmartPlan(w http.ResponseWriter, r *http.Request) {
 	// 用户拿到的错误是 `strconv.ParseFloat: parsing "": invalid syntax`——
 	// 那是 Go 的内部措辞，对调参的人毫无帮助。
 	if rootStr == "" {
-		writeJSON(w, 422, errBody(11017, "缺少 root_mbit 参数",
+		writeJSON(w, 422, errBody(10577, "缺少 root_mbit 参数",
 			"总带宽（Mbps），例如 ?iface=eth0&root_mbit=1000"))
 		return
 	}
 	if iface == "" {
-		writeJSON(w, 422, errBody(11017, "缺少 iface 参数",
+		writeJSON(w, 422, errBody(10576, "缺少 iface 参数",
 			"要规划的接口名，例如 ?iface=eth0&root_mbit=1000"))
 		return
 	}
 	root, err := strconv.ParseFloat(rootStr, 64)
 	if err != nil {
-		writeJSON(w, 422, errBody(11017, "root_mbit 不是合法数字",
+		writeJSON(w, 422, errBody(10574, "root_mbit 不是合法数字",
 			"收到 "+strconv.Quote(rootStr)+"，应为数字，例如 1000 或 100.5"))
 		return
 	}
 	if root <= 0 {
-		writeJSON(w, 422, errBody(11017, "root_mbit 必须大于 0",
+		writeJSON(w, 422, errBody(10575, "root_mbit 必须大于 0",
 			"值越界会让整形规则算出负的 rate，tc 会直接拒绝"))
 		return
 	}

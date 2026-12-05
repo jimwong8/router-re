@@ -8,7 +8,9 @@ import (
 // 渲染层绝不能"丢掉写错的字段继续渲染"。
 //
 // 丢掉一个条件的后果是规则变宽，而不是规则消失：
-//   {src: "写错的地址", action: "drop"}  →  无条件 drop
+//
+//	{src: "写错的地址", action: "drop"}  →  无条件 drop
+//
 // 前者只掐一个网段，后者掐掉整个转发流量，而界面上两条长得一模一样。
 func TestRenderRejectsInvalidFieldsInsteadOfDropping(t *testing.T) {
 	cases := []struct {

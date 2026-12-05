@@ -160,6 +160,7 @@ func Validate(c Config) error {
 // RenderScript 生成 HTB 整形的 tc 命令序列（每行一条，顺序即执行顺序）。
 //
 // 顺序至关重要：
+//
 //  1. `tc qdisc del dev <iface> root` —— 先删旧根 qdisc。
 //     实测（tc 6.x，loopback 上验证）：htb 根 qdisc 不支持 replace，
 //     第二次 replace 直接报 "Change operation not supported by specified
@@ -169,11 +170,17 @@ func Validate(c Config) error {
 //     （不走 shell），那两个 token 会被当成 tc 的参数传进去，tc 报错后
 //     又被下面的 Contains("qdisc del") 吞掉，永远看不出问题。del 在根
 //     qdisc 不存在时的非零返回由 Apply 按命令类型判断，不靠 shell。
+//
 //  2. `tc qdisc add dev <iface> root handle 1: htb default 10` —— 建根 HTB。
+//
 //  3. `tc class add dev <iface> parent 1: classid 1:1 htb rate <root>mbit` —— 根类。
+//
 //  4. 每条 class：classid 从 1:10 开始编号，避开根类 1:1。
+//
 //  5. 每条 match port：u32 按 dport 分流到对应 classid。
+//
 //  6. 每条 match dst IP：u32 按 dst 分流（/32 掩码）。
+//
 // isNoSuchQdisc 判断 tc 的错误是不是"根 qdisc 不存在"。
 //
 // 只认这几种措辞：tc 在不同版本和设备上会说 "Cannot find qdisc"、

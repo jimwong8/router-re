@@ -144,7 +144,9 @@ func TestP32TerminalsGet(t *testing.T) {
 func TestP32FirmwareConfirmEmptyPath(t *testing.T) {
 	s := New(Config{Addr: ":8080", SecretKey: []byte("0123456789abcdef0123456789abcdef")})
 	token := getAdminToken(t, s)
-	req := httptest.NewRequest("POST", "/api/v1/firmware/confirm", strings.NewReader(`{}`))
+	// 传 {"path":""} 而不是 {}：本测试要验的是"path 为空"这条校验，
+	// 空 body 会被中间件的空对象守卫先拦（那也是对的，但测不到这里）。
+	req := httptest.NewRequest("POST", "/api/v1/firmware/confirm", strings.NewReader(`{"path":""}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	rr := httptest.NewRecorder()

@@ -990,7 +990,7 @@ func (s *Server) handleSetDHCPConfig(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(cfg)
 	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
 		s.logAudit(r, "dhcp.config.set", cfg.Interface, "fail", "persist: "+err.Error())
-		writeJSON(w, 500, errBody(10016, "persist failed", err.Error()))
+		writeJSON(w, 500, errBody(10530, "persist failed", err.Error()))
 		return
 	}
 	if cfg.Domain != "" {
@@ -1108,7 +1108,7 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 	if rerr != nil {
 		// 走到这里说明 Validate 放过了但渲染拒绝——两者判据不一致时
 		// 宁可在这里失败，也不要把"条件被丢掉后的规则"写进 store。
-		writeJSON(w, 422, errBody(10010, "firewall render failed", rerr.Error()))
+		writeJSON(w, 422, errBody(10570, "firewall render failed", rerr.Error()))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{
@@ -1850,6 +1850,15 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, 403, errBody(10006, "forbidden", "当前角色无权执行该操作"))
 			return
 		}
+		// 空请求体守卫放在鉴权之后：未授权请求不该从 422/401 的差异里
+		// 探出某个端点存在与否、要不要参数。
+		//
+		// 放在这里而不是每个 handler 里，是因为这是**所有**写端点的共同缺陷：
+		// 实测 156 个写端点中 29 个收 `{}` 也返 2xx，其中 12 个会把已有配置
+		// 覆盖清空。逐个改 handler 一定会漏，而且新加的端点下次还会踩。
+		if !rejectEmptyWriteBody(w, r) {
+			return
+		}
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -2426,7 +2435,7 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 			if kbps < 0 || kbps > maxKbps {
 				s.logAudit(r, "qos.client_limits.set", "", "fail",
 					fmt.Sprintf("invalid %s %d", name, kbps))
-				writeJSON(w, 422, errBody(10023, "invalid client limit rate",
+				writeJSON(w, 422, errBody(10531, "invalid client limit rate",
 					fmt.Sprintf("%s must be between 0 and %d kbit/s (0 = 不限制, got %d)", name, maxKbps, kbps)))
 				return
 			}
@@ -2437,7 +2446,7 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		// 现在在入口就说清楚，用户不会以为设上了。
 		if lim.UploadKbps > 0 {
 			s.logAudit(r, "qos.client_limits.set", "", "fail", "upload limit not implemented")
-			writeJSON(w, 422, errBody(10024, "upload limit not implemented",
+			writeJSON(w, 422, errBody(10532, "upload limit not implemented",
 				"上传限速暂未实现（tc 层需要 ifb 才能接住 ingress 流量）。请把 upload_kbps 设为 0，只配置 download_kbps"))
 			return
 		}
@@ -4631,7 +4640,7 @@ func (s *Server) handleSetDHCPServer(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(cfg)
 	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
 		s.logAudit(r, "dhcp.server.set", cfg.Interface, "fail", "persist: "+err.Error())
-		writeJSON(w, 500, errBody(10015, "persist failed", err.Error()))
+		writeJSON(w, 500, errBody(10529, "persist failed", err.Error()))
 		return
 	}
 
@@ -4646,7 +4655,7 @@ func (s *Server) handleSetDHCPServer(w http.ResponseWriter, r *http.Request) {
 			_ = s.store.Set("dhcp", dhcpServerStoreKey, "")
 		}
 		s.logAudit(r, "dhcp.server.set", cfg.Interface, "fail", "apply: "+detail)
-		writeJSON(w, 500, errBody(10011, "dhcp apply failed", detail+"（配置已回滚到上一版）"))
+		writeJSON(w, 500, errBody(10571, "dhcp apply failed", detail+"（配置已回滚到上一版）"))
 		return
 	}
 	dnsmasq := cfg.RenderDnsmasq()
@@ -4713,7 +4722,17 @@ func (s *Server) handleSetDHCPv6(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b, _ := json.Marshal(cur)
-	s.store.Set("dhcp", dhcpServerStoreKey, string(b))
+	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
+		// 下发成功但持久化失败：运行态是新配置、磁盘上是旧配置。
+		// 不能报 applied:true 让用户以为已经稳了——重启后会回到旧值。
+		s.logAudit(r, "dhcp.v6.set", "", "fail", "persist: "+err.Error())
+		writeJSON(w, 500, map[string]interface{}{
+			"applied": false,
+			"error":   "已下发到 dnsmasq，但持久化失败（重启后会回退）：" + err.Error(),
+			"config":  cur,
+		})
+		return
+	}
 	s.logAudit(r, "dhcp.v6.set", "", "ok", "")
 	writeJSON(w, 200, map[string]interface{}{"config": cur, "applied": true})
 }
@@ -5768,7 +5787,7 @@ func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 		Confirm bool `json:"confirm"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(11017, "invalid body", err.Error()))
+		writeJSON(w, 400, errBody(10578, "invalid body", err.Error()))
 		return
 	}
 	raw, _ := s.store.Get("htb", "smart-plan")
@@ -5804,7 +5823,7 @@ func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetCurrentRoutes(w http.ResponseWriter, r *http.Request) {
 	out, err := exec.Command("ip", "-json", "route", "show").Output()
 	if err != nil {
-		writeJSON(w, 500, errBody(10140, "route read failed", err.Error()))
+		writeJSON(w, 500, errBody(10572, "route read failed", err.Error()))
 		return
 	}
 	var items []struct {
@@ -5817,7 +5836,7 @@ func (s *Server) handleGetCurrentRoutes(w http.ResponseWriter, r *http.Request) 
 		Metric   int    `json:"metric"`
 	}
 	if err := json.Unmarshal(out, &items); err != nil {
-		writeJSON(w, 500, errBody(10141, "route parse failed", err.Error()))
+		writeJSON(w, 500, errBody(10573, "route parse failed", err.Error()))
 		return
 	}
 	rows := make([]map[string]interface{}, 0, len(items))

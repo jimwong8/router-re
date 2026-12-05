@@ -27,8 +27,8 @@ import (
 
 	"github.com/jimwong/router-re/mgmtd/internal/authportal"
 	"github.com/jimwong/router-re/mgmtd/internal/client"
-	portalpkg "github.com/jimwong/router-re/mgmtd/internal/portal"
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
+	portalpkg "github.com/jimwong/router-re/mgmtd/internal/portal"
 )
 
 // portalAuthWindow 是单个 IP 的认证尝试窗口。

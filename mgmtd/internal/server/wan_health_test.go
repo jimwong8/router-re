@@ -3,7 +3,6 @@ package server
 import (
 	"testing"
 	"time"
-
 )
 
 // Days 用 1=周一…7=周日，而 time.Weekday 是 0=周日。
@@ -40,4 +39,3 @@ func TestDayMatched(t *testing.T) {
 		}
 	}
 }
-

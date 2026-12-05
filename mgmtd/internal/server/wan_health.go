@@ -16,8 +16,8 @@ import (
 //
 // 链路探测本身不在这里——那套（target 管理 + 迟滞状态机）已经由
 // internal/linkcheck 和 p18.go 提供了，这里只补两件它没有的事：
-//   1. 一个后台循环，按 target 的 interval 自动探测（原来只能手动点）
-//   2. target 判定 Down 之后可选地重拨对应接口
+//  1. 一个后台循环，按 target 的 interval 自动探测（原来只能手动点）
+//  2. target 判定 Down 之后可选地重拨对应接口
 type healthBook struct {
 	mu      sync.RWMutex
 	nextDue map[string]time.Time // target id -> 下次探测时间
@@ -41,9 +41,9 @@ func newHealthBook() *healthBook {
 }
 
 const (
-	healthTick        = 10 * time.Second
-	linkRedialCool    = 180 * time.Second
-	linkRedialMax     = 3
+	healthTick     = 10 * time.Second
+	linkRedialCool = 180 * time.Second
+	linkRedialMax  = 3
 )
 
 func (s *Server) wanHealthLoop() {

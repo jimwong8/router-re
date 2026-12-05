@@ -1,7 +1,6 @@
 package server
 
 import (
-	"time"
 	"bufio"
 	"encoding/json"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jimwong/router-re/mgmtd/internal/system"
 	"github.com/jimwong/router-re/mgmtd/internal/wanaccess"
@@ -71,7 +71,7 @@ func (s *Server) handleGetWANAccess(w http.ResponseWriter, r *http.Request) {
 		iface = "net1"
 	}
 	if !wanaccess.IfaceOK(iface) {
-		writeJSON(w, 422, errBody(10300, "invalid iface", iface))
+		writeJSON(w, 422, errBody(10540, "invalid iface", iface))
 		return
 	}
 	spec := s.wanAccessSpec(iface)
@@ -80,9 +80,9 @@ func (s *Server) handleGetWANAccess(w http.ResponseWriter, r *http.Request) {
 	// peers 文件是否存在，用来区分"界面配过"和"有人在命令行手工配过"
 	_, peersErr := os.Stat(wanaccess.PeersPath(iface))
 	resp := map[string]interface{}{
-		"spec":       redactSpec(spec),
-		"status":     st,
-		"peers_path": wanaccess.PeersPath(iface),
+		"spec":          redactSpec(spec),
+		"status":        st,
+		"peers_path":    wanaccess.PeersPath(iface),
 		"peers_on_disk": peersErr == nil,
 	}
 	if peersErr == nil && spec.Type != wanaccess.TypePPPoE {
@@ -96,7 +96,7 @@ func (s *Server) handleGetWANAccess(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePreviewWANAccess(w http.ResponseWriter, r *http.Request) {
 	var req walAccessBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10301, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10541, "invalid body", err.Error()))
 		return
 	}
 	sp := req.Spec
@@ -104,14 +104,14 @@ func (s *Server) handlePreviewWANAccess(w http.ResponseWriter, r *http.Request) 
 		sp.Iface = req.Iface
 	}
 	if err := wanaccess.Validate(sp); err != nil {
-		writeJSON(w, 422, errBody(10302, "invalid spec", err.Error()))
+		writeJSON(w, 422, errBody(10542, "invalid spec", err.Error()))
 		return
 	}
 	resp := map[string]interface{}{"iface": sp.Iface, "type": sp.Type}
 	if sp.Type == wanaccess.TypePPPoE {
 		peers, err := wanaccess.RenderPeers(sp)
 		if err != nil {
-			writeJSON(w, 422, errBody(10303, "render peers failed", err.Error()))
+			writeJSON(w, 422, errBody(10543, "render peers failed", err.Error()))
 			return
 		}
 		chap, _ := wanaccess.ChapLine(sp)
@@ -140,12 +140,12 @@ type walAccessBody struct {
 func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	var req walAccessBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10304, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10544, "invalid body", err.Error()))
 		return
 	}
 	sp := req.Spec
 	if err := wanaccess.Validate(sp); err != nil {
-		writeJSON(w, 422, errBody(10305, "invalid spec", err.Error()))
+		writeJSON(w, 422, errBody(10545, "invalid spec", err.Error()))
 		return
 	}
 
@@ -154,7 +154,7 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	if sp.Type == wanaccess.TypePPPoE && sp.PPPoE != nil && sp.PPPoE.Password == "***" {
 		old := s.wanAccessSpec(sp.Iface)
 		if old.PPPoE == nil || old.PPPoE.Password == "" {
-			writeJSON(w, 422, errBody(10306,
+			writeJSON(w, 422, errBody(10546,
 				"password required",
 				"没有可沿用的旧密码，请重新输入 PPPoE 密码"))
 			return
@@ -166,17 +166,17 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	if sp.Type == wanaccess.TypePPPoE {
 		peers, err := wanaccess.RenderPeers(sp)
 		if err != nil {
-			writeJSON(w, 422, errBody(10307, "render peers failed", err.Error()))
+			writeJSON(w, 422, errBody(10547, "render peers failed", err.Error()))
 			return
 		}
 		if err := writeFileAtomic(wanaccess.PeersPath(sp.Iface), peers, 0o644); err != nil {
-			writeJSON(w, 500, errBody(10308, "write peers failed", err.Error()))
+			writeJSON(w, 500, errBody(10548, "write peers failed", err.Error()))
 			return
 		}
 		written = append(written, wanaccess.PeersPath(sp.Iface))
 
 		if err := upsertChapSecret(sp.PPPoE.Username, sp.PPPoE.Password); err != nil {
-			writeJSON(w, 500, errBody(10309, "write chap-secrets failed", err.Error()))
+			writeJSON(w, 500, errBody(10549, "write chap-secrets failed", err.Error()))
 			return
 		}
 		written = append(written, wanaccess.ChapPath)
@@ -184,7 +184,7 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 		// 拨号走 systemd 单元，所以保存时顺带把单元装上，
 		// 否则用户点"拨号"会拿到 "Unit not found"。
 		if _, err := wanaccess.EnsureUnit(); err != nil {
-			writeJSON(w, 500, errBody(10317, "install pppoe unit failed", err.Error()))
+			writeJSON(w, 500, errBody(10557, "install pppoe unit failed", err.Error()))
 			return
 		}
 		written = append(written, wanaccess.UnitPath)
@@ -213,26 +213,26 @@ func (s *Server) handleWANDial(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"` // up / down
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10310, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10550, "invalid body", err.Error()))
 		return
 	}
 	if req.Iface == "" {
-		writeJSON(w, 422, errBody(10311, "iface required", "必须指定接口，避免误拨其它线路"))
+		writeJSON(w, 422, errBody(10551, "iface required", "必须指定接口，避免误拨其它线路"))
 		return
 	}
 	if !wanaccess.IfaceOK(req.Iface) {
-		writeJSON(w, 422, errBody(10312, "invalid iface", req.Iface))
+		writeJSON(w, 422, errBody(10552, "invalid iface", req.Iface))
 		return
 	}
 	spec := s.wanAccessSpec(req.Iface)
 	if spec.Type != wanaccess.TypePPPoE {
-		writeJSON(w, 422, errBody(10313,
+		writeJSON(w, 422, errBody(10553,
 			"not pppoe",
 			"该接口当前类型是 "+string(spec.Type)+"，没有可拨号的 PPPoE 配置"))
 		return
 	}
 	if req.Action != "up" && req.Action != "down" {
-		writeJSON(w, 422, errBody(10314, "invalid action", "action 只能是 up 或 down"))
+		writeJSON(w, 422, errBody(10554, "invalid action", "action 只能是 up 或 down"))
 		return
 	}
 
@@ -243,7 +243,7 @@ func (s *Server) handleWANDial(w http.ResponseWriter, r *http.Request) {
 		err = wanaccess.Hangup(req.Iface)
 	}
 	if err != nil {
-		writeJSON(w, 500, errBody(10315, "dial control failed", err.Error()))
+		writeJSON(w, 500, errBody(10555, "dial control failed", err.Error()))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{
@@ -260,7 +260,7 @@ func (s *Server) handleWANAccessLog(w http.ResponseWriter, r *http.Request) {
 		iface = "net1"
 	}
 	if !wanaccess.IfaceOK(iface) {
-		writeJSON(w, 422, errBody(10316, "invalid iface", iface))
+		writeJSON(w, 422, errBody(10556, "invalid iface", iface))
 		return
 	}
 	lines := 80
@@ -406,8 +406,8 @@ func (s *Server) handleListWANAccess(w http.ResponseWriter, r *http.Request) {
 			// 定时重拨的时间是"设备本地时间"。设备时区常常不是用户所在时区
 			// （这台是 Etc/UTC），前端必须把这个差明确显示出来，否则用户
 			// 填 04:00 以为凌晨重拨，实际是中午——而且不触发时毫无提示。
-			"server_time":     time.Now().Format("15:04"),
-			"server_tz":       tzName(),
+			"server_time":           time.Now().Format("15:04"),
+			"server_tz":             tzName(),
 			"server_utc_offset_min": utcOffsetMinutes(time.Now()),
 		},
 	})

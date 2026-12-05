@@ -48,7 +48,7 @@ func (s *Server) handleSetDNSConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.Marshal(cfg)
 	if err := s.store.Set("dns", "proxy", string(b)); err != nil {
-		writeJSON(w, 500, errBody(10134, "store fail", err.Error()))
+		writeJSON(w, 500, errBody(10533, "store fail", err.Error()))
 		return
 	}
 

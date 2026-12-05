@@ -41,12 +41,12 @@ type Device struct {
 	RemoteIP  string            `json:"remote_ip,omitempty"`
 	// RemoteGeo 是出口 IP 的归属，由云端异步解析后回填。
 	// 空表示没查到（内网 IP 或查询失败），前端此时只显示 IP。
-	RemoteGeo string            `json:"remote_geo,omitempty"`
+	RemoteGeo string `json:"remote_geo,omitempty"`
 	// ExitIP 是设备自报的公网出口。云端看到的 RemoteIP 在 SNI 分流下
 	// 永远是 127.0.0.1，所以真正的出口只能由设备说。
-	ExitIP string            `json:"exit_ip,omitempty"`
-	UptimeSec int64             `json:"uptime_sec,omitempty"`
-	Meta      json.RawMessage   `json:"meta,omitempty"`
+	ExitIP    string          `json:"exit_ip,omitempty"`
+	UptimeSec int64           `json:"uptime_sec,omitempty"`
+	Meta      json.RawMessage `json:"meta,omitempty"`
 
 	// 这两个字段必须落盘（否则重启后设备凭据全失效），所以不能标 json:"-"。
 	// 对外响应统一走 PublicView()，在 API 层抹掉，别指望结构体标签同时满足两种用途。

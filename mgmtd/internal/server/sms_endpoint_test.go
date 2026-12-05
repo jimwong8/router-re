@@ -33,7 +33,9 @@ func TestSMSEndpoints(t *testing.T) {
 	}
 
 	// 2) 缺手机号：422 / 11004
-	rr := do("/api/v1/auth/sms/send", `{}`, token)
+	// 传空字符串而不是 {}：{} 会被中间件的空对象守卫先拦（10025），
+	// 那条路径测不到这里的"手机号为空"校验。
+	rr := do("/api/v1/auth/sms/send", `{"phone":""}`, token)
 	if rr.Code != 422 || !strings.Contains(rr.Body.String(), "11004") {
 		t.Fatalf("缺手机号应 422/11004，got %d %s", rr.Code, rr.Body.String())
 	}

@@ -39,12 +39,12 @@ func TestValidate(t *testing.T) {
 		func(m *Mesh) { m.Name = "" },
 		func(m *Mesh) { m.Transport = "wireguard-ish" },
 		func(m *Mesh) { m.Sites = m.Sites[:1] },
-		func(m *Mesh) { m.Sites[1].Name = "hq" },                     // duplicate
-		func(m *Mesh) { m.Sites[1].PublicIP = "203.0.113.1" },        // shared public ip
+		func(m *Mesh) { m.Sites[1].Name = "hq" },              // duplicate
+		func(m *Mesh) { m.Sites[1].PublicIP = "203.0.113.1" }, // shared public ip
 		func(m *Mesh) { m.Sites[1].PublicIP = "nope" },
 		func(m *Mesh) { m.Sites[1].Subnets = nil },
-		func(m *Mesh) { m.Sites[1].Subnets = []string{"10.2.0.0"} },  // not CIDR
-		func(m *Mesh) { m.Sites[1].TunnelIP = "" },                   // required for GRE
+		func(m *Mesh) { m.Sites[1].Subnets = []string{"10.2.0.0"} }, // not CIDR
+		func(m *Mesh) { m.Sites[1].TunnelIP = "" },                  // required for GRE
 	}
 	for i, mut := range cases {
 		m := greMesh()

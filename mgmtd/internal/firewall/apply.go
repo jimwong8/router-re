@@ -137,12 +137,12 @@ var baseChains = []string{"input", "forward", "output"}
 
 // validateFields 先做字段级白名单校验，再处理自定义链 + jump 的跨规则约束：
 //
-// 1. 链名只允许标识符形态；input/forward/output 是 base chain，其它匹配
-//    chainRe 的名字都视为用户自定义链（chain lan { ... }，不带 hook）。
-// 2. base chain 里的规则可用 Jump 字段跳到自定义链；目标链必须已声明
-//   （即至少有一条规则的 Chain 等于那个名字），否则报「jump 到不存在的链」。
-// 3. DFS 检测跳转图里的环（A→B→A），有环直接报错。
-// 4. input 链上的裸 drop 仍然要求管理端口豁免（MgmtPort 联动，保留上一轮行为）。
+//  1. 链名只允许标识符形态；input/forward/output 是 base chain，其它匹配
+//     chainRe 的名字都视为用户自定义链（chain lan { ... }，不带 hook）。
+//  2. base chain 里的规则可用 Jump 字段跳到自定义链；目标链必须已声明
+//     （即至少有一条规则的 Chain 等于那个名字），否则报「jump 到不存在的链」。
+//  3. DFS 检测跳转图里的环（A→B→A），有环直接报错。
+//  4. input 链上的裸 drop 仍然要求管理端口豁免（MgmtPort 联动，保留上一轮行为）。
 //
 // 自定义链内部如果含裸 drop 且最终会 jump 回 input，这条裸 drop 会绕过
 // input 链的管理端口豁免检查。这种跨链联动目前暂不校验（见 remaining_unknowns），
