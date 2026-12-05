@@ -250,8 +250,13 @@
                   <span class="hint">不勾=每天</span>
                 </el-form-item>
                 <el-form-item label="或每隔">
-                  <el-input-number v-model="form.timingReset.cycleHours" :min="0" :max="720" />
-                  <span class="hint">小时重拨一次（0=不用；填了就按周期，忽略上面的时间）</span>
+                  <el-input-number v-model="form.timingReset.cycleMinutes" :min="0" :max="43200" :step="60" />
+                  <!-- 单位必须是分钟：iKuai 的 cycle_rst_time 直接乘 60 传给 pppd 的
+                       maxconnect（pppd 收秒），所以原厂单位就是分钟。 -->
+                  <span class="hint">分钟重拨一次（0=不用；填了就按周期，忽略上面的时间）</span>
+                  <span v-if="form.timingReset.cycleMinutes" class="hint" style="margin-left:8px">
+                    ≈ {{ cycleText }}
+                  </span>
                 </el-form-item>
               </template>
             </el-collapse-item>
@@ -362,7 +367,7 @@ const form = reactive({
   mtu: 1492,
   errorIpRanges: [] as string[],
   errorIpMaxRetry: 0,
-  timingReset: { enabled: false, days: [] as number[], time: '', cycleHours: 0 },
+  timingReset: { enabled: false, days: [] as number[], time: '', cycleMinutes: 0 },
   address: '',
   netmask: '',
   gateway: '',
@@ -377,6 +382,15 @@ const preview = ref<any>(null);
 const logText = ref('');
 const logSource = ref('');
 const openPanels = ref<string[]>([]);
+// 分钟数对人不直观，旁边补一句等值说明
+const cycleText = computed(() => {
+  const m = form.timingReset.cycleMinutes || 0
+  if (!m) return ''
+  if (m % 1440 === 0) return `${m / 1440} 天`
+  if (m % 60 === 0) return `${m / 60} 小时`
+  return `${m} 分钟`
+})
+
 const advPanels = ref<string[]>([]);
 const notice = reactive<{ text: string; type: 'success' | 'error' | 'info' | 'warning' }>({
   text: '',
@@ -497,7 +511,7 @@ function openDrawer(row: Row) {
     enabled: !!tr.enabled,
     days: Array.isArray(tr.days) ? [...tr.days] : [],
     time: tr.time || '',
-    cycleHours: tr.cycle_hours || 0,
+    cycleMinutes: tr.cycle_minutes || 0,
   };
   // 配了网段就默认展开，否则用户不知道有这个开关
   const open: string[] = [];
@@ -552,7 +566,7 @@ function buildSpec() {
         enabled: true,
         days: form.timingReset.days,
         time: form.timingReset.time || '',
-        cycle_hours: form.timingReset.cycleHours || 0,
+        cycle_minutes: form.timingReset.cycleMinutes || 0,
       };
     }
   } else if (form.type === 'static') {

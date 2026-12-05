@@ -28,6 +28,21 @@ func (s *Server) wanAccessSpec(iface string) wanaccess.Spec {
 	var spec wanaccess.Spec
 	if raw, _ := s.store.Get(wanAccessSection, iface); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &spec)
+
+		// 旧版本把周期存成 cycle_hours（单位小时）。现在改成 cycle_minutes
+		// 对齐 iKuai（它的 cycle_rst_time 是分钟）。老配置要按原意换算，
+		// 否则用户之前设的"24 小时"会变成 0 = 不周期重拨。
+		if spec.TimingReset != nil && spec.TimingReset.CycleMinutes == 0 {
+			var legacy struct {
+				TimingReset *struct {
+					CycleHours int `json:"cycle_hours"`
+				} `json:"timing_reset"`
+			}
+			if json.Unmarshal([]byte(raw), &legacy) == nil &&
+				legacy.TimingReset != nil && legacy.TimingReset.CycleHours > 0 {
+				spec.TimingReset.CycleMinutes = legacy.TimingReset.CycleHours * 60
+			}
+		}
 	}
 	if spec.Iface == "" {
 		spec.Iface = iface

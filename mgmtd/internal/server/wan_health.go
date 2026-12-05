@@ -121,6 +121,21 @@ func (s *Server) tickLinkScheduler() {
 	}
 }
 
+// 关于 iKuai 的"流量兜底"（monitor_link.sh：全部探测失败后下行 ≥ 50K
+// 仍判正常）——这里**故意没有实现**。
+//
+// 实测过，在 15 秒的探测间隔上不成立：
+//
+//	net1 完全空闲 15 秒        +10215 字节   ← PPPoE 帧开销 + 广播
+//	ppp0 完全空闲 15 秒        +2930 字节
+//	一次普通网页请求(ppp0)     +3631 字节    ← 信号比噪声还小
+//
+// 阈值定 50K 永远达不到（兜底等于没写），定 8K 空闲就满足（等于永不 DOWN）。
+// iKuai 那个 50K 是按几分钟的检测周期定的，换到秒级间隔上量级就不对了。
+//
+// 替代做法是让用户配多个 target 覆盖不同探测手段（icmp / dns / http 各一个），
+// 比猜流量阈值可靠。
+
 // linkDownAction 决定链路 Down 后是否自动重拨。
 // 默认 log：刚接上的线路可能还在收敛，或者上游只是短暂抖动，
 // 贸然重拨会把本来能自愈的连接打断。确认了再打开。
@@ -165,7 +180,7 @@ func (s *Server) tickTimingReset() {
 		}
 
 		reason := ""
-		if tr.CycleHours > 0 {
+		if tr.CycleMinutes > 0 {
 			s.health.mu.RLock()
 			last := s.health.lastCycle[iface]
 			s.health.mu.RUnlock()
@@ -176,7 +191,7 @@ func (s *Server) tickTimingReset() {
 				s.health.mu.Unlock()
 				continue
 			}
-			if now.Sub(last) >= time.Duration(tr.CycleHours)*time.Hour {
+			if now.Sub(last) >= time.Duration(tr.CycleMinutes)*time.Minute {
 				reason = "周期重拨"
 			}
 		} else if tr.Time != "" {
@@ -207,7 +222,7 @@ func (s *Server) tickTimingReset() {
 		if err := s.redial(iface); err != nil {
 			log.Printf("wan reset: %s 重拨失败: %v", iface, err)
 		}
-		if tr.CycleHours > 0 {
+		if tr.CycleMinutes > 0 {
 			s.health.mu.Lock()
 			s.health.lastCycle[iface] = now
 			s.health.mu.Unlock()

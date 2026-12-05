@@ -73,8 +73,12 @@ type TimingReset struct {
 	Days []int `json:"days,omitempty"`
 	// Time 是 HH:MM（本机时区）。空表示不用"定点"。
 	Time string `json:"time,omitempty"`
-	// CycleHours 是每 N 小时重拨一次，0 表示不用"周期"。
-	CycleHours int `json:"cycle_hours,omitempty"`
+	// CycleMinutes 是每 N 分钟重拨一次，0 表示不用"周期"。
+	//
+	// 单位必须是分钟：iKuai 的 cycle_rst_time 直接乘 60 传给 pppd 的
+	// maxconnect（pppd 收秒），所以它的单位就是分钟。用小时的话
+	// 用户填 60 想表达"一小时"，实际会变成 60 小时。
+	CycleMinutes int `json:"cycle_minutes,omitempty"`
 }
 
 // PPPoE 是运营商拨号凭据。
@@ -169,10 +173,10 @@ func Validate(s Spec) error {
 			return fmt.Errorf("错误 IP 重拨上限超出范围（0-100，0 表示默认 5）")
 		}
 		if tr := s.TimingReset; tr != nil && tr.Enabled {
-			if tr.CycleHours < 0 || tr.CycleHours > 720 {
-				return fmt.Errorf("周期重拨间隔超出范围（0-720 小时）")
+			if tr.CycleMinutes < 0 || tr.CycleMinutes > 43200 {
+				return fmt.Errorf("周期重拨间隔超出范围（0-43200 分钟，即 30 天）")
 			}
-			if tr.CycleHours == 0 && tr.Time == "" {
+			if tr.CycleMinutes == 0 && tr.Time == "" {
 				return fmt.Errorf("定时重拨开启了但既没填时间也没填周期，什么都不会发生")
 			}
 			if tr.Time != "" {
