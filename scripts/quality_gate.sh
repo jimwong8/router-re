@@ -88,6 +88,19 @@ else
     grep '✅' /tmp/quality_gate_api.log | head -1
 fi
 
+# 前端 .vue 里对 X.value 的引用，X 必须真的声明过。
+# vite build 用 esbuild，**不检查未定义标识符**，所以 xxx.value = true 这种
+# 从没 const 过的代码 build 照样通过、一进浏览器就 ReferenceError。
+# 实际发生过：一次批量改动在 6 个文件里写了 88 处未声明的 LoadFailed。
+echo "== no undefined refs =="
+if ! python3 "$ROOT/web/scripts/check-undefined-refs.py" "$ROOT/web/src" >/tmp/quality_gate_refs.log 2>&1 ; then
+    echo "FAIL: 对未声明标识符取 .value（浏览器会 ReferenceError）"
+    tail -20 /tmp/quality_gate_refs.log
+    FAIL=1
+else
+    cat /tmp/quality_gate_refs.log
+fi
+
 echo ""
 if [ "$FAIL" -eq 0 ]; then
     echo "QUALITY GATE: PASS"

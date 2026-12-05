@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jimwong/router-re/mgmtd/internal/ddns"
 	"github.com/jimwong/router-re/mgmtd/internal/ddnsup"
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 	"github.com/jimwong/router-re/mgmtd/internal/vpnclient"
@@ -247,17 +248,20 @@ func (s *Server) handleDDNSCheck(w http.ResponseWriter, r *http.Request) {
 	current := strings.TrimSpace(r.URL.Query().Get("ip"))
 	source := "query param"
 	if current == "" {
-		out, err := (execx.DefaultRunner{}).Run("curl", "-s", "-m", "5", "https://api.ipify.org")
+		// 复用 ddns.DetectPublicIP（Go http client + 并发多源 + 缓存），
+		// 而不是在这里再 fork 一个 curl：外部命令在无 curl 的容器里直接失败，
+		// 且断网时要把 curl 的超时整个等完，接口 P95 被拖到 1.2s。
+		ip, err := ddns.DetectPublicIP(nil)
 		if err != nil {
 			writeJSON(w, 200, map[string]interface{}{
 				"available": false,
-				"reason":    "无法获取公网 IP（curl 失败）",
+				"reason":    "无法获取公网 IP（所有探测源均失败）",
 				"detail":    err.Error(),
 			})
 			return
 		}
-		current = strings.TrimSpace(out)
-		source = "api.ipify.org"
+		current = ip
+		source = "ddns.DetectPublicIP"
 	}
 	if current == "" {
 		writeJSON(w, 200, map[string]interface{}{

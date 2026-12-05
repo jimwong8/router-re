@@ -160,6 +160,8 @@ import { ElMessage } from 'element-plus';
 import api from '../api';
 
 const cfg = ref<any>({ mode: 'off', devices: [] });
+// 配置是否加载失败：失败时表单是空的，保存必须被拦下，否则会用空数据覆盖真实配置。
+const LoadFailed = ref(false);
 const nacSaving = ref(false);
 const nacError = ref('');
 const nftText = ref('');
@@ -184,17 +186,22 @@ const topLoading = ref(false);
 const neighbors = ref<any[]>([]);
 
 async function loadNAC() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   nacError.value = '';
   try {
     const res = await api.get('/api/v1/nac/config');
     cfg.value = res.data?.config || cfg.value;
     nftText.value = res.data?.nft || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     nacError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '加载失败';
   }
 }
 
 async function saveNAC() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   nacSaving.value = true;
   nacError.value = '';
   try {
@@ -204,6 +211,7 @@ async function saveNAC() {
     if (res.data?.applied) ElMessage.success('MAC 访问控制已下发');
     else ElMessage.warning(res.data?.detail || '未下发');
   } catch (e: any) {
+    LoadFailed.value = true;
     nacError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '保存失败';
     ElMessage.error(nacError.value);
   } finally {
@@ -230,38 +238,49 @@ async function importFromNeighbors() {
     }
     ElMessage.success('导入 ' + added + ' 个设备');
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.detail || e?.response?.data?.message || e.message || '导入失败');
   }
 }
 
 async function loadConnlimits() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/nac/connlimits');
     limits.value = res.data?.limits || [];
     clNftText.value = res.data?.nft || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     clError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '加载失败';
   }
 }
 
 async function saveConnlimits() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   try {
     const res = await api.post('/api/v1/nac/connlimits', limits.value);
     limits.value = res.data?.limits || limits.value;
     clNftText.value = res.data?.nft || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     clError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '保存失败';
     ElMessage.error(clError.value);
   }
 }
 
 async function applyConnlimits() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   clApplyLoading.value = true;
   try {
     const res = await api.post('/api/v1/nac/connlimits/apply', {});
     if (res.data?.applied) ElMessage.success('连接数限制已下发');
     else ElMessage.warning(res.data?.detail || '未下发');
   } catch (e: any) {
+    LoadFailed.value = true;
     clError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '下发失败';
     ElMessage.error(clError.value);
   } finally {
@@ -276,11 +295,13 @@ function addLimit() {
 }
 
 async function loadTop() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   topLoading.value = true;
   try {
     const res = await api.get('/api/v1/nac/top-connections');
     top.value = res.data?.top || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.detail || e?.response?.data?.message || e.message || '连接排行获取失败');
   } finally {
     topLoading.value = false;
@@ -288,6 +309,7 @@ async function loadTop() {
 }
 
 async function loadMacFilter() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   macFilterError.value = '';
   try {
     const res = await api.get('/api/v1/acl/mac-filter');
@@ -297,11 +319,15 @@ async function loadMacFilter() {
     macFilterRules.value = (cfg.macs || []).map((mac: string) => ({ mac }));
     macFilterNft.value = res.data?.nft || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     macFilterError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '加载失败';
   }
 }
 
 async function saveMacFilter() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   macFilterSaving.value = true;
   macFilterError.value = '';
   try {
@@ -314,6 +340,7 @@ async function saveMacFilter() {
     if (res.data?.applied) ElMessage.success('MAC 过滤已下发');
     else ElMessage.warning(res.data?.detail || '未下发');
   } catch (e: any) {
+    LoadFailed.value = true;
     macFilterError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message || '保存失败';
     ElMessage.error(macFilterError.value);
   } finally {

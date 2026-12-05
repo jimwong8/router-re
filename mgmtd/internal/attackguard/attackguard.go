@@ -67,16 +67,47 @@ func RenderNft(c Config) string {
 	return b.String()
 }
 
-// Apply validates then replaces the router_guard table (delete if present,
-// then apply via stdin).
+// isNoSuchTableErr 判断 nft 报的错是不是「表本来就不存在」。
+// 只认这几种措辞（对齐 qos/client_limit.go 的 isNoSuchQdiscErr 思路）；
+// 其它错误（Operation not permitted / 内核 EINVAL）必须上抛，不能吞掉。
+func isNoSuchTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{
+		"no such file",
+		"no such table",
+		"does not exist",
+		"table does not exist",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// Apply validates then reconciles the router_guard table. Enabled=false means
+// "feature off": the table is deleted and nothing is re-created, so `nft list`
+// no longer shows an empty router_guard table that looks active. Enabled=true
+// replaces the table: delete if present, then apply via stdin.
 func Apply(r execx.Runner, c Config) error {
 	if err := Validate(c); err != nil {
 		return err
 	}
-	// delete existing table, ignoring "not exist"
+	// Delete existing table. Only "table absent" is a normal, ignorable
+	// outcome; permission/kernel errors must surface here rather than be
+	// swallowed and re-reported later from the confusing nft -f failure.
 	if _, err := r.Run("nft", "delete", "table", "inet", "router_guard"); err != nil {
-		// ignore: table may not exist
-		_ = err
+		if !isNoSuchTableErr(err) {
+			return fmt.Errorf("nft delete table router_guard: %w", err)
+		}
+	}
+	if !c.Enabled {
+		// Disabled: table already gone, do not rebuild an all-commented
+		// empty table (it would appear active to `nft list` users).
+		return nil
 	}
 	nft := RenderNft(c)
 	if _, err := r.RunWithInput(nft, "nft", "-f", "-"); err != nil {

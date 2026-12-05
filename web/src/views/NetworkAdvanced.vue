@@ -238,6 +238,8 @@ function showError(e: any, fallback: string) {
 }
 
 // ---------- Tab 1: bond ----------
+// 配置是否加载失败：失败时表单是空的，保存必须被拦下，否则会用空数据覆盖真实配置。
+const LoadFailed = ref(false);
 const bondForm = ref({
   name: 'bond0',
   slavesText: '',
@@ -261,6 +263,7 @@ function bondConfig() {
 }
 
 async function loadBond() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/bond');
     const c = res.data?.config || {};
@@ -270,6 +273,7 @@ async function loadBond() {
     if (c.miimon) bondForm.value.miimon = c.miimon;
     if (c.mtu) bondForm.value.mtu = c.mtu;
   } catch (e: any) {
+    LoadFailed.value = true;
     bondError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载 Bond 配置失败');
   }
@@ -283,6 +287,7 @@ async function previewBond() {
     const res = await api.post('/api/v1/bond', { config: bondConfig() });
     bondResult.value = res.data || {};
   } catch (e: any) {
+    LoadFailed.value = true;
     bondError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '预览失败');
   } finally {
@@ -291,6 +296,9 @@ async function previewBond() {
 }
 
 async function applyBond() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   bondApplying.value = true;
   bondError.value = '';
   bondResult.value = null;
@@ -298,6 +306,7 @@ async function applyBond() {
     const res = await api.post('/api/v1/bond', { config: bondConfig(), confirm: true });
     bondResult.value = res.data || {};
   } catch (e: any) {
+    LoadFailed.value = true;
     bondError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '应用失败');
   } finally {
@@ -315,6 +324,7 @@ const tuneResult = ref<any>(null);
 const tuneForm = ref({ mtu: 0, txqueuelen: 0 });
 
 async function loadTune() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   tuneLoading.value = true;
   tuneError.value = '';
   tuneLive.value = {};
@@ -324,6 +334,7 @@ async function loadTune() {
     if (res.data?.mtu) tuneForm.value.mtu = res.data.mtu;
     if (res.data?.txqueuelen) tuneForm.value.txqueuelen = res.data.txqueuelen;
   } catch (e: any) {
+    LoadFailed.value = true;
     tuneError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载失败');
   } finally {
@@ -332,6 +343,9 @@ async function loadTune() {
 }
 
 async function saveTune() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   tuneSaving.value = true;
   tuneError.value = '';
   tuneResult.value = null;
@@ -343,6 +357,7 @@ async function saveTune() {
     });
     tuneResult.value = res.data || {};
   } catch (e: any) {
+    LoadFailed.value = true;
     tuneError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '保存失败');
   } finally {
@@ -369,6 +384,7 @@ const algError = ref('');
 const algScript = ref('');
 
 async function loadTrigger() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/porttrigger');
     const rules = res.data?.rules || [];
@@ -382,12 +398,14 @@ async function loadTrigger() {
     }));
     if (res.data?.nft) triggerNft.value = res.data.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     triggerError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载端口触发规则失败');
   }
 }
 
 async function loadAlg() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/alg');
     const c = res.data?.config || {};
@@ -401,12 +419,16 @@ async function loadAlg() {
     algSelected.value = selected;
     if (res.data?.script) algScript.value = res.data.script;
   } catch (e: any) {
+    LoadFailed.value = true;
     algError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载 ALG 配置失败');
   }
 }
 
 async function saveTrigger() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   triggerSaving.value = true;
   triggerError.value = '';
   triggerNft.value = '';
@@ -416,6 +438,7 @@ async function saveTrigger() {
     triggerNft.value = d.nft || '';
     if (d.detail) ElMessage.success(d.detail);
   } catch (e: any) {
+    LoadFailed.value = true;
     triggerError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '保存失败');
   } finally {
@@ -424,6 +447,9 @@ async function saveTrigger() {
 }
 
 async function saveAlg() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   algSaving.value = true;
   algError.value = '';
   algScript.value = '';
@@ -432,6 +458,7 @@ async function saveAlg() {
     const d = res.data || {};
     algScript.value = d.script || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     algError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '保存失败');
   } finally {
@@ -486,6 +513,7 @@ async function fetchBgp() {
     bgpNetworksText.value = (c.networks || []).join('\n');
     if (d.frr !== undefined) bgpResult.value = { detail: d.detail || '', frr: d.frr };
   } catch (e: any) {
+    LoadFailed.value = true;
     bgpError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载 BGP 失败');
   } finally {
@@ -494,6 +522,9 @@ async function fetchBgp() {
 }
 
 async function saveBgp() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   bgpSaving.value = true;
   bgpError.value = '';
   bgpResult.value = null;
@@ -508,6 +539,7 @@ async function saveBgp() {
     bgpResult.value = { detail: d.detail || '', frr: d.frr || '' };
     if (d.detail) ElMessage.success(d.detail);
   } catch (e: any) {
+    LoadFailed.value = true;
     bgpError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '保存 BGP 失败');
   } finally {
@@ -540,6 +572,7 @@ async function fetchOspf() {
     ospfNetworksText.value = (c.networks || []).join('\n');
     if (d.frr !== undefined) ospfResult.value = { detail: d.detail || '', frr: d.frr };
   } catch (e: any) {
+    LoadFailed.value = true;
     ospfError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载 OSPF 失败');
   } finally {
@@ -548,6 +581,9 @@ async function fetchOspf() {
 }
 
 async function saveOspf() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   ospfSaving.value = true;
   ospfError.value = '';
   ospfResult.value = null;
@@ -561,6 +597,7 @@ async function saveOspf() {
     ospfResult.value = { detail: d.detail || '', frr: d.frr || '' };
     if (d.detail) ElMessage.success(d.detail);
   } catch (e: any) {
+    LoadFailed.value = true;
     ospfError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '保存 OSPF 失败');
   } finally {
@@ -581,6 +618,7 @@ const mirrorResult = ref<any>(null);
 const mirrorCleanup = ref('');
 
 async function loadMirror() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/mirror');
     const c = res.data?.config || {};
@@ -590,6 +628,7 @@ async function loadMirror() {
     mirrorForm.value.enabled = !!c.enabled;
     if (res.data?.cleanup) mirrorCleanup.value = res.data.cleanup;
   } catch (e: any) {
+    LoadFailed.value = true;
     mirrorError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '加载镜像配置失败');
   }
@@ -604,6 +643,7 @@ async function previewMirror() {
     mirrorResult.value = res.data || {};
     if (res.data?.cleanup) mirrorCleanup.value = res.data.cleanup;
   } catch (e: any) {
+    LoadFailed.value = true;
     mirrorError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '预览失败');
   } finally {
@@ -612,6 +652,9 @@ async function previewMirror() {
 }
 
 async function applyMirror() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   mirrorApplying.value = true;
   mirrorError.value = '';
   mirrorResult.value = null;
@@ -621,6 +664,7 @@ async function applyMirror() {
     if (res.data?.cleanup) mirrorCleanup.value = res.data.cleanup;
     if (res.data?.detail) ElMessage.success(res.data.detail);
   } catch (e: any) {
+    LoadFailed.value = true;
     mirrorError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     showError(e, '应用失败');
   } finally {

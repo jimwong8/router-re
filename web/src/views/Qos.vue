@@ -277,6 +277,8 @@ function emptyLimit(): LimitRow {
 const newLimit = ref<LimitRow>(emptyLimit());
 const limits = ref<LimitRow[]>([]);
 const tcOutput = ref<string[]>([]);
+// 配置是否加载失败：失败时表单是空的，保存必须被拦下，否则会用空数据覆盖真实配置。
+const LoadFailed = ref(false);
 const submitting = ref(false);
 
 // --- per-client (IP/MAC) limits ---
@@ -311,16 +313,21 @@ function removeClientLimit(row: ClientLimitRow) {
 }
 
 async function loadClientLimits() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/qos/client-limits');
     clientLimits.value = (res.data?.limits || []) as ClientLimitRow[];
     clientNftOutput.value = res.data?.nft || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
 
 async function submitClientLimits() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   if (!clientLimits.value.length) {
     ElMessage.warning('请先添加限速规则');
     return;
@@ -335,6 +342,7 @@ async function submitClientLimits() {
     ElMessage.success('限速已提交');
     await loadClientLimits();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     clientSubmitting.value = false;
@@ -357,16 +365,21 @@ function removeLimit(row: LimitRow) {
 }
 
 async function load() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/qos/limits');
     limits.value = (res.data?.limits || []) as LimitRow[];
     tcOutput.value = res.data?.tc || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
 
 async function submit() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   if (!limits.value.length) {
     ElMessage.warning('请先添加规则');
     return;
@@ -378,6 +391,7 @@ async function submit() {
     ElMessage.success('已提交');
     await load();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     submitting.value = false;
@@ -396,15 +410,20 @@ async function previewSmart() {
     const res = await api.get('/api/v1/htb/smart-plan', { params: { iface: smartIface.value, root_mbit: smartRoot.value } });
     smartPlan.value = res.data?.plan || res.data?.members || [];
   } catch (e: any) { showError(e); }
+    LoadFailed.value = true;
   smartLoading.value = false;
 }
 async function applySmart() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   smartApplying.value = true;
   try {
     await api.post('/api/v1/htb/smart-apply', { iface: smartIface.value, root_mbit: smartRoot.value });
     ElMessage.success('已下发');
     smartPlan.value = [];
   } catch (e: any) { showError(e); }
+    LoadFailed.value = true;
   smartApplying.value = false;
 }
 
@@ -461,6 +480,7 @@ function parseHtbDst(row: any) {
 }
 
 async function loadHtbConfig() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/htb/config');
     htbConfig.value.applied = res.data?.applied || false;
@@ -479,6 +499,7 @@ async function loadHtbConfig() {
       };
     }
   } catch (e: any) { showError(e); }
+    LoadFailed.value = true;
 }
 
 function prepareHtbBody() {
@@ -498,6 +519,9 @@ function prepareHtbBody() {
 }
 
 async function saveHtbConfig() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   htbSaving.value = true;
   htbMsg.value = ''; htbMsgOk.value = false;
   try {
@@ -507,6 +531,7 @@ async function saveHtbConfig() {
     htbMsg.value = '配置已保存（未下发）';
     htbMsgOk.value = true;
   } catch (e: any) {
+    LoadFailed.value = true;
     htbMsg.value = errDetail(e, '保存失败');
     htbMsgOk.value = false;
   } finally {
@@ -524,6 +549,7 @@ async function htbDryRun() {
     htbMsg.value = res.data?.detail || 'Dry-run 完成，未下发';
     htbMsgOk.value = true;
   } catch (e: any) {
+    LoadFailed.value = true;
     htbMsg.value = errDetail(e, 'Dry-run 失败');
     htbMsgOk.value = false;
   } finally {
@@ -543,6 +569,7 @@ async function htbConfirmApply() {
     htbMsgOk.value = !!res.data?.applied;
     htbConfig.value.applied = !!res.data?.applied;
   } catch (e: any) {
+    LoadFailed.value = true;
     htbMsg.value = errDetail(e, '应用失败');
     htbMsgOk.value = false;
   } finally {
@@ -559,6 +586,7 @@ async function htbCleanup() {
     htbMsg.value = res.data?.applied ? '已清理 ' + htbCfg.value.iface : (res.data?.detail || '未执行');
     htbMsgOk.value = !!res.data?.applied;
   } catch (e: any) {
+    LoadFailed.value = true;
     htbMsg.value = errDetail(e, '清理失败');
     htbMsgOk.value = false;
   } finally {
@@ -581,6 +609,7 @@ async function showHtbTc() {
       htbMsgOk.value = true;
     }
   } catch (e: any) {
+    LoadFailed.value = true;
     htbMsg.value = errDetail(e, '获取 tc 失败');
     htbMsgOk.value = false;
   } finally {
@@ -597,6 +626,7 @@ async function showHtbReport() {
     htbMsg.value = res.data?.config?.iface ? '当前配置：' + res.data.config.iface + ' / ' + res.data.config.root_rate_mbit + ' Mbit' : '无保存配置';
     htbMsgOk.value = true;
   } catch (e: any) {
+    LoadFailed.value = true;
     htbMsg.value = errDetail(e, '获取报告失败');
     htbMsgOk.value = false;
   } finally {
@@ -620,6 +650,7 @@ const limitRulesError = ref('');
 const limitRulesData = ref<any>({});
 
 async function loadLimitRules() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   limitRulesLoading.value = true;
   limitRulesError.value = '';
   limitRulesData.value = {};
@@ -627,6 +658,7 @@ async function loadLimitRules() {
     const res = await api.get('/api/v1/htb/limit-rules', { params: { iface: limitRulesIface.value } });
     limitRulesData.value = res.data || {};
   } catch (e: any) {
+    LoadFailed.value = true;
     limitRulesError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     ElMessage.error(limitRulesError.value);
   } finally {

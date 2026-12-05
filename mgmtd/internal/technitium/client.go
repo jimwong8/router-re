@@ -26,24 +26,86 @@ type Client struct {
 // 每 10 分钟主动重登一次，避免长时间空闲后首个请求拿到 invalid-token。
 const tokenTTL = 10 * time.Minute
 
-// NewClient 构造一个客户端。cfg.BaseURL 必须已由调用方校验过合法性。
+// sessionTimeout 是底层连接空闲回收窗口。每个 server handler 都新建 client，
+// 所以共享 client 的 Transport 是复用 TCP 连接、避免每次重握手的关键。
+const sessionTimeout = 90 * time.Second
+
+// shared 按「BaseURL + Username」缓存 client。server 每个 handler 都调用
+// NewClient，若每次都新建，连接池和 token 缓存全部作废——上游 4.9ms 的接口
+// 会退化成每次重新 TCP 握手 + 重新取 token 的 90ms。共享后同一实例复用连接
+// 与 token，server 侧无需改动。
+var shared sync.Map // map[string]*Client
+
+// configKey 只取能区分实例的字段：BaseURL 归一化尾斜杠，Username 区分账号。
+// 密码/超时变更由一个独立锁闸统一处理，见 NewClient。
+func configKey(cfg Config) string {
+	return strings.TrimRight(cfg.BaseURL, "/") + "\x00" + cfg.Username
+}
+
+// configMu 串行化「配置变更 → 作废旧实例」这一步。不加锁的话，两个并发请求
+// 分别携带新旧配置时会互相作废对方刚存进去的实例，导致缓存永远不命中。
+var configMu sync.Mutex
+
+// NewClient 返回与 cfg 对应的共享客户端；同一 BaseURL+Username 的调用拿到同一
+// 实例，从而复用底层 TCP 连接和 token。cfg.BaseURL 必须已由调用方校验过合法性。
+//
+// 配置变更（base_url / 账号 / 密码 / 超时）时旧实例会失效：内置字段与入参不一致，
+// 就替换为新实例（新实例 token 为空，下次请求自然重新登录，不会沿用旧凭据）。
 func NewClient(cfg Config) *Client {
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = 8 * time.Second
 	}
-	return &Client{
-		cfg:  cfg,
-		http: &http.Client{Timeout: timeout},
+	key := configKey(cfg)
+
+	configMu.Lock()
+	defer configMu.Unlock()
+
+	if v, ok := shared.Load(key); ok {
+		c := v.(*Client)
+		c.mu.Lock()
+		upToDate := c.cfg.BaseURL == cfg.BaseURL &&
+			c.cfg.Username == cfg.Username &&
+			c.cfg.Password == cfg.Password &&
+			c.http.Timeout == timeout
+		c.mu.Unlock()
+		if upToDate {
+			return c
+		}
 	}
+
+	c := &Client{
+		cfg:  cfg,
+		http: newTransportClient(timeout),
+	}
+	shared.Store(key, c)
+	return c
 }
 
-// base 返回去掉尾斜杠的 base URL。
+// newTransportClient 建一个带连接池共享 Transport 的 http.Client。
+// 所有实例共用 DefaultTransport 的连接池语义（Keep-Alive + 空闲复用），
+// 只是超时逐实例独立。
+func newTransportClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: sharedTransport}
+}
+
+// sharedTransport 是进程级单例 Transport：空闲连接池在所有 client 之间共享，
+// 关闭空闲连接由 Transport 自己回收，无需额外逻辑。
+var sharedTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = sessionTimeout
+	return tr
+}()
+
+// base 返回去掉尾斜杠的 base URL。cfg 在 client 构造后不再被写，无需持锁。
 func (c *Client) base() string {
-	return strings.TrimRight(c.cfg.BaseURL, "/")
+	u := c.cfg.BaseURL
+	return strings.TrimRight(u, "/")
 }
 
-// login 换一个新 token。调用方需持锁（外部入口 acquireToken 已持锁）。
+// loginLocked 换一个新 token。调用方需持锁（外部入口 acquireToken 已持锁）。
 func (c *Client) loginLocked() error {
 	u := fmt.Sprintf("%s/api/user/login?user=%s&pass=%s",
 		c.base(), url.QueryEscape(c.cfg.Username), url.QueryEscape(c.cfg.Password))
@@ -72,11 +134,36 @@ func (c *Client) loginLocked() error {
 	return nil
 }
 
-// acquireToken 返回一个有效 token；缓存过期或为空时自动重登。
+// acquireTokenFresh 返回一个 token，调用方刚收到 reject 这个 token 的 invalid-token。
+// client 现在是全进程共享的，多个并发请求可能同时撞上同一个过期 token：第一个重登后，
+// 其余请求再无条件"强制刷新"就会把刚发下的新 token 作废，形成重登风暴。所以仅当缓存
+// 里的 token 还是被拒的那个（tokenTime 仍等于 rejectAt）时才真正重登，否则复用新 token。
+func (c *Client) acquireTokenFresh(reject string, rejectAt time.Time) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reject != "" && c.token != "" && c.token != reject && c.tokenTime.After(rejectAt) &&
+		time.Since(c.tokenTime) < tokenTTL {
+		return c.token, nil
+	}
+	if c.token == reject || c.token == "" {
+		c.token = "" // 被拒的 token 必须作废，不能在被 acquireTokenLocked 复用
+	}
+	return c.acquireTokenLocked()
+}
+
+// acquireToken 取 token；refresh=true 表示调用方判定当前 token 已失效，强制重登。
 func (c *Client) acquireToken(refresh bool) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !refresh && c.token != "" && time.Since(c.tokenTime) < tokenTTL {
+	if refresh {
+		c.token = ""
+	}
+	return c.acquireTokenLocked()
+}
+
+// acquireTokenLocked 是持锁下的取 token 逻辑，需在锁内重新检查缓存。
+func (c *Client) acquireTokenLocked() (string, error) {
+	if c.token != "" && time.Since(c.tokenTime) < tokenTTL {
 		return c.token, nil
 	}
 	if err := c.loginLocked(); err != nil {
@@ -87,9 +174,15 @@ func (c *Client) acquireToken(refresh bool) (string, error) {
 
 // get 带 token 发起 GET；遇 invalid-token 自动重登一次再试。
 func (c *Client) get(path string, query url.Values) ([]byte, error) {
-	token, err := c.acquireToken(false)
-	if err != nil {
-		return nil, err
+	c.mu.Lock()
+	token, tokenAt := c.token, c.tokenTime
+	c.mu.Unlock()
+	var err error
+	if token == "" || time.Since(tokenAt) >= tokenTTL {
+		token, err = c.acquireToken(false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	doGet := func(tok string) (*http.Response, []byte, error) {
 		q := url.Values{}
@@ -112,7 +205,7 @@ func (c *Client) get(path string, query url.Values) ([]byte, error) {
 	}
 	// 探测 invalid-token：重登一次。
 	if strings.Contains(string(body), `"invalid-token"`) {
-		token, err = c.acquireToken(true)
+		token, err = c.acquireTokenFresh(token, tokenAt)
 		if err != nil {
 			return nil, err
 		}

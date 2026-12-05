@@ -284,6 +284,8 @@
 import { onMounted, ref, reactive } from 'vue';
 import { ElMessage } from 'element-plus';
 import api from '../api';
+// 配置是否加载失败：失败时表单是空的，保存必须被拦下，否则会用空数据覆盖真实配置。
+const LoadFailed = ref(false);
 
 const tab = ref('mesh');
 const localSite = ref('');
@@ -344,6 +346,7 @@ function toPayload() {
 }
 
 async function loadMesh() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/sdwan/mesh');
     const m = res.data?.mesh;
@@ -360,11 +363,15 @@ async function loadMesh() {
       }));
     }
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载拓扑失败');
   }
 }
 
 async function saveMesh() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   saveLoading.value = true;
   try {
     const body = toPayload();
@@ -372,6 +379,7 @@ async function saveMesh() {
     await api.post('/api/v1/sdwan/mesh', body);
     ElMessage.success('拓扑已保存');
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '保存失败');
   } finally {
     saveLoading.value = false;
@@ -379,6 +387,7 @@ async function saveMesh() {
 }
 
 async function loadPlan() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   planLoading.value = true;
   planError.value = '';
   try {
@@ -390,6 +399,7 @@ async function loadPlan() {
     }
     plan.value = res.data?.plan || null;
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '生成计划失败');
   } finally {
     planLoading.value = false;
@@ -397,6 +407,9 @@ async function loadPlan() {
 }
 
 async function applyMesh() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   applyLoading.value = true;
   try {
     const res = await api.post('/api/v1/sdwan/apply');
@@ -422,6 +435,7 @@ async function applyMesh() {
     }
     await Promise.all([loadGre(), loadIpsec(), loadPlan()]);
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '应用失败');
   } finally {
     applyLoading.value = false;
@@ -429,6 +443,7 @@ async function applyMesh() {
 }
 
 async function loadGre() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   greLoading.value = true;
   try {
     const [defs, st] = await Promise.all([
@@ -445,6 +460,7 @@ async function loadGre() {
     }));
     greStatus.value = st.data?.status || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载 GRE 失败');
   } finally {
     greLoading.value = false;
@@ -456,6 +472,9 @@ function addGre() {
 }
 
 async function saveGre() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   greSaveLoading.value = true;
   try {
     // The endpoint takes a bare array. enabled is sent explicitly: the server
@@ -475,6 +494,7 @@ async function saveGre() {
     ElMessage.success(`已保存 ${payload.length} 条隧道定义`);
     await loadGre();
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '保存失败');
   } finally {
     greSaveLoading.value = false;
@@ -482,6 +502,9 @@ async function saveGre() {
 }
 
 async function applyGre() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   greApplyLoading.value = true;
   try {
     const res = await api.post('/api/v1/tunnel/gre/apply');
@@ -494,6 +517,7 @@ async function applyGre() {
     }
     await loadGre();
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '应用失败');
   } finally {
     greApplyLoading.value = false;
@@ -501,6 +525,7 @@ async function applyGre() {
 }
 
 async function loadIpsec() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   ipsecLoading.value = true;
   try {
     const [conns, sas] = await Promise.all([
@@ -521,6 +546,7 @@ async function loadIpsec() {
     }));
     ipsecSas.value = sas.data?.raw || sas.data?.error || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载 IPsec 失败');
   } finally {
     ipsecLoading.value = false;
@@ -540,6 +566,9 @@ function addIpsec() {
 }
 
 async function saveIpsec() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   ipsecSaveLoading.value = true;
   try {
     const payload = ipsecDefs.value
@@ -563,6 +592,7 @@ async function saveIpsec() {
     ElMessage.success(`已保存 ${payload.length} 条连接定义`);
     await loadIpsec();
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '保存失败');
   } finally {
     ipsecSaveLoading.value = false;
@@ -570,6 +600,9 @@ async function saveIpsec() {
 }
 
 async function applyIpsec() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   ipsecApplyLoading.value = true;
   try {
     const res = await api.post('/api/v1/tunnel/ipsec/apply');
@@ -580,6 +613,7 @@ async function applyIpsec() {
     ElMessage.success(`已写入 ${res.data?.conns || 0} 条连接并重新加载 strongSwan`);
     await loadIpsec();
   } catch (e: any) {
+    LoadFailed.value = true;
     const d = e?.response?.data;
     showError(e, d?.error || '应用失败');
   } finally {

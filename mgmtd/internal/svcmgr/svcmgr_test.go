@@ -91,19 +91,69 @@ func TestSetEnabledUnknownService(t *testing.T) {
 }
 
 func TestStatusEnabledRunningFromRunner(t *testing.T) {
-	fr := newFake()
-	fr.Results["/etc/init.d/ssh enabled"] = nil    // enabled
-	fr.Results["/etc/init.d/ssh running"] = fmtErr // not running
+	// 实现已从 /etc/init.d/<name> enabled|running 改为 systemctl is-enabled|is-active。
+	// FakeRunner 返回 "ok" 作为 stdout，所以 is-enabled 需要能骗过 enabledStates：
+	// 这里用一个能返回真实 systemctl stdout 的桩。
+	fr := &stdoutRunner{outs: map[string]string{
+		"systemctl is-enabled": "enabled",
+	}}
 	m := New(fr)
 	st, err := m.Status("ssh")
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	if !st.Enabled {
-		t.Fatal("expected Enabled=true when 'enabled' probe succeeds")
+		t.Fatal("expected Enabled=true when 'is-enabled' says enabled")
 	}
 	if st.Running {
-		t.Fatal("expected Running=false when 'running' probe fails")
+		t.Fatal("expected Running=false when 'is-active' fails")
+	}
+}
+
+func TestStatusSystemctlActiveAndEnabled(t *testing.T) {
+	fr := &stdoutRunner{outs: map[string]string{
+		"systemctl is-enabled": "enabled",
+		"systemctl is-active":  "active",
+	}}
+	m := New(fr)
+	st, _ := m.Status("ssh")
+	if !st.Enabled || !st.Running {
+		t.Fatalf("expected enabled+running, got %+v", st)
+	}
+}
+
+// stdoutRunner 让每个命令 key 返回对应的 stdout，未列出的命令返回失败。
+type stdoutRunner struct{ outs map[string]string }
+
+func (r *stdoutRunner) Run(name string, args ...string) (string, error) {
+	key := name
+	if len(args) > 0 {
+		key = name + " " + args[0]
+	}
+	if out, ok := r.outs[key]; ok {
+		return out, nil
+	}
+	return "", fmtErr
+}
+
+func (r *stdoutRunner) RunWithInput(input, name string, args ...string) (string, error) {
+	return r.Run(name, args...)
+}
+
+func TestStatusFallsBackToInitDWhenNotEnabled(t *testing.T) {
+	// 模拟 ftp：unit 不存在（is-enabled/is-active 都失败），init.d running 成功。
+	fr := &FakeRunner{Results: map[string]error{
+		"systemctl is-enabled": fmtErr,
+		"systemctl is-active":  fmtErr,
+		"/etc/init.d/running":  nil,
+	}}
+	m := New(fr)
+	st, _ := m.Status("ftp")
+	if !st.Running {
+		t.Fatalf("expected init.d fallback to set Running=true, got %+v", st)
+	}
+	if st.Enabled {
+		t.Fatalf("init.d running should not set Enabled, got %+v", st)
 	}
 }
 

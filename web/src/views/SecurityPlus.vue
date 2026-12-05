@@ -522,6 +522,8 @@ function errDetail(e: any): string {
   if (d?.message) return String(d.message);
   return '';
 }
+// 配置是否加载失败：失败时表单是空的，保存必须被拦下，否则会用空数据覆盖真实配置。
+const LoadFailed = ref(false);
 
 const tab = ref('timesched');
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -567,6 +569,7 @@ const cfg = reactive({
 });
 
 async function loadDDoS() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/security/ddos');
     const d = res.data || {};
@@ -580,6 +583,7 @@ async function loadDDoS() {
       Object.assign(cfg, c);
     }
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载 DDoS 配置失败');
   }
 }
@@ -603,6 +607,7 @@ async function previewDDoS() {
     const res = await api.post('/api/v1/security/ddos', { config: cfg });
     if (res.data?.nft) ddosNft.value = res.data.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     ddosDetail.value = errDetail(e) || '预览失败';
     showError(e, '预览 DDoS 规则失败');
   } finally {
@@ -611,6 +616,9 @@ async function previewDDoS() {
 }
 
 async function applyDDoS() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   ddosDetail.value = '';
   ddosAppResp.value = null;
   ddosApplying.value = true;
@@ -619,6 +627,7 @@ async function applyDDoS() {
     ddosAppResp.value = res.data || {};
     if (res.data?.nft) ddosNft.value = res.data.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     ddosDetail.value = errDetail(e) || '应用失败';
     showError(e, '应用 DDoS 配置失败');
   } finally {
@@ -650,6 +659,7 @@ const newRule = reactive({
 });
 
 async function loadTimeSchedule() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   tsLoading.value = true;
   tsDetail.value = '';
   try {
@@ -658,6 +668,7 @@ async function loadTimeSchedule() {
     tsHeader.value = { now: d.now, timezone: d.timezone, count: d.count };
     tsRules.value = d.rules || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载时间段策略失败');
   } finally {
     tsLoading.value = false;
@@ -713,6 +724,7 @@ async function previewTimeSchedule() {
     const res = await api.post('/api/v1/policy/timeschedule', { rules: tsRules.value });
     if (res.data?.nft) tsNft.value = res.data.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     tsDetail.value = errDetail(e) || '预览失败';
     showError(e, '预览时间段规则失败');
   } finally {
@@ -721,6 +733,9 @@ async function previewTimeSchedule() {
 }
 
 async function applyTimeSchedule() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   tsDetail.value = '';
   tsAppResp.value = null;
   tsApplying.value = true;
@@ -729,6 +744,7 @@ async function applyTimeSchedule() {
     tsAppResp.value = res.data || {};
     if (res.data?.nft) tsNft.value = res.data.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     tsDetail.value = errDetail(e) || '应用失败';
     showError(e, '应用时间段规则失败');
   } finally {
@@ -747,6 +763,7 @@ const FW_CHAINS = ['input', 'forward', 'output'];
 const fwNft = ref('');
 
 async function loadFirewall() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   fwLoading.value = true;
   fwDetail.value = '';
   fwNft.value = '';
@@ -756,6 +773,7 @@ async function loadFirewall() {
     fwRules.value = d.rules || [];
     if (d.nft) fwNft.value = d.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     fwDetail.value = errDetail(e) || '加载防火墙规则失败';
     showError(e, '加载防火墙规则失败');
   } finally {
@@ -772,6 +790,9 @@ function removeFirewallRule(index: number) {
 }
 
 async function saveFirewall() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   fwSaving.value = true;
   fwDetail.value = '';
   fwNft.value = '';
@@ -784,6 +805,7 @@ async function saveFirewall() {
     fwRules.value = d.rules || [];
     if (d.nft) fwNft.value = d.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     fwDetail.value = errDetail(e) || '保存防火墙规则失败';
     showError(e, '保存防火墙规则失败');
   } finally {
@@ -799,6 +821,7 @@ const natRules = ref<{Type: string; Interface: string; Proto: string; SrcPort: s
 const natNft = ref('');
 
 async function loadNAT() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   natLoading.value = true;
   natDetail.value = '';
   natNft.value = '';
@@ -816,6 +839,7 @@ async function loadNAT() {
     }));
     if (d.nft) natNft.value = d.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     natDetail.value = errDetail(e) || '加载 NAT 规则失败';
     showError(e, '加载 NAT 规则失败');
   } finally {
@@ -832,6 +856,9 @@ function removeNATRule(index: number) {
 }
 
 async function saveNAT() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   natSaving.value = true;
   natDetail.value = '';
   natNft.value = '';
@@ -853,6 +880,7 @@ async function saveNAT() {
     }));
     if (d.nft) natNft.value = d.nft;
   } catch (e: any) {
+    LoadFailed.value = true;
     natDetail.value = errDetail(e) || '保存 NAT 规则失败';
     showError(e, '保存 NAT 规则失败');
   } finally {
@@ -871,6 +899,7 @@ const wfDnsmasq = ref('');
 const wfApplyStatus = ref<string>('');
 
 async function loadWebfilter() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   wfLoading.value = true;
   wfDetail.value = '';
   wfDnsmasq.value = '';
@@ -884,6 +913,7 @@ async function loadWebfilter() {
     }));
     if (d.dnsmasq) wfDnsmasq.value = d.dnsmasq;
   } catch (e: any) {
+    LoadFailed.value = true;
     wfDetail.value = errDetail(e) || '加载 Web 过滤规则失败';
     showError(e, '加载 Web 过滤规则失败');
   } finally {
@@ -900,6 +930,9 @@ function removeWebfilterRule(index: number) {
 }
 
 async function saveWebfilter() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   wfSaving.value = true;
   wfDetail.value = '';
   wfDnsmasq.value = '';
@@ -919,6 +952,7 @@ async function saveWebfilter() {
       else ElMessage.warning(d.detail);
     }
   } catch (e: any) {
+    LoadFailed.value = true;
     wfDetail.value = errDetail(e) || '保存 Web 过滤规则失败';
     showError(e, '保存 Web 过滤规则失败');
   } finally {
@@ -927,6 +961,9 @@ async function saveWebfilter() {
 }
 
 async function applyWebfilter() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   wfApplying.value = true;
   wfDetail.value = '';
   wfApplyStatus.value = '';
@@ -941,6 +978,7 @@ async function applyWebfilter() {
       wfDetail.value = '应用失败';
     }
   } catch (e: any) {
+    LoadFailed.value = true;
     wfDetail.value = errDetail(e) || '应用 Web 过滤失败';
     showError(e, '应用 Web 过滤失败');
   } finally {
@@ -949,6 +987,7 @@ async function applyWebfilter() {
 }
 
 async function loadWebfilterStatus() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   wfStatusLoading.value = true;
   wfApplyStatus.value = '';
   try {
@@ -961,6 +1000,7 @@ async function loadWebfilterStatus() {
     if (d.applied_at) parts.push(`applied_at: ${new Date(d.applied_at * 1000).toLocaleString()}`);
     wfApplyStatus.value = parts.join('\n');
   } catch (e: any) {
+    LoadFailed.value = true;
     wfApplyStatus.value = errDetail(e) || '获取应用状态失败';
     showError(e, '获取应用状态失败');
   } finally {
@@ -986,6 +1026,7 @@ async function deleteTimeSchedule(id: string) {
     }
     await loadTimeSchedule();
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '删除失败');
   }
 }
@@ -996,6 +1037,7 @@ const portmapDetail = ref('');
 const portmapRules = ref<any[]>([]);
 
 async function loadPortmap() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   portmapLoading.value = true;
   portmapDetail.value = '';
   try {
@@ -1003,6 +1045,7 @@ async function loadPortmap() {
     const d = res.data || {};
     portmapRules.value = d.rules || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     portmapDetail.value = errDetail(e) || '加载端口映射规则失败';
     showError(e, '加载端口映射规则失败');
   } finally {
@@ -1025,6 +1068,7 @@ async function deletePortmapRule(id: number) {
     }
     await loadPortmap();
   } catch (e: any) {
+    LoadFailed.value = true;
     portmapDetail.value = errDetail(e) || '删除失败';
     showError(e, '删除失败');
   }
@@ -1052,6 +1096,7 @@ function fwlogErr(e: any, fallback: string) {
 }
 
 async function loadFwLogAnalysis() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   fwlogLoading.value = true;
   fwlogDetail.value = '';
   try {
@@ -1065,6 +1110,7 @@ async function loadFwLogAnalysis() {
     fwlogSuspicious.value = d.suspicious || [];
     fwlogSuggestions.value = d.suggestions || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     fwlogErr(e, '加载防火墙日志分析失败');
   } finally {
     fwlogLoading.value = false;
@@ -1072,6 +1118,7 @@ async function loadFwLogAnalysis() {
 }
 
 async function loadFwLogSuggestions() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   fwlogSuggLoading.value = true;
   fwlogDetail.value = '';
   try {
@@ -1083,6 +1130,7 @@ async function loadFwLogSuggestions() {
     fwlogApplied.value = (d.applied === undefined ? null : !!d.applied);
     fwlogNote.value = d.note || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     fwlogErr(e, '加载封禁建议失败');
   } finally {
     fwlogSuggLoading.value = false;

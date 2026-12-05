@@ -69,6 +69,10 @@ func (r *dpiFakeRunner) RunWithInput(input, name string, args ...string) (string
 func newDPITestServer(t *testing.T) (*Server, *dpiFakeQueue, *dpiFakeRunner) {
 	t.Helper()
 	s := New(Config{Addr: ":0", SecretKey: []byte("0123456789abcdef0123456789abcdef")})
+	// dpiEngine 是包级单例：上一个测试 enable 后若没停掉，本测试的 disable 分支
+	// 会因为"本来就没跑"或"还残留 running=true"而误判。先做一次幂等清理，
+	// 让每个用例从确定的"未运行"状态开始。（Stop 在 running=false 时直接返回）
+	_ = s.dpiEngine.Stop()
 	fq := &dpiFakeQueue{}
 	fr := &dpiFakeRunner{}
 	s.aclApplier = fr

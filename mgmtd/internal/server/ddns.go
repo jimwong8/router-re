@@ -41,8 +41,15 @@ func (s *Server) handleSetDDNSConfig(w http.ResponseWriter, r *http.Request) {
 			cfg.Token = old.Token
 		}
 	}
-	b, _ := json.Marshal(cfg)
-	_ = s.store.Set("ddns", "config", string(b))
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		writeJSON(w, 500, errBody(10530, "marshal failed", err.Error()))
+		return
+	}
+	if err := s.store.Set("ddns", "config", string(b)); err != nil {
+		writeJSON(w, 500, errBody(10534, "persist failed", err.Error()))
+		return
+	}
 	out := cfg
 	if out.Token != "" {
 		out.Token = maskToken(out.Token)
@@ -116,8 +123,17 @@ func (s *Server) handleSetNTPConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(10115, "validation failed", err.Error()))
 		return
 	}
-	b, _ := json.Marshal(cfg)
-	_ = s.store.Set("ntp", "config", string(b))
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		writeJSON(w, 500, errBody(10530, "marshal failed", err.Error()))
+		return
+	}
+	// 持久化必须先成功：store 写不进去还继续下发，会让运行态和重启后的状态不一致
+	// （用户在界面上看到"已应用"，重启后配置回退到旧值）。
+	if err := s.store.Set("ntp", "config", string(b)); err != nil {
+		writeJSON(w, 500, errBody(10534, "persist failed", err.Error()))
+		return
+	}
 	res := map[string]interface{}{
 		"config":  cfg,
 		"text":    ddns.RenderTimesyncd(cfg),
@@ -125,7 +141,7 @@ func (s *Server) handleSetNTPConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// 启用和停用都要真正下发。原来只有启用时才调 Apply，禁用时只是把
 	// 配置写进 store 就返回 applied:false——关掉的 NTP 其实还在同步。
-	err := ddns.ApplyTimesyncd(execx.DefaultRunner{}, cfg)
+	err = ddns.ApplyTimesyncd(execx.DefaultRunner{}, cfg)
 	res["applied"] = err == nil
 	if err != nil {
 		res["reason"] = err.Error()

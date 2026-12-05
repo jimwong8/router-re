@@ -990,7 +990,7 @@ func (s *Server) handleSetDHCPConfig(w http.ResponseWriter, r *http.Request) {
 	b, _ := json.Marshal(cfg)
 	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
 		s.logAudit(r, "dhcp.config.set", cfg.Interface, "fail", "persist: "+err.Error())
-		writeJSON(w, 500, errBody(10530, "persist failed", err.Error()))
+		writeJSON(w, 500, errBody(10534, "persist failed", err.Error()))
 		return
 	}
 	if cfg.Domain != "" {

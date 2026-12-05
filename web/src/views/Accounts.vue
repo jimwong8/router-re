@@ -388,6 +388,8 @@ interface WechatConfig {
   appid: string;
   appsecret: string;
 }
+// 配置是否加载失败：失败时表单是空的，保存必须被拦下，否则会用空数据覆盖真实配置。
+const LoadFailed = ref(false);
 
 const tab = ref('accounts');
 const accounts = ref<Account[]>([]);
@@ -483,11 +485,13 @@ function statusType(s: string): string {
 }
 
 async function loadAccounts() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   loading.value = true;
   try {
     const res = await api.get('/api/v1/accounts');
     accounts.value = res.data?.accounts || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     loading.value = false;
@@ -495,24 +499,29 @@ async function loadAccounts() {
 }
 
 async function loadPlans() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/billing/plans');
     plans.value = res.data?.plans || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
 
 async function loadSummary() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/billing/summary');
     Object.assign(summary, res.data || {});
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
 
 async function loadAll() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   await Promise.all([loadAccounts(), loadPlans(), loadSummary()]);
 }
 
@@ -543,6 +552,7 @@ async function createAccount() {
     form.expire_days = 0;
     await loadAll();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     saving.value = false;
@@ -569,6 +579,7 @@ async function doImport() {
     }
     await loadAll();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     importing.value = false;
@@ -581,6 +592,7 @@ async function resetUsage(row: Account) {
     ElMessage.success('用量已重置');
     await loadAll();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
@@ -597,6 +609,7 @@ async function bindMac(row: Account) {
     ElMessage.success('MAC 已绑定');
     await loadAll();
   } catch (e: any) {
+    LoadFailed.value = true;
     if (e === 'cancel' || e?.action === 'cancel') return;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
@@ -613,11 +626,13 @@ async function removeAccount(row: Account) {
     ElMessage.success('账号已删除');
     await loadAll();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
 
 async function loadSmsConfig() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   smsError.value = '';
   try {
     const res = await api.get('/api/v1/auth/sms/config');
@@ -633,6 +648,7 @@ async function loadSmsConfig() {
       smsHeaders.value = Object.entries(d.headers || {}).map(([k, v]) => ({ key: k, value: String(v) }));
     }
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载 SMS 配置失败');
   }
 }
@@ -646,6 +662,9 @@ function headersToMap() {
 }
 
 async function saveSmsConfig() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   smsSaving.value = true;
   smsError.value = '';
   try {
@@ -660,6 +679,7 @@ async function saveSmsConfig() {
     ElMessage.success('SMS 配置已保存');
     await loadSmsConfig();
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '保存 SMS 配置失败');
   } finally {
     smsSaving.value = false;
@@ -692,6 +712,7 @@ async function testSms() {
     await api.post('/api/v1/auth/sms/send', { phone: smsTestPhone.value });
     ElMessage.success('验证码已发送');
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '发送验证码失败');
   } finally {
     smsTesting.value = false;
@@ -709,6 +730,7 @@ async function verifySms() {
     await api.post('/api/v1/auth/sms/verify', { phone: smsTestPhone.value, code: smsTestCode.value });
     ElMessage.success('验证码校验通过');
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '验证码校验失败');
   } finally {
     smsVerifying.value = false;
@@ -716,6 +738,7 @@ async function verifySms() {
 }
 
 async function loadWechatConfig() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   wechatError.value = '';
   try {
     const res = await api.get('/api/v1/auth/wechat/config');
@@ -727,6 +750,7 @@ async function loadWechatConfig() {
       appsecret: '',
     };
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载微信配置失败');
   }
 }
@@ -736,6 +760,9 @@ function onWechatSecretInput() {
 }
 
 async function saveWechatConfig() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   wechatSaving.value = true;
   wechatError.value = '';
   try {
@@ -749,6 +776,7 @@ async function saveWechatConfig() {
     ElMessage.success('微信配置已保存');
     await loadWechatConfig();
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '保存微信配置失败');
   } finally {
     wechatSaving.value = false;
@@ -768,6 +796,7 @@ async function wechatLogin() {
     const d = res.data || {};
     ElMessage.success(`登录成功，openid=${d.openid || '-'}`);
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '微信登录失败');
   } finally {
     wechatLogining.value = false;
@@ -780,6 +809,9 @@ async function verifyWechat() {
 }
 
 async function savePlans() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口，
+  // 而不是只记一个没人读的标记。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   if (!planForm.name) {
     ElMessage.warning('套餐名称必填');
     return;
@@ -796,6 +828,7 @@ async function savePlans() {
     await loadPlans();
     await loadSummary();
   } catch (e: any) {
+    LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     planSaving.value = false;
@@ -818,6 +851,7 @@ const billGenError = ref('');
 const skippedBills = ref<string[]>([]);
 
 async function loadAccountingStatus() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   acctError.value = '';
   try {
     const res = await api.get('/api/v1/accounting/status');
@@ -828,25 +862,30 @@ async function loadAccountingStatus() {
     acctStatus.available = !!d.available;
     acctStatus.reason = d.reason || '';
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载计费状态失败');
     acctError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
   }
 }
 
 async function loadAccountingReport() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/accounting/report');
     acctReport.value = res.data?.report || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载用量报表失败');
   }
 }
 
 async function loadBills() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/billing/bills');
     bills.value = res.data?.bills || [];
   } catch (e: any) {
+    LoadFailed.value = true;
     showError(e, '加载账单列表失败');
   }
 }
@@ -868,6 +907,7 @@ async function generateBills() {
     ElMessage.success(`已生成 ${d.count || 0} 条账单`);
     await loadBills();
   } catch (e: any) {
+    LoadFailed.value = true;
     const msg = e?.response?.data?.detail || e?.response?.data?.message || e.message;
     ElMessage.error(msg);
     billGenError.value = msg;
@@ -877,6 +917,7 @@ async function generateBills() {
 }
 
 async function loadAccountingAll() {
+  LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   await Promise.all([loadAccountingStatus(), loadAccountingReport(), loadBills()]);
 }
 

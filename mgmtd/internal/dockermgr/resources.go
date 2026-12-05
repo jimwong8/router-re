@@ -96,6 +96,16 @@ func requireReady(st Status) error {
 	return nil
 }
 
+// invalidateStatusIf records a successful mutation: the cached Status is
+// dropped so the next request re-probes engine state instead of serving a
+// pre-action snapshot. Failed commands leave the cache alone — nothing changed.
+func (m *Manager) invalidateStatusIf(err error) error {
+	if err == nil {
+		m.InvalidateStatus()
+	}
+	return err
+}
+
 func jsonLines[T any](out string) ([]T, error) {
 	items := make([]T, 0)
 	s := bufio.NewScanner(strings.NewReader(out))
@@ -148,7 +158,8 @@ func (m *Manager) ContainerAction(id, action string) (string, error) {
 		cmd = "rm"
 		args = append([]string{"-f"}, args...)
 	}
-	return m.run("30s", append([]string{cmd}, args...)...)
+	out, err := m.run("30s", append([]string{cmd}, args...)...)
+	return out, m.invalidateStatusIf(err)
 }
 
 // Images returns the local image list.
@@ -171,7 +182,8 @@ func (m *Manager) PullImage(ref string) (string, error) {
 	if err := requireReady(m.Status()); err != nil {
 		return "", err
 	}
-	return m.run("180s", "pull", ref)
+	out, err := m.run("180s", "pull", ref)
+	return out, m.invalidateStatusIf(err)
 }
 
 // RemoveImage removes a local image.
@@ -182,7 +194,8 @@ func (m *Manager) RemoveImage(id string) (string, error) {
 	if err := requireReady(m.Status()); err != nil {
 		return "", err
 	}
-	return m.run("30s", "rmi", id)
+	out, err := m.run("30s", "rmi", id)
+	return out, m.invalidateStatusIf(err)
 }
 
 // Networks returns Docker networks.
@@ -213,7 +226,8 @@ func (m *Manager) CreateNetwork(name, driver string) (string, error) {
 	if err := requireReady(m.Status()); err != nil {
 		return "", err
 	}
-	return m.run("30s", "network", "create", "--driver", driver, name)
+	out, err := m.run("30s", "network", "create", "--driver", driver, name)
+	return out, m.invalidateStatusIf(err)
 }
 
 // RemoveNetwork removes a Docker network.
@@ -224,7 +238,8 @@ func (m *Manager) RemoveNetwork(id string) (string, error) {
 	if err := requireReady(m.Status()); err != nil {
 		return "", err
 	}
-	return m.run("30s", "network", "rm", id)
+	out, err := m.run("30s", "network", "rm", id)
+	return out, m.invalidateStatusIf(err)
 }
 
 // Volumes returns Docker volumes.
@@ -247,7 +262,8 @@ func (m *Manager) RemoveVolume(name string) (string, error) {
 	if err := requireReady(m.Status()); err != nil {
 		return "", err
 	}
-	return m.run("30s", "volume", "rm", name)
+	out, err := m.run("30s", "volume", "rm", name)
+	return out, m.invalidateStatusIf(err)
 }
 
 // SystemDF returns Docker disk usage grouped by resource type.
@@ -333,7 +349,8 @@ func (m *Manager) CreateContainer(req ContainerCreateRequest) (string, error) {
 	if cmd := strings.TrimSpace(req.Command); cmd != "" {
 		args = append(args, strings.Fields(cmd)...)
 	}
-	return m.run("180s", args...)
+	out, err := m.run("180s", args...)
+	return out, m.invalidateStatusIf(err)
 }
 
 // CreateVolume creates a local volume with a whitelisted driver.
@@ -352,7 +369,8 @@ func (m *Manager) CreateVolume(name, driver string) (string, error) {
 	if err := requireReady(m.Status()); err != nil {
 		return "", err
 	}
-	return m.run("30s", "volume", "create", "--driver", driver, name)
+	out, err := m.run("30s", "volume", "create", "--driver", driver, name)
+	return out, m.invalidateStatusIf(err)
 }
 
 // ContainerDetail returns a compact inspect view for the UI.
@@ -495,7 +513,10 @@ func (m *Manager) Exec(id string, argv []string) (string, error) {
 		return "", err
 	}
 	args := append([]string{"exec", id}, argv...)
-	return m.run("30s", args...)
+	out, err := m.run("30s", args...)
+	// exec is read-only and its whitelist (ls/ps/df/cat/...) cannot change engine
+	// state, so it deliberately does not invalidate the Status cache.
+	return out, err
 }
 
 type ComposeProject struct {
@@ -705,8 +726,13 @@ func (m *Manager) ComposeAction(project, action string, confirm bool) (string, e
 		args = append(args, "pull")
 		timeout = "180s"
 	case "logs":
+		// logs is read-only; do not pay an extra probe for it.
 		args = append(args, "logs", "--tail", "200")
 		timeout = "8s"
 	}
-	return m.runCompose(timeout, args...)
+	out, err := m.runCompose(timeout, args...)
+	if action != "logs" {
+		err = m.invalidateStatusIf(err)
+	}
+	return out, err
 }
