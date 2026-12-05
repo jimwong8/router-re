@@ -106,10 +106,26 @@ python3 ~/.hermes/skills/devops/remote-execution/scripts/chunk_push.py \
 ## 八、常见问题
 
 **进入管理提示 401**
-不是登录过期，是终端侧拒绝了 agent 的凭据——通常是有人在设备上改了管理员密码。
-密码现在放在 `/etc/router-re/agent.env`（0600），由 systemd `EnvironmentFile`
-注入；**不要再写回 `-local-pass` 命令行**，那会让口令出现在 `ps aux` 里被任何
-本机用户读到。改完 mgmtd 密码后跑 `scripts/harden-mgmtd-password.sh` 会同步该文件。
+不是登录过期，是终端侧拒绝了 agent 的凭据。
+
+agent 现在用**独立账号 `cloud-agent`** 访问本机 mgmtd，和管理员密码解耦——
+管理员改密码不会再让中心断连。口令在 `/etc/router-re/agent.env`（0600），
+由 systemd `EnvironmentFile` 注入；**不要写回 `-local-pass` 命令行**，
+那会让口令出现在 `ps aux` 里。
+
+账号丢失或要重建时跑 `scripts/provision-agent-account.py`（在设备上执行）：
+它直接往 `users.json` 写一条 `cloud-agent` 记录（pbkdf2-sha256），
+不需要当前管理员密码，也不碰 admin 账号。
+
+**改了管理员密码，重启后却回退**
+mgmtd 的账号表只在设置了 `MGM_USER_FILE` 时才落盘。没有它，界面改的密码只
+存在于内存里，进程一重启就回到初始口令。unit 里必须有：
+`Environment=MGM_USER_FILE=/var/lib/router-re/users.json`
+
+**`MGM_SESSION_SECRET` 不能是固定值**
+写死的会话密钥等于让任何人伪造管理员 token。从 0600 的环境文件读
+（`/etc/router-re/mgmtd.env`），不要写在 unit 正文里。换掉之后所有已签发
+token 失效，所有人需要重新登录一次。
 
 **设备出厂默认口令**
 mgmtd 的内置默认是 `admin/admin123`。部署新设备后立刻执行
