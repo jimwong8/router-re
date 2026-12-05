@@ -131,7 +131,11 @@
             <el-descriptions-item label="在线">{{ summary.online }}</el-descriptions-item>
             <el-descriptions-item label="已过期">{{ summary.expired }}</el-descriptions-item>
             <el-descriptions-item label="超额">{{ summary.over_quota }}</el-descriptions-item>
-            <el-descriptions-item label="预计收入">{{ summary.revenue.toFixed(2) }} 元</el-descriptions-item>
+            <!-- 接口失败或字段缺失时 revenue 是 undefined，直接 .toFixed 会抛
+                 TypeError，整块收入汇总渲染不出来。 -->
+            <el-descriptions-item label="预计收入">
+              {{ money(summary.revenue) }} 元
+            </el-descriptions-item>
           </el-descriptions>
         </el-card>
       </el-tab-pane>
@@ -200,7 +204,7 @@
             <el-table-column prop="username" label="账号" width="120" />
             <el-table-column prop="plan_id" label="套餐" width="100" />
             <el-table-column prop="amount" label="金额(元)" width="100">
-              <template #default="{ row }">{{ row.amount.toFixed(2) }}</template>
+              <template #default="{ row }">{{ money(row.amount) }}</template>
             </el-table-column>
             <el-table-column prop="used_mb" label="已用(MB)" width="100" />
             <el-table-column prop="quota_mb" label="配额(MB)" width="100">
@@ -342,6 +346,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue';
+// 金额缺失时显示 —，不要 undefined / TypeError
+function money(v: any): string {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(2) : '—';
+}
+
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 

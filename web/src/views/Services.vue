@@ -80,11 +80,15 @@
             <el-table-column prop="user" label="用户" width="110" />
             <el-table-column label="CPU%" width="90">
               <template #default="{ row }">
-                <span :style="{ color: cpuColor(row.cpu_pct) }">{{ Number(row.cpu_pct).toFixed(1) }}</span>
+                <span v-if="row.cpu_pct != null" :style="{ color: cpuColor(row.cpu_pct) }">{{ Number(row.cpu_pct).toFixed(1) }}</span>
+                <span v-else class="muted">—</span>
               </template>
             </el-table-column>
             <el-table-column label="内存%" width="90">
-              <template #default="{ row }">{{ Number(row.mem_pct).toFixed(1) }}</template>
+              <template #default="{ row }">
+                <span v-if="row.mem_pct != null">{{ Number(row.mem_pct).toFixed(1) }}</span>
+                <span v-else class="muted">—</span>
+              </template>
             </el-table-column>
             <el-table-column prop="rss_kb" label="RSS(KB)" width="110" />
             <el-table-column prop="command" label="命令" min-width="300" show-overflow-tooltip />

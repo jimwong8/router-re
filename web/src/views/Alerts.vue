@@ -112,8 +112,23 @@
           <el-switch v-model="smtp.config.enabled" />
         </el-form-item>
       </el-form>
+      <el-alert
+        v-if="smtpLoadFailed"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-bottom:10px"
+        title="配置未能加载，保存已被禁用"
+        description="现在表单里是空的默认值，不是真实配置。直接保存会把已有配置覆盖掉。请先刷新页面或检查接口。"
+      />
       <div style="display:flex; gap:8px; flex-wrap:wrap">
-        <el-button type="primary" size="small" :loading="smtpSaving" @click="saveSmtp">保存 SMTP 配置</el-button>
+        <el-button
+          type="primary"
+          size="small"
+          :loading="smtpSaving"
+          :disabled="smtpLoadFailed"
+          @click="saveSmtp"
+        >保存 SMTP 配置</el-button>
         <el-button size="small" :loading="smtpPreviewing" @click="previewSmtp">生成预览</el-button>
       </div>
       <pre v-if="smtpPreview" class="smtp-preview">{{ smtpPreview }}</pre>
@@ -153,8 +168,23 @@
       <el-descriptions :column="1" size="small" style="margin-top:8px" v-if="trap.sink">
         <el-descriptions-item label="Sink">{{ trap.sink }}</el-descriptions-item>
       </el-descriptions>
+      <el-alert
+        v-if="trapLoadFailed"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-top:10px"
+        title="配置未能加载，保存已被禁用"
+        description="表单里是空的默认值，不是真实配置。直接保存会覆盖已有配置。"
+      />
       <div style="margin-top:10px">
-        <el-button type="primary" size="small" :loading="trapSaving" @click="saveTrap">保存 Trap 配置</el-button>
+        <el-button
+          type="primary"
+          size="small"
+          :loading="trapSaving"
+          :disabled="trapLoadFailed"
+          @click="saveTrap"
+        >保存 Trap 配置</el-button>
       </div>
       <el-alert
         v-if="trapMsg"
@@ -341,6 +371,10 @@ const smtp = ref({
     enabled: true,
   },
 });
+// 加载失败时不能装作"没配置过"：表单是空的，用户一保存就会把
+// 已有配置覆盖成空。所以记下失败，并在界面上挡住保存。
+const smtpLoadFailed = ref(false);
+const trapLoadFailed = ref(false);
 const smtpSaving = ref(false);
 const smtpPreviewing = ref(false);
 const smtpMsg = ref('');
@@ -351,7 +385,10 @@ async function loadSmtp() {
   try {
     const res = await api.get('/api/v1/notify/smtp');
     if (res.data?.config) smtp.value.config = { ...smtp.value.config, ...res.data.config };
-  } catch { /* silent */ }
+    smtpLoadFailed.value = false;
+  } catch {
+    smtpLoadFailed.value = true;
+  }
 }
 
 async function saveSmtp() {
@@ -404,7 +441,10 @@ async function loadTrap() {
     const res = await api.get('/api/v1/notify/trap');
     if (res.data?.target) trap.value.target = { ...trap.value.target, ...res.data.target };
     trap.value.sink = res.data?.sink || '';
-  } catch { /* silent */ }
+    trapLoadFailed.value = false;
+  } catch {
+    trapLoadFailed.value = true;
+  }
 }
 
 async function saveTrap() {

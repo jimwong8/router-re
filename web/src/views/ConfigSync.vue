@@ -143,8 +143,23 @@
         </el-form-item>
       </el-form>
 
+      <el-alert
+        v-if="haLoadFailed"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-top:8px"
+        title="HA 配置未能加载，保存已被禁用"
+        description="表单里是空默认值，不是真实配置。直接保存会把对端地址、密钥和同步项覆盖掉。"
+      />
+
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px">
-        <el-button type="primary" :loading="haSaving" @click="saveHaConfig">保存配置</el-button>
+        <el-button
+          type="primary"
+          :loading="haSaving"
+          :disabled="haLoadFailed"
+          @click="saveHaConfig"
+        >保存配置</el-button>
         <el-button :loading="haSyncing" @click="doHaSync">立即同步</el-button>
         <el-button :loading="haStatusLoading" @click="loadHaStatus">刷新状态</el-button>
       </div>
@@ -373,6 +388,9 @@ function kindLabel(kind: string): string {
 
 // ── HA 高可用 ──
 const ha = ref({ peer_url: '', secret: '', sync_keys: [] as string[] });
+// 配置读不到时不能当"没配过"：表单是空的，一保存就把对端配置覆盖成空。
+// 注意 res.ok 为 false（401/500）时既不抛异常也不进 catch，必须显式处理。
+const haLoadFailed = ref(false);
 const haSaving = ref(false);
 const haSyncing = ref(false);
 const haStatusLoading = ref(false);
@@ -396,15 +414,20 @@ function showError(body: any, fallback: string) {
 async function loadHaConfig() {
   try {
     const res = await fetch('/api/v1/ha/config', { headers: { Authorization: token() } });
-    if (res.ok) {
-      const d = await res.json();
-      ha.value = {
-        peer_url: d.peer_url || '',
-        secret: d.has_secret ? '••••••' : '',
-        sync_keys: d.sync_keys || [],
-      };
+    if (!res.ok) {
+      haLoadFailed.value = true;
+      return;
     }
-  } catch { /* silent */ }
+    const d = await res.json();
+    ha.value = {
+      peer_url: d.peer_url || '',
+      secret: d.has_secret ? '••••••' : '',
+      sync_keys: d.sync_keys || [],
+    };
+    haLoadFailed.value = false;
+  } catch {
+    haLoadFailed.value = true;
+  }
 }
 
 async function loadHaStatus() {
