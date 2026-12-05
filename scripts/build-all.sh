@@ -45,6 +45,8 @@ cd "$ROOT/mgmtd"
 CGO_ENABLED=0 go build -ldflags "-X main.Version=$VERSION" -o /tmp/mgmtd-new ./cmd/mgmtd
 CGO_ENABLED=0 go build -ldflags "-X main.Version=$VERSION" -o /tmp/router-cloud-new ./cmd/router-cloud
 CGO_ENABLED=0 go build -ldflags "-X main.Version=$VERSION" -o /tmp/router-agent-new ./cmd/router-agent
+# 从 iKuai 迁移配置用的一次性工具，不部署到设备，随构建产出备查
+CGO_ENABLED=0 go build -o /tmp/ikuaiimport ./cmd/ikuaiimport
 
 ls -l /tmp/mgmtd-new /tmp/router-cloud-new /tmp/router-agent-new | awk '{print $5, $NF}'
 echo "== 完成"
