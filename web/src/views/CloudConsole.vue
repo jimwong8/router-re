@@ -172,6 +172,19 @@
                 待升级<span class="n">({{ outdatedCount }})</span>
               </div>
             </div>
+            <!-- 分组统计：多站点之后，全量列表看不出哪一组掉队。
+                 每组显示 在线/总数，点一下就是按该组筛选。 -->
+            <div v-if="deviceGroups.length" class="label-groups">
+              <span class="lg-title">分组</span>
+              <div v-for="g in deviceGroups" :key="g.key" class="lg-item"
+                   :class="{ active: labelFilter === g.key }"
+                   @click="toggleGroup(g.key)">
+                <span class="lg-key">{{ g.key }}</span>
+                <span class="lg-count" :class="g.rate === 100 ? 'ok' : g.rate >= 60 ? 'warn' : 'bad'">
+                  {{ g.online }}/{{ g.total }}
+                </span>
+              </div>
+            </div>
             <el-table :data="filteredDevices" border stripe style="width:100%" @selection-change="onSelectionChange">
               <el-table-column type="selection" width="45" />
               <el-table-column label="类型" width="70" align="center">
@@ -949,6 +962,27 @@ function isPrivateIP(ip: string) {
   return /^(::1|f[cd][0-9a-f]{2}:)/i.test(ip);
 }
 
+// 每个标签 key 作为一组统计在线情况。设备可以同时属于多个组
+// （比如 site=防城港 和 isp=联通），所以总数可能大于设备数。
+const deviceGroups = computed(() => {
+  const m = new Map<string, { key: string; total: number; online: number }>()
+  for (const d of devices.value) {
+    for (const k of Object.keys(d.labels || {})) {
+      const g = m.get(k) || { key: k, total: 0, online: 0 }
+      g.total++
+      if (d.online) g.online++
+      m.set(k, g)
+    }
+  }
+  return [...m.values()]
+    .sort((a, b) => b.total - a.total || a.key.localeCompare(b.key))
+    .map(g => ({ ...g, rate: g.total ? Math.round((g.online / g.total) * 100) : 0 }))
+})
+
+function toggleGroup(key: string) {
+  labelFilter.value = labelFilter.value === key ? '' : key
+}
+
 function resetAuditFilter() {
   auditQ.value = '';
   auditDevice.value = '';
@@ -1336,6 +1370,19 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer); });
   background:#fff; color:#595959; border:1px solid transparent; transition:all .15s;
 }
 .count-tab:hover { color:#4794eb; }
+/* 分组条：比计数标签轻一档，避免两排同样重的控件抢注意力 */
+.label-groups { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:10px 0 4px; }
+.lg-title { font-size:12px; color:#909399; margin-right:2px; }
+.lg-item { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px;
+           background:#f4f5f9; cursor:pointer; font-size:12px; color:#606266; transition:background .15s; }
+.lg-item:hover { background:#e9ebf3; }
+.lg-item.active { background:rgba(71,148,235,.12); color:#2563eb; }
+.lg-key { font-weight:500; }
+.lg-count { font-family:ui-monospace,monospace; font-weight:600; }
+.lg-count.ok { color:#0f9f3c; }
+.lg-count.warn { color:#d98c00; }
+.lg-count.bad { color:#d33; }
+
 .count-tab.active { background:#4794eb; color:#fff; }
 .count-tab .n { opacity:.75; margin-left:2px; }
 
