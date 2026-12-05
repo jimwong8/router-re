@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -160,6 +161,11 @@ func (s *Server) linkDownAction() string {
 
 // tryLinkRedial 在链路 Down 后重拨接口，带冷却和次数上限。
 func (s *Server) tryLinkRedial(tgt linkcheck.Target, now time.Time) {
+	// 停用的线路不重拨。这句放在计数之前：进不了计数，重新启用后
+	// 也不会带着一个已经用掉的 linkRedialMax 名额回来。
+	if !isLineEnabled(s.wanAccessSpec(tgt.Iface)) {
+		return
+	}
 	s.health.mu.Lock()
 	n := s.health.downRedial[tgt.ID]
 	last := s.health.lastRedial[tgt.ID]
@@ -188,6 +194,11 @@ func (s *Server) tickTimingReset() {
 		spec := s.wanAccessSpec(iface)
 		tr := spec.TimingReset
 		if spec.Type != wanaccess.TypePPPoE || tr == nil || !tr.Enabled {
+			continue
+		}
+		// 停用的线路不参与定时重拨。不回写 lastCycle/firedAt：重新启用后
+		// 就当"刚配好"，从启用那一刻重新起算，而不是立刻补一次过期的重拨。
+		if !isLineEnabled(spec) {
 			continue
 		}
 
@@ -281,13 +292,22 @@ func dayMatched(days []int, now time.Time) bool {
 }
 
 // redial 断开再拨号。错误 IP、链路 Down、定时重拨三处共用。
+//
+// 这里是所有自动重拨的唯一收口，停用判断必须放在这：三个调用方将来
+// 再加一个，只要还走 redial 就不会把停用的线路拨起来。
 func (s *Server) redial(iface string) error {
+	if !isLineEnabled(s.wanAccessSpec(iface)) {
+		return errLineDisabled
+	}
 	if err := wanaccess.Hangup(iface); err != nil {
 		return err
 	}
 	time.Sleep(2 * time.Second)
 	return wanaccess.Dial(iface)
 }
+
+// errLineDisabled 表示线路已停用，自动重拨被拒绝。
+var errLineDisabled = errors.New("线路已停用，不重拨")
 
 // tzName 返回设备时区名。
 func tzName() string {

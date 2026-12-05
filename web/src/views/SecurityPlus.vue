@@ -525,6 +525,60 @@
           <div v-if="fwlogNote" style="margin-top:8px; font-size:13px; color:#606266">{{ fwlogNote }}</div>
           <div v-if="fwlogApplied !== null" style="margin-top:4px; font-size:13px; color:#606266">applied={{ fwlogApplied }}</div>
         </el-tab-pane>
+        <!-- ===== Tab 7: ARP 绑定（IP-MAC） ===== -->
+        <el-tab-pane label="ARP 绑定" name="arpbind">
+          <el-alert v-if="arpbDetail" type="error" :closable="false" show-icon :title="arpbDetail" style="margin-bottom:12px" />
+          <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center; flex-wrap:wrap">
+            <el-button type="primary" size="small" :loading="arpbLoading" @click="loadArpBindings">刷新在线终端</el-button>
+            <el-button type="primary" size="small" :disabled="!arpbSelected.length" :loading="arpbBinding"
+              @click="bindSelectedArp">批量绑定（{{ arpbSelected.length }}）</el-button>
+            <el-input v-model="arpbFilter" size="small" placeholder="按 IP / MAC / 接口过滤" clearable style="width:220px" />
+            <el-checkbox v-model="arpbOnlyUnbound" size="small">只看未绑定</el-checkbox>
+            <span style="font-size:13px; color:#606266">
+              在线 {{ arpbOnline }} · 已绑定 {{ arpbBound }}
+            </span>
+          </div>
+          <el-alert type="info" :closable="false" show-icon style="margin-bottom:8px"
+            title="绑定会写入内核邻居表 permanent 条目（ip neigh replace … nud permanent）；重启后由 systemd 保留，解绑即删除该条目。" />
+          <el-table :data="arpbFiltered" size="small" border style="width:100%" empty-text="暂无在线终端"
+            @selection-change="onArpSelect">
+            <el-table-column type="selection" width="46" />
+            <el-table-column prop="IP" label="IP" min-width="140" />
+            <el-table-column prop="MAC" label="MAC" min-width="170">
+              <template #default="scope">
+                <span v-if="scope.row.MAC" style="font-family:ui-monospace,monospace">{{ scope.row.MAC }}</span>
+                <span v-else style="color:#c0c4cc">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="Iface" label="接口" min-width="110" />
+            <el-table-column label="状态" width="120">
+              <template #default="scope">
+                <el-tag size="small" :type="arpbStateType(scope.row.State)">{{ scope.row.State }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="绑定" width="100">
+              <template #default="scope">
+                <el-tag size="small" :type="scope.row.Bound ? 'success' : 'info'">
+                  {{ scope.row.Bound ? '已绑定' : '未绑定' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="110" fixed="right">
+              <template #default="scope">
+                <el-button v-if="scope.row.Bound" size="small" type="danger"
+                  :loading="arpbRowBusy === scope.row.Iface + '|' + scope.row.IP"
+                  @click="unbindArpRow(scope.row)">解绑</el-button>
+                <el-button v-else size="small" type="primary" :disabled="!scope.row.MAC"
+                  :loading="arpbRowBusy === scope.row.Iface + '|' + scope.row.IP"
+                  @click="bindArpRow(scope.row)">绑定</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div v-if="arpbLastResults.length" style="margin-top:12px">
+            <div style="font-weight:bold; margin-bottom:4px">最近一次批量结果：</div>
+            <pre class="tool-pre">{{ arpbResultsText }}</pre>
+          </div>
+        </el-tab-pane>
       </el-tabs>
     </el-card>
   </div>
@@ -533,7 +587,7 @@
 <script setup lang="ts">
 import PresetInput from '../components/PresetInput.vue';
 import { CIDRS, HOSTS, IFACES, IP_OR_CIDR, PORTS, PRIVATE_IPS } from '../utils/presets';
-import { ref, reactive, onMounted } from 'vue';
+import { ref, reactive, onMounted, computed } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
@@ -1038,7 +1092,141 @@ async function loadWebfilterStatus() {
   }
 }
 
-onMounted(() => { loadDDoS(); loadTimeSchedule(); });
+onMounted(() => { loadDDoS(); loadTimeSchedule(); loadArpBindings(); });
+
+// ---------- Tab 7: ARP 绑定（IP-MAC） ----------
+interface ArpBindingRow {
+  Iface: string;
+  IP: string;
+  MAC: string;
+  State: string;
+  Bound: boolean;
+}
+interface ArpBindResultRow {
+  iface: string;
+  ip: string;
+  mac?: string;
+  ok: boolean;
+  already?: boolean;
+  error?: string;
+}
+const arpbRows = ref<ArpBindingRow[]>([]);
+const arpbSelected = ref<ArpBindingRow[]>([]);
+const arpbFilter = ref('');
+const arpbOnlyUnbound = ref(false);
+const arpbOnline = ref(0);
+const arpbBound = ref(0);
+const arpbDetail = ref('');
+const arpbLoading = ref(false);
+const arpbBinding = ref(false);
+const arpbRowBusy = ref('');
+const arpbLastResults = ref<ArpBindResultRow[]>([]);
+
+const arpbFiltered = computed(() => {
+  const q = arpbFilter.value.trim().toLowerCase();
+  return arpbRows.value.filter((r) => {
+    if (arpbOnlyUnbound.value && r.Bound) return false;
+    if (!q) return true;
+    return `${r.IP} ${r.MAC} ${r.Iface}`.toLowerCase().includes(q);
+  });
+});
+
+const arpbResultsText = computed(() =>
+  arpbLastResults.value
+    .map((r) => `${r.ok ? '✓' : '✗'} ${r.ip} ${r.mac || ''} @ ${r.iface}${r.ok ? '' : ' — ' + (r.error || '失败')}`)
+    .join('\n'),
+);
+
+function arpbStateType(state: string): 'success' | 'warning' | 'info' | 'danger' {
+  const s = (state || '').toUpperCase();
+  if (s === 'PERMANENT') return 'success';
+  if (s === 'REACHABLE') return 'success';
+  if (s === 'STALE' || s === 'DELAY' || s === 'PROBE') return 'warning';
+  return 'info';
+}
+
+function onArpSelect(rows: ArpBindingRow[]) {
+  arpbSelected.value = rows;
+}
+
+async function loadArpBindings() {
+  arpbLoading.value = true;
+  arpbDetail.value = '';
+  try {
+    const res = await api.get('/api/v1/arp/bindings');
+    const d = res.data || {};
+    arpbRows.value = d.bindings || [];
+    arpbOnline.value = d.online ?? 0;
+    arpbBound.value = d.bound ?? 0;
+  } catch (e: any) {
+    arpbDetail.value = errDetail(e) || '加载在线终端失败';
+    showError(e, '加载在线终端失败');
+  } finally {
+    arpbLoading.value = false;
+  }
+}
+
+async function bindSelectedArp() {
+  const items = arpbSelected.value.filter((r) => r.MAC && !r.Bound);
+  if (!items.length) {
+    ElMessage.warning('请选择至少一台未绑定且有 MAC 的终端');
+    return;
+  }
+  arpbBinding.value = true;
+  arpbDetail.value = '';
+  try {
+    const res = await api.post('/api/v1/arp/bindings', {
+      bindings: items.map((r) => ({ iface: r.Iface, ip: r.IP, mac: r.MAC })),
+    });
+    const d = res.data || {};
+    arpbLastResults.value = d.results || [];
+    if (d.failed) ElMessage.warning(`绑定完成：成功 ${d.ok}，失败 ${d.failed}`);
+    else ElMessage.success(`已绑定 ${d.ok} 台终端`);
+  } catch (e: any) {
+    const body = e?.response?.data;
+    arpbLastResults.value = body?.results || [];
+    arpbDetail.value = errDetail(e) || '批量绑定失败';
+    showError(e, '批量绑定失败');
+  } finally {
+    arpbBinding.value = false;
+    await loadArpBindings();
+  }
+}
+
+async function bindArpRow(row: ArpBindingRow) {
+  arpbRowBusy.value = row.Iface + '|' + row.IP;
+  try {
+    await api.post('/api/v1/arp/bindings', {
+      bindings: [{ iface: row.Iface, ip: row.IP, mac: row.MAC }],
+    });
+    ElMessage.success(`已绑定 ${row.IP}`);
+  } catch (e: any) {
+    showError(e, `绑定 ${row.IP} 失败`);
+  } finally {
+    arpbRowBusy.value = '';
+    await loadArpBindings();
+  }
+}
+
+async function unbindArpRow(row: ArpBindingRow) {
+  try {
+    await ElMessageBox.confirm(`确定解绑 ${row.IP}（${row.MAC}）？`, '提示', { type: 'warning' });
+  } catch {
+    return;
+  }
+  arpbRowBusy.value = row.Iface + '|' + row.IP;
+  try {
+    await api.delete('/api/v1/arp/bindings', {
+      data: { bindings: [{ iface: row.Iface, ip: row.IP }] },
+    });
+    ElMessage.success(`已解绑 ${row.IP}`);
+  } catch (e: any) {
+    showError(e, `解绑 ${row.IP} 失败`);
+  } finally {
+    arpbRowBusy.value = '';
+    await loadArpBindings();
+  }
+}
 
 // ---------- Tab 2: TimeSchedule Delete ----------
 async function deleteTimeSchedule(id: string) {

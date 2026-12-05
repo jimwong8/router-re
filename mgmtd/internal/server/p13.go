@@ -2,11 +2,13 @@ package server
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 	"github.com/jimwong/router-re/mgmtd/internal/multiwan"
+	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 	"github.com/jimwong/router-re/mgmtd/internal/webadmin"
 )
 
@@ -186,6 +188,7 @@ func (s *Server) applyWANProbeResult(member string, success bool, errMsg string,
 	if !ok {
 		st = multiwan.State{Name: member, Up: true}
 	}
+	prevUp := st.Up
 	st = multiwan.Update(st, success, errMsg, now, probe)
 	states[member] = st
 
@@ -193,7 +196,63 @@ func (s *Server) applyWANProbeResult(member string, success bool, errMsg string,
 	if err := s.store.Set("multiwan", wanStatesKey, string(b)); err != nil {
 		return st, states, err
 	}
+	// 只有状态**翻转**才碰内核：普通探测只更新统计，绝不能每次都重下路由。
+	if ok && prevUp != st.Up {
+		s.onWANStateFlip(member, prevUp, st.Up, states)
+	}
 	return st, states, nil
+}
+
+// onWANStateFlip 在一条线路 up↔down 翻转时同步策略路由。
+//
+// 线上（down→up）：main 回到该线路（它若原本是主线），表内默认路由取消 backup、
+// 改回原网关/接口。
+// 下线（up→down）：对账后下发切换（钉住断线表 + 必要时改 main）。
+//
+// 失败不回滚状态机：界面必须如实显示链路状态，路由下发的问题走日志与返回体，
+// 下一次翻转或手工重下发还能纠正。绝不能因为一条 ip 命令失败就让用户看到「在线」。
+func (s *Server) onWANStateFlip(member string, wasUp, nowUp bool, states map[string]multiwan.State) {
+	bools := memberStates(states)
+	if !nowUp {
+		if err := s.reconcilePolicyRouting(bools); err != nil {
+			log.Printf("mgmtd: 策略路由切换失败（WAN 下线）: member=%s err=%v", member, err)
+		}
+		return
+	}
+	// 恢复：先还原表内默认路由，再把 main 还给它（如果它是主线路）。
+	tableIfaces := s.livePolicyTableIfaces(s.resolveTableIfaces())
+	if err := s.restorePolicyRouting(tableIfaces, bools); err != nil {
+		log.Printf("mgmtd: 策略路由恢复失败: member=%s err=%v", member, err)
+	}
+	if err := s.restoreMainDefault(); err != nil {
+		log.Printf("mgmtd: main 默认路由回切失败: member=%s err=%v", member, err)
+	}
+}
+
+// restoreMainDefault 把 main 的默认路由改回主线路（MultiWAN 第一个启用成员）。
+// 只在主线路在线时执行：回切到一条断掉的线路上毫无意义。
+func (s *Server) restoreMainDefault() error {
+	r := s.applier()
+	if r == nil {
+		return nil
+	}
+	primary := s.policyPrimaryIface()
+	if primary == "" {
+		return nil
+	}
+	rawS, _ := s.store.Get("multiwan", wanStatesKey)
+	var states map[string]multiwan.State
+	_ = json.Unmarshal([]byte(rawS), &states)
+	ifaces := s.wanIfaces()
+	w, ok := ifaces[primary]
+	if !ok || !portmap.UpSet(ifaces, memberStates(states))[primary] {
+		return nil
+	}
+	// main 的默认路由在策略路由由本模块接管时才改；没有策略路由就不插手 main。
+	if len(s.resolveTableIfaces()) == 0 {
+		return nil
+	}
+	return portmap.ReplaceDefaultRoute(r, w, "main")
 }
 
 func (s *Server) handleMultiWANProbeResult(w http.ResponseWriter, r *http.Request) {

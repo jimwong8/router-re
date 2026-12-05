@@ -1,6 +1,7 @@
 package wanaccess
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -10,6 +11,84 @@ func validPPPoE() Spec {
 		Iface: "net1",
 		Type:  TypePPPoE,
 		PPPoE: &PPPoE{Username: "13800000000@cmnet", Password: "a1b2c3"},
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+// TestLegacyJSONWithoutEnabledIsEnabled 是升级安全的底线。
+//
+// 存量配置是升级前的版本写的，里面没有 enabled 字段。如果 Enabled 是
+// 普通 bool，json.Unmarshal 会给它 false，一次升级就把所有线路判成停用
+// ——真机上表现为"升级完所有宽带都不拨号了"，而且界面上还看不出原因。
+// 这里用真实形状的存量 JSON（含 pppoe、错误网段、定时重拨）解析，
+// 断言解析后 IsEnabled() 为 true 且能生成完整的拨号配置。
+func TestLegacyJSONWithoutEnabledIsEnabled(t *testing.T) {
+	legacy := []byte(`{
+		"iface": "net1",
+		"type": "pppoe",
+		"pppoe": {"username": "13800000000@cmnet", "password": "a1b2c3"},
+		"mtu": 1492,
+		"error_ip_ranges": ["10.248.130", "100.64.0.0/10"],
+		"error_ip_max_retry": 5,
+		"timing_reset": {"enabled": true, "time": "04:30", "days": [1,3,5]}
+	}`)
+	var sp Spec
+	if err := json.Unmarshal(legacy, &sp); err != nil {
+		t.Fatalf("存量 JSON 解析失败: %v", err)
+	}
+	if sp.Enabled != nil {
+		t.Fatalf("存量 JSON 不应带 enabled，解析后却得到 %v", *sp.Enabled)
+	}
+	if !sp.IsEnabled() {
+		t.Fatal("存量配置（无 enabled 字段）被判成停用——升级会把所有线路全停掉")
+	}
+	out, err := RenderPeers(sp)
+	if err != nil {
+		t.Fatalf("存量配置应能渲染 peers: %v", err)
+	}
+	if !strings.Contains(out, "nic-net1") || !strings.Contains(out, "persist") {
+		t.Fatalf("存量配置渲染出的 peers 缺少拨号配置:\n%s", out)
+	}
+}
+
+// TestExplicitEnabledFalseIsDisabled 确认显式 false 生效，而且写进去再读出来
+// 仍然是 false（往返不丢字段）。
+func TestExplicitEnabledFalseIsDisabled(t *testing.T) {
+	sp := validPPPoE()
+	sp.Enabled = boolPtr(false)
+	if sp.IsEnabled() {
+		t.Fatal("显式 enabled:false 应为停用")
+	}
+	raw, err := json.Marshal(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Spec
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Enabled == nil || back.IsEnabled() {
+		t.Fatalf("enabled:false 往返后丢失或被当成启用，JSON=%s", raw)
+	}
+}
+
+// TestRenderPeersDisabledHasNoDialConfig 停用时 peers 里不能残留任何拨号指令，
+// 否则手工 `pppd call` 或残留的 persist 进程还能把线路拨起来。
+func TestRenderPeersDisabledHasNoDialConfig(t *testing.T) {
+	sp := validPPPoE()
+	sp.Enabled = boolPtr(false)
+	out, err := RenderPeers(sp)
+	if err != nil {
+		t.Fatalf("停用的线路也应能写文件: %v", err)
+	}
+	for _, bad := range []string{"nic-net1", "persist", "plugin rp-pppoe.so", "linkname"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("停用的 peers 里不应出现 %q:\n%s", bad, out)
+		}
+	}
+	if strings.Contains(out, "a1b2c3") {
+		t.Error("peers 里出现明文密码")
 	}
 }
 

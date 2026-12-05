@@ -95,8 +95,19 @@ func TestApplyPolicyEmptyIfaces(t *testing.T) {
 	if err := ApplyPolicy(r, ps, map[int]string{}); err != nil {
 		t.Fatalf("空 table_ifaces 不应失败: %v", err)
 	}
-	if len(r.cmds) != 1 {
-		t.Fatalf("应只有 1 条 ip rule 命令，实际 %d: %v", len(r.cmds), r.cmds)
+	// ApplyPolicy 会先读一次 live 规则用于对账（ip -j rule show），所以这里
+	// 只数真正下发的 ip rule add，不数总调用次数。
+	adds := 0
+	for _, c := range r.cmds {
+		if len(c) > 2 && c[0] == "ip" && c[1] == "rule" && c[2] == "add" {
+			adds++
+		}
+		if len(c) > 1 && c[1] == "route" {
+			t.Errorf("空 table_ifaces 不应生成 ip route: %v", c)
+		}
+	}
+	if adds != 1 {
+		t.Fatalf("应只有 1 条 ip rule add，实际 %d: %v", adds, r.cmds)
 	}
 }
 

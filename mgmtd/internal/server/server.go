@@ -80,8 +80,14 @@ type Config struct {
 	// AdminUser / AdminPassword are the initial credential. They default to
 	// admin/admin123 for development but MUST be overridden in production
 	// (MGM_ADMIN_USER / MGM_ADMIN_PASSWORD).
-	AdminUser     string
-	AdminPassword string
+	// SkipAsyncReconcile 让 New() 跳过启动时的异步恢复（Technitium / NFQUEUE）。
+	// 生产必须为 false。测试必须为 true：那两个 go 语句在 New() 返回后任意时刻
+	// 才被调度，会和测试自己设置的 fake opener / 清理逻辑抢同一个 Engine，
+	// 造成约 5% 概率的假失败（"engine should be stopped" 但实际是 reconcile
+	// goroutine 在 enable 之后把引擎又启回来了）。
+	SkipAsyncReconcile bool
+	AdminUser          string
+	AdminPassword      string
 	// UserFile 是 RBAC 账号表落盘路径。空串=纯内存（测试用）。
 	// 不设的话重启会清空所有非 admin 账号（实测过：建的用户重启后登录不上）。
 	UserFile string
@@ -332,10 +338,12 @@ func New(cfg Config) *Server {
 		return map[string]any{"slept": p.Seconds}, nil
 	})
 	s.routes()
-	// 启动后恢复持久化的接管状态；默认关闭时清理安装脚本遗留的意外接管。
-	go s.reconcileTechnitiumSystemDNS()
-	// 启动后恢复 NFQUEUE 数据面；未启用时清理残留 queue 规则。
-	go s.reconcileDPIEngine()
+	if !cfg.SkipAsyncReconcile {
+		// 启动后恢复持久化的接管状态；默认关闭时清理安装脚本遗留的意外接管。
+		go s.reconcileTechnitiumSystemDNS()
+		// 启动后恢复 NFQUEUE 数据面；未启用时清理残留 queue 规则。
+		go s.reconcileDPIEngine()
+	}
 	// Restore persisted accounts and billing plans (P4-2).
 	s.loadAccounts()
 	s.loadBillingPlans()
@@ -565,6 +573,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/policyroute/hits", s.auth(s.handleGetPolicyRouteHits))
 	s.mux.HandleFunc("POST /api/v1/policyroute/rules", s.auth(s.auditWrap("policyroute.apply", s.handleSetPolicyRouteRules)))
 	s.mux.HandleFunc("DELETE /api/v1/policyroute/rules/{id}", s.auth(s.auditWrap("policyroute.apply", s.handleDeletePolicyRouteRule)))
+	// 断线不切开关（iKuai iface_band 语义），修改即生效
+	s.mux.HandleFunc("GET /api/v1/policyroute/iface-band", s.auth(s.handleGetPolicyRouteIfaceBand))
+	s.mux.HandleFunc("POST /api/v1/policyroute/iface-band", s.auth(s.auditWrap("policyroute.iface_band", s.handleSetPolicyRouteIfaceBand)))
 	// P2-1 系统监控历史与趋势（仅本区块）
 	s.mux.HandleFunc("GET /api/v1/stats/current", s.auth(s.handleStatsCurrent))
 	s.mux.HandleFunc("GET /api/v1/stats/history", s.auth(s.handleStatsHistory))
@@ -795,6 +806,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/security/arp", s.auth(s.handleGetArp))
 	s.mux.HandleFunc("POST /api/v1/security/arp", s.auth(s.auditWrap("security.arp.set", s.handleSetArp)))
 	s.mux.HandleFunc("GET /api/v1/security/arp/neighbors", s.auth(s.handleGetNeighbors))
+	// ip neigh 静态绑定（在线终端一键绑定 IP-MAC）
+	s.mux.HandleFunc("GET /api/v1/arp/bindings", s.auth(s.handleListArpBindings))
+	s.mux.HandleFunc("POST /api/v1/arp/bindings", s.auth(s.auditWrap("arp.bindings.bind", s.handleBindArpBindings)))
+	s.mux.HandleFunc("DELETE /api/v1/arp/bindings", s.auth(s.auditWrap("arp.bindings.unbind", s.handleUnbindArpBindings)))
 	s.mux.HandleFunc("GET /api/v1/webfilter/rules", s.auth(s.handleGetWebfilterRules))
 	s.mux.HandleFunc("POST /api/v1/webfilter/rules", s.auth(s.auditWrap("webfilter.rules.set", s.handleSetWebfilterRules)))
 	s.mux.HandleFunc("POST /api/v1/webfilter/apply", s.auth(s.auditWrap("webfilter.apply", s.handleWebfilterApply)))
@@ -983,6 +998,12 @@ func (s *Server) handleSetDHCPConfig(w http.ResponseWriter, r *http.Request) {
 		s.logAudit(r, "dhcp.config.set", cfg.Interface, "fail", "apply: "+applyErr.Error())
 		writeJSON(w, 500, errBody(10009, "dhcp apply failed", applyErr.Error()))
 		return
+	}
+	// dnsmasq 重启会保留租约文件，顺带备份一份：重启/掉电后租约文件
+	// 被清空时至少还有 /var/lib/router-re/leases.bak 可查。失败只记日志——
+	// 备份写不进去不该让一次成功的下发变成 500。
+	if _, berr := s.dhcpApplier.BackupLeasesOnce(""); berr != nil {
+		s.logAudit(r, "dhcp.config.set", cfg.Interface, "warn", "leases backup: "+berr.Error())
 	}
 	// 持久化到和 /dhcp/server 相同的键，避免两套存储互相看不见。
 	// 注意这里是**整份** cfg（含 domain、static_leases），不是散装字段：
@@ -2232,8 +2253,14 @@ func (s *Server) handleDPIClassify(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleGetDHCPLeases 返回真实的 dnsmasq 租约解析结果。
+//
+// 每行除租约文件原始字段（expiry/mac/ip/hostname/client_id）外，还带
+// 三个派生字段：remaining_sec（距到期秒数，已过期为 0）、is_static
+// （MAC 在静态租约里）、interface（邻居表补出的接口，补不上为空串）。
+// 静态租约集合取自 store 的 dhcp/server，读不到就当没有静态租约。
 func (s *Server) handleGetDHCPLeases(w http.ResponseWriter, r *http.Request) {
-	leases, err := s.dhcpApplier.Leases()
+	cfg, _ := s.loadDHCPServerConfig()
+	leases, err := s.dhcpApplier.Leases(cfg.StaticLeases...)
 	if err != nil {
 		writeJSON(w, 500, errBody(10010, "dhcp leases read failed", err.Error()))
 		return
@@ -3871,9 +3898,25 @@ func (s *Server) handleDeletePortmapRule(w http.ResponseWriter, r *http.Request)
 
 // --- P3-3 策略路由 (portmap.Policy) ---
 
+// resolvePolicyGroups 把策略里的分组引用展开成 CIDR，并返回展开后的副本。
+//
+// 分流落地的形态是 `ip rule add from <cidr>`，nft 的 set 在这里用不上——ip rule
+// 的 src/dst 只接受字面前缀。所以「引用地址组」只能靠下发前展开：
+// 落盘的永远是组名（Policy.SrcGroups），每次 Apply 时按当前分组表重新展开，
+// 改完组分再下发一次就生效。
+//
+// 展开失败（组被删了、组类型不是 ip）必须拦在这里：静默跳过会让该规则退化成
+// 「不限制源」，等于把一条定向分流放大成默认路由劫持。
+func (s *Server) resolvePolicyGroups(ps []portmap.Policy) ([]portmap.Policy, error) {
+	return portmap.ResolveGroups(ps, s.loadGroups())
+}
+
 func (s *Server) handleGetPolicyRouteRules(w http.ResponseWriter, r *http.Request) {
 	var ps []portmap.Policy
 	s.loadJSON("policyroute", "rules", &ps)
+	if ps == nil {
+		ps = []portmap.Policy{} // 前端 v-for 遇到 null 会报错
+	}
 	rules := []map[string]string{}
 	if s.aclApplier != nil {
 		if out, err := s.aclApplier.Run("ip", "-j", "rule", "show"); err == nil {
@@ -3918,16 +3961,29 @@ func (s *Server) handleSetPolicyRouteRules(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, 422, errBody(10121, "validation failed", err.Error()))
 		return
 	}
+	// 分组引用按当前分组表展开；展开失败（组不存在 / 不是 IP 组）一律 422，
+	// 不能退化成「不限制源」。
+	resolved, err := s.resolvePolicyGroups(req.Policies)
+	if err != nil {
+		writeJSON(w, 422, errBody(10589, "group resolve failed", err.Error()))
+		return
+	}
 	applied := false
 	if s.aclApplier != nil {
-		if err := portmap.ApplyPolicy(s.aclApplier, req.Policies, req.TableIfaces); err != nil {
+		if err := portmap.ApplyPolicy(s.aclApplier, resolved, req.TableIfaces); err != nil {
 			writeJSON(w, 500, errBody(10122, "policy apply failed", err.Error()))
 			return
 		}
 		applied = true
 	}
+	// 落盘的是未展开的原始规则（只有组名），组变更后才能重新展开。
 	s.storeJSON("policyroute", "rules", req.Policies)
-	writeJSON(w, 200, map[string]interface{}{"applied": applied, "policies": req.Policies})
+	writeJSON(w, 200, map[string]interface{}{
+		"applied":  applied,
+		"policies": req.Policies,
+		// 回显展开结果，方便前端/排障看清楚一条规则最后变成了哪些 ip rule。
+		"resolved": resolved,
+	})
 }
 
 func (s *Server) handleDeletePolicyRouteRule(w http.ResponseWriter, r *http.Request) {
@@ -3942,7 +3998,8 @@ func (s *Server) handleDeletePolicyRouteRule(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, 200, map[string]interface{}{"deleted": false, "policies": []portmap.Policy{}})
 		return
 	}
-	filtered := ps[:0]
+	// 不复用 ps 的底层数组：下面还要拿 ps 做展开，别名切片会让两边互相覆盖。
+	filtered := make([]portmap.Policy, 0, len(ps))
 	for _, p := range ps {
 		if p.ID != id {
 			filtered = append(filtered, p)
@@ -3954,8 +4011,16 @@ func (s *Server) handleDeletePolicyRouteRule(w http.ResponseWriter, r *http.Requ
 	}
 	applied := false
 	if s.aclApplier != nil && portmap.ValidatePolicy(filtered) == nil {
-		if err := portmap.ApplyPolicy(s.aclApplier, filtered, map[int]string{}); err == nil {
-			applied = true
+		// 剩余规则里的分组引用同样要展开，否则删一条规则会把其它引用组的
+		// 规则一起从内核里丢掉（对账阶段找不到它们对应的前缀）。
+		//
+		// table→网卡映射必须一起传：RenderCommands 只在映射存在时才补
+		// `ip route replace default dev <iface> table N`。传空 map 会让剩下的
+		// 策略路由全变成「有 ip rule、表里没默认路由」——命中的流量直接丢包。
+		if resolved, err := s.resolvePolicyGroups(filtered); err == nil {
+			if err := portmap.ApplyPolicy(s.aclApplier, resolved, s.resolveTableIfaces()); err == nil {
+				applied = true
+			}
 		}
 	}
 	s.storeJSON("policyroute", "rules", filtered)
@@ -4700,6 +4765,10 @@ func (s *Server) handleSetDHCPServer(w http.ResponseWriter, r *http.Request) {
 		s.logAudit(r, "dhcp.server.set", cfg.Interface, "fail", "apply: "+detail)
 		writeJSON(w, 500, errBody(10571, "dhcp apply failed", detail+"（配置已回滚到上一版）"))
 		return
+	}
+	// 下发成功后顺带备份租约（同 handleSetDHCPConfig）：失败只记日志。
+	if _, berr := s.dhcpApplier.BackupLeasesOnce(""); berr != nil {
+		s.logAudit(r, "dhcp.server.set", cfg.Interface, "warn", "leases backup: "+berr.Error())
 	}
 	dnsmasq := cfg.RenderDnsmasq()
 	writeJSON(w, 200, map[string]interface{}{

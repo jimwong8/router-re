@@ -63,6 +63,12 @@ func (s *Server) checkErrorIPs() {
 			s.clearErrIPState(iface)
 			continue
 		}
+		// 停用的线路跳过：没拨号就不该有"拨到错误 IP"，而且这条线
+		// 下面还会 Dial，对停用线路重拨等于用户点了停用却还在拨。
+		if !isLineEnabled(spec) {
+			s.clearErrIPState(iface)
+			continue
+		}
 		st := wanaccess.StatusOf(iface)
 		if !st.Running || st.IP == "" {
 			continue

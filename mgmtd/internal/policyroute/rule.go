@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"net"
 	"strings"
+
+	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
+	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 )
 
 // Rule 是一条策略路由规则：把满足条件的流量导向指定 table。
@@ -15,6 +18,42 @@ type Rule struct {
 	Table    int    `json:"table"`          // 目标表 ID
 	Iif      string `json:"iif"`            // 入接口，可空
 	Hits     uint64 `json:"hits,omitempty"` // 命中计数
+
+	// FromGroups / ToGroups 是对 netgroup IP 分组的引用（按组名）。
+	// 落盘存组名、下发改写前的副本里展开成前缀——和 portmap.Policy 同一套理由：
+	// ip rule 只认字面 CIDR，用不了 nft set，只能在下发前展开，而展开结果不能
+	// 落盘（落盘就丢失了分组身份，改组成员后再也追不回来）。
+	FromGroups []string `json:"from_groups,omitempty"`
+	ToGroups   []string `json:"to_groups,omitempty"`
+}
+
+// ExpandGroups 把规则里的分组引用展开成前缀列表，返回只用于下发的副本。
+//
+// 返回副本、不改原规则：落盘必须是组名，否则分组身份就丢了。
+// 一条规则可能展开成多条 ip rule（每个前缀一条），渲染交给 portmap.RenderCommands
+// ——分流的实际形态是 `ip rule from <cidr>`，nft set 在这里用不上。
+//
+// 展开是复用 portmap.ResolveGroups：分组→前缀的规则（单 IP 补 /32、去重、
+// 手填与组取并集、组不存在时报错）只应有一份实现，否则两条下发路径迟早会
+// 对同一个分组给出不同结果。
+func ExpandGroups(rules []Rule, groups []netgroup.Group) ([]portmap.Policy, error) {
+	ps := make([]portmap.Policy, len(rules))
+	for i, rl := range rules {
+		ps[i] = portmap.Policy{
+			ID:        i + 1,
+			Name:      rl.Iif,
+			SrcCIDR:   rl.From,
+			DstCIDR:   rl.To,
+			SrcGroups: rl.FromGroups,
+			DstGroups: rl.ToGroups,
+			Table:     rl.Table,
+			Priority:  rl.Priority,
+			// 本接口只承接 from/to，fwmark/iif 维度仍在旧路径上；命中
+			// 优先级/表号即可判断是否同一状态。
+			Enabled: true,
+		}
+	}
+	return portmap.ResolveGroups(ps, groups)
 }
 
 // ValidateRule 校验一条路由规则。
@@ -45,11 +84,14 @@ func ValidateRule(r Rule) error {
 		}
 	}
 	// 全条件为空 = 匹配所有流量，劫持默认路由，拒绝。
+	// 分组引用也算条件：只在组里有成员时生效，不是模型意义上的「匹配所有」。
 	if strings.TrimSpace(r.From) == "" &&
 		strings.TrimSpace(r.To) == "" &&
 		r.FWMark == 0 &&
-		strings.TrimSpace(r.Iif) == "" {
-		return fmt.Errorf("rule 至少需要 from/to/fwmark/iif 之一，全空的规则会匹配所有流量，等于劫持默认路由")
+		strings.TrimSpace(r.Iif) == "" &&
+		len(r.FromGroups) == 0 &&
+		len(r.ToGroups) == 0 {
+		return fmt.Errorf("rule 至少需要 from/to/fwmark/iif/分组 之一，全空的规则会匹配所有流量，等于劫持默认路由")
 	}
 	return nil
 }

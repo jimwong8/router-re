@@ -68,10 +68,12 @@ func (r *dpiFakeRunner) RunWithInput(input, name string, args ...string) (string
 
 func newDPITestServer(t *testing.T) (*Server, *dpiFakeQueue, *dpiFakeRunner) {
 	t.Helper()
-	s := New(Config{Addr: ":0", SecretKey: []byte("0123456789abcdef0123456789abcdef")})
-	// dpiEngine 是包级单例：上一个测试 enable 后若没停掉，本测试的 disable 分支
-	// 会因为"本来就没跑"或"还残留 running=true"而误判。先做一次幂等清理，
-	// 让每个用例从确定的"未运行"状态开始。（Stop 在 running=false 时直接返回）
+	// SkipAsyncReconcile：New() 默认会 `go s.reconcileDPIEngine()`，那个
+	// goroutine 在 New() 返回后的任意时刻才跑，会读到 store 里上一个用例写下的
+	// dpi.engine 配置，然后 Start/Stop 本用例的引擎——和下面的清理、SetOpener
+	// 抢同一个对象，实测约 5% 概率让 "engine should be stopped" 假失败。
+	// 关掉它，测试才能从确定状态开始。
+	s := New(Config{Addr: ":0", SecretKey: []byte("0123456789abcdef0123456789abcdef"), SkipAsyncReconcile: true})
 	_ = s.dpiEngine.Stop()
 	fq := &dpiFakeQueue{}
 	fr := &dpiFakeRunner{}

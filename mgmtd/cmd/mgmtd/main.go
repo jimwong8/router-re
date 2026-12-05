@@ -6,6 +6,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jimwong/router-re/mgmtd/internal/dhcp"
 	"github.com/jimwong/router-re/mgmtd/internal/server"
 )
 
@@ -53,6 +54,15 @@ func main() {
 		os.Exit(0)
 	}()
 	log.Printf("mgmtd listening on %s（配置存储: %s）", cfg.Addr, os.Getenv("MGM_CONFIG_FILE"))
+	// DHCP 租约定时备份（30 分钟一次）：/var/lib/misc/dnsmasq.leases 在部分
+	// 系统上重启即清空，丢了就看不出来——只做备份，不做自动回灌（没在真机
+	// 验证 dnsmasq 对「外部写入的 leases 文件」的处理，见 internal/dhcp/
+	// lease_persist.go 文件头）。
+	leaseStop := make(chan struct{})
+	leaseDone := dhcp.NewApplier().WatchLeases(leaseStop, 0, "", func(err error) {
+		log.Printf("dhcp 租约备份失败: %v", err)
+	})
+	defer func() { close(leaseStop); <-leaseDone }()
 	if err := s.Run(); err != nil {
 		log.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/firmware"
 	"github.com/jimwong/router-re/mgmtd/internal/notify"
 	"github.com/jimwong/router-re/mgmtd/internal/policyroute"
+	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 )
 
 const (
@@ -305,9 +306,22 @@ func (s *Server) handleGetPolicyRules(w http.ResponseWriter, r *http.Request) {
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &rules)
 	}
+	// rendered 用展开后的副本，界面上的「生成的命令」才是真会下发的东西。
+	// 展开失败（组被删了）时退回逐条空渲染，不吞掉整个列表。
+	resolved, rerr := policyroute.ExpandGroups(rules, s.loadGroups())
 	rendered := make([]string, 0, len(rules))
-	for _, rl := range rules {
-		rendered = append(rendered, policyroute.RenderRule(rl))
+	if rerr != nil {
+		for _, rl := range rules {
+			rendered = append(rendered, policyroute.RenderRule(rl))
+		}
+		writeJSON(w, 200, map[string]interface{}{
+			"rules": rules, "count": len(rules), "rendered": rendered,
+			"render_error": rerr.Error(),
+		})
+		return
+	}
+	for _, p := range resolved {
+		rendered = append(rendered, portmap.RenderCommands([]portmap.Policy{p}, nil)...)
 	}
 	writeJSON(w, 200, map[string]interface{}{"rules": rules, "count": len(rules), "rendered": rendered})
 }
@@ -334,9 +348,40 @@ func (s *Server) handleSetPolicyRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 分组引用按下当前分组表展开；展开失败（组不存在 / 不是 IP 组）一律 422，
+	// 不能退化成「不限制源」。
+	resolved, err := policyroute.ExpandGroups(body.Rules, s.loadGroups())
+	if err != nil {
+		writeJSON(w, 422, errBody(10321, "group resolve failed", err.Error()))
+		return
+	}
+	// 预览要和真实下发用同一份 table→网卡映射，否则界面看到的命令少一条 default 路由。
+	tableIfaces := s.resolveTableIfaces()
+	rendered := make([]string, 0, len(resolved))
+	for _, p := range resolved {
+		rendered = append(rendered, portmap.RenderCommands([]portmap.Policy{p}, tableIfaces)...)
+	}
+	// 落盘的是原始规则（只含组名），组变更后才能重新展开。
 	b, _ := json.Marshal(body.Rules)
 	s.store.Set("policyroute", prRulesKey, string(b))
-	writeJSON(w, 200, map[string]interface{}{"rules": body.Rules, "count": len(body.Rules)})
+	applied := false
+	if s.aclApplier != nil {
+		// 必须带 table→网卡映射：RenderCommands 只在映射存在时才生成
+		// `ip route replace default dev <iface> table N`。传空 map 会只加
+		// `ip rule ... lookup N` 而不建默认路由，命中的流量查表为空 → 直接丢包，
+		// 而界面显示「保存成功」。
+		if err := portmap.ApplyPolicy(s.aclApplier, resolved, tableIfaces); err != nil {
+			writeJSON(w, 200, map[string]interface{}{
+				"rules": body.Rules, "count": len(body.Rules), "rendered": rendered,
+				"applied": false, "error": "下发失败：" + err.Error(),
+			})
+			return
+		}
+		applied = true
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"rules": body.Rules, "count": len(body.Rules), "rendered": rendered, "applied": applied,
+	})
 }
 
 func (s *Server) handleGetPolicyRouteHits(w http.ResponseWriter, r *http.Request) {

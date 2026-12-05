@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
+	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 )
 
 // ifaceNameRe 限定接口名只能是标识符形态。
@@ -30,17 +33,37 @@ func ValidateTableIfaces(m map[int]string) error {
 }
 
 // Policy 描述一条策略路由规则（ip rule + 对应 default 路由）。
+//
+// SrcGroups / DstGroups 是对 netgroup IP 分组的引用（按组名）。落盘的是组名而
+// 不是展开后的 CIDR：ip rule 只认字面 CIDR、用不了 nft set，所以只能在渲染前
+// 展开；但如果落盘也存展开结果，改组分组成员后没人知道规则该变成什么。
+// 存组名 + 每次 Apply 重新展开，才能让「改组 → 重新下发」真的生效。
+// 组名与手填 CIDR 可以同时出现，两者取并集。
 type Policy struct {
-	ID       int    `json:"id"`
-	Name     string `json:"name"`
-	SrcCIDR  string `json:"src_cidr"` // 可为空（不限制源）
-	DstCIDR  string `json:"dst_cidr"` // 可为空
-	Table    int    `json:"table"`    // 路由表号 1-252
-	Priority int    `json:"priority"` // 1-32765，不得重复
-	Enabled  bool   `json:"enabled"`
+	ID        int      `json:"id"`
+	Name      string   `json:"name"`
+	SrcCIDR   string   `json:"src_cidr"`             // 可为空（不限制源）
+	DstCIDR   string   `json:"dst_cidr"`             // 可为空
+	SrcGroups []string `json:"src_groups,omitempty"` // IP 分组名，可空
+	DstGroups []string `json:"dst_groups,omitempty"` // IP 分组名，可空
+	Table     int      `json:"table"`                // 路由表号 1-252
+	Priority  int      `json:"priority"`             // 1-32765，不得重复
+	Enabled   bool     `json:"enabled"`
+
+	// SrcCIDRs / DstCIDRs 是 ResolveGroups 的产出，不落盘（json:"-"）。
+	//
+	// 为什么不复用 SrcCIDR：一条策略展开成 N 个前缀以后要生成 N 条 ip rule，
+	// 单个字符串装不下；而把展开结果写回 SrcCIDR 会让落盘内容变成
+	// "cidr,cidr,cidr"，下次读回来解析失败。分开存字段，落盘永远只有组名。
+	SrcCIDRs []string `json:"-"`
+	DstCIDRs []string `json:"-"`
 }
 
 // ValidatePolicy 校验策略路由规则列表。
+//
+// 这里也校验分组引用：组名可以是中文（netgroup.MaxNameLen 按字符计），且
+// 必须唯一指向一个 ip 类型的分组。不能等到 ResolveGroups 才报错——那时
+// handler 已经走到 apply，会变成一个 500 而不是明确的 422。
 func ValidatePolicy(ps []Policy) error {
 	prios := make(map[int]bool)
 	for _, p := range ps {
@@ -53,6 +76,12 @@ func ValidatePolicy(ps []Policy) error {
 			if _, _, err := net.ParseCIDR(p.DstCIDR); err != nil {
 				return fmt.Errorf("policy %d (name=%q): invalid dst_cidr %q: %v", p.ID, p.Name, p.DstCIDR, err)
 			}
+		}
+		if err := validateGroupRefs(p, p.SrcGroups, "src"); err != nil {
+			return err
+		}
+		if err := validateGroupRefs(p, p.DstGroups, "dst"); err != nil {
+			return err
 		}
 		if p.Table < 1 || p.Table > 252 {
 			return fmt.Errorf("policy %d (name=%q): table %d out of range 1-252", p.ID, p.Name, p.Table)
@@ -68,24 +97,278 @@ func ValidatePolicy(ps []Policy) error {
 	return nil
 }
 
+// validateGroupRefs 校验一条规则上的分组引用：名字非空、不超长、不得重复。
+// 引用的分组是否存在（以及是不是 ip 类型）在 ResolveGroups 里校验，
+// 因为这里拿不到分组表。
+func validateGroupRefs(p Policy, names []string, side string) error {
+	seen := make(map[string]bool, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return fmt.Errorf("policy %d (name=%q): %s_groups 里有空分组名", p.ID, p.Name, side)
+		}
+		if n := len([]rune(name)); n > netgroup.MaxNameLen {
+			return fmt.Errorf("policy %d (name=%q): %s_groups 分组名 %q 长度 %d 超过上限 %d",
+				p.ID, p.Name, side, name, n, netgroup.MaxNameLen)
+		}
+		if seen[name] {
+			return fmt.Errorf("policy %d (name=%q): %s_groups 重复引用分组 %q", p.ID, p.Name, side, name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+// PolicyGroupRefs 返回策略列表里引用到的全部 IP 分组名（去重）。
+// server 侧在保存分组时用它做「被引用就不许删」的反向检查。
+func PolicyGroupRefs(ps []Policy) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, p := range ps {
+		for _, n := range append(append([]string{}, p.SrcGroups...), p.DstGroups...) {
+			n = strings.TrimSpace(n)
+			if n == "" || seen[n] {
+				continue
+			}
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// indexIPGroups 把 ip 类型分组按名字（与 ID）建索引。
+//
+// 按名字而非 ID 引用：名字是管理员在界面上看到并选择的东西，ID 是派生值
+// （netgroup.GroupID，中文名会变成哈希），让用户对着哈希值写规则不现实。
+// 同时索引 ID，是为了让前端无论提交名字还是 ID 都能落到同一个分组。
+func indexIPGroups(groups []netgroup.Group) map[string]netgroup.Group {
+	idx := make(map[string]netgroup.Group, len(groups)*2)
+	for _, g := range groups {
+		if g.Kind != netgroup.KindIP {
+			continue
+		}
+		if g.Name != "" {
+			idx[g.Name] = g
+		}
+		if g.ID != "" {
+			idx[g.ID] = g
+		}
+	}
+	return idx
+}
+
+// lookupGroups 按名字取分组表里的 ip 分组；缺失或类型不对时返回明确错误。
+func lookupGroups(idx map[string]netgroup.Group, names []string, side string, p Policy) ([]netgroup.Group, error) {
+	out := make([]netgroup.Group, 0, len(names))
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		g, ok := idx[name]
+		if !ok {
+			return nil, fmt.Errorf("policy %d (name=%q): %s 引用的分组 %q 不存在或不是 IP 分组", p.ID, p.Name, side, name)
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+// ResolveGroups 把策略里的分组引用展开成 CIDR 列表，返回展开后的副本。
+//
+// 返回副本而不是就地改写：调用方要先把原规则（存组名的版本）落盘，否则
+// 下次读出来只剩展开结果，组变更就再也追不回来了。
+//
+// 条目规则：
+//   - 单 IP 条目补成 /32（ip rule 的 from/to 要的是前缀，裸 IP 会被 iproute2
+//     当成 host 前缀处理，行为随版本变化，不如显式写死）；
+//   - 不带 /len 的 IPv6 条目补成 /128；IPv6 CIDR 原样保留；
+//   - 同一规则里展开结果与手填 CIDR 取并集，保证手填那份不会被组覆盖。
+func ResolveGroups(ps []Policy, groups []netgroup.Group) ([]Policy, error) {
+	idx := indexIPGroups(groups)
+	out := make([]Policy, len(ps))
+	for i, p := range ps {
+		out[i] = p
+		src, err := lookupGroups(idx, p.SrcGroups, "src", p)
+		if err != nil {
+			return nil, err
+		}
+		dst, err := lookupGroups(idx, p.DstGroups, "dst", p)
+		if err != nil {
+			return nil, err
+		}
+		out[i].SrcCIDRs = mergeCIDRs(p.SrcCIDR, groupCIDRs(src))
+		out[i].DstCIDRs = mergeCIDRs(p.DstCIDR, groupCIDRs(dst))
+	}
+	return out, nil
+}
+
+// groupCIDRs 把一组 IP 分组的条目摊平成 CIDR 列表（去重，保持顺序）。
+func groupCIDRs(gs []netgroup.Group) []string {
+	var out []string
+	for _, g := range gs {
+		for _, it := range netgroup.NormalizeItems(netgroup.KindIP, g.Items) {
+			cidr, ok := normalizeToCIDR(it)
+			if !ok {
+				continue // netgroup 已校验过条目，这里只是防御
+			}
+			out = append(out, cidr)
+		}
+	}
+	return out
+}
+
+// normalizeToCIDR 把单 IP / CIDR 统一成前缀写法。
+func normalizeToCIDR(item string) (string, bool) {
+	if pfx, err := netip.ParsePrefix(item); err == nil {
+		return pfx.Masked().String(), true
+	}
+	if addr, err := netip.ParseAddr(item); err == nil {
+		addr = addr.Unmap().WithZone("")
+		bits := 32
+		if addr.Is6() {
+			bits = 128
+		}
+		return netip.PrefixFrom(addr, bits).String(), true
+	}
+	return "", false
+}
+
+// mergeCIDRs 把首项（手填 CIDR，可为空）与组的展开结果合并去重。
+func mergeCIDRs(first string, rest []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(rest)+1)
+	add := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	add(strings.TrimSpace(first))
+	for _, s := range rest {
+		add(s)
+	}
+	return out
+}
+
+// StaleRules 从已下发的 `ip rule` 里挑出本策略集合负责、但这次不该再存在的
+// 规则，返回需要删除的 (priority, src, dst) 三元组（空串表示该维度未指定）。
+//
+// 为什么必须删旧再建：ApplyPolicy 用 `ip rule add` 且对 "File exists" 静默
+// 忽略。一条策略展开成多条 from 前缀以后，「已存在」不再等于「这次的正确
+// 状态」：
+//   - 从组里删掉成员 → 旧前缀还在内核里继续分流；
+//   - 组的成员和其它规则的 CIDR 撞上 → 后者被当成「已存在」跳过，界面上
+//     显示成功，实际这条规则根本没进去。
+//
+// live 是 ListRules 的输出（ip -j rule show）；wanted 是本次要下发的策略
+// （应已 ResolveGroups 展开）。只清理 priority 与 table 都与本次策略重合的
+// 条目——其它 priority 的规则不属于我们，碰了就是误删。
+// src/dst 只比较 "from"/"to" 字段，值为前缀或 "default"。
+func StaleRules(live []map[string]string, wanted []Policy) [][3]string {
+	// 本次每个 priority 的期望状态（src|dst|table 组合）。
+	tabs := make(map[string]map[int]bool, len(wanted))
+	want := make(map[string]bool)
+	for _, p := range wanted {
+		prio := strconv.Itoa(p.Priority)
+		if tabs[prio] == nil {
+			tabs[prio] = make(map[int]bool, 1)
+		}
+		tabs[prio][p.Table] = true
+		for _, src := range append([]string{""}, p.SrcCIDRs...) {
+			for _, dst := range append([]string{""}, p.DstCIDRs...) {
+				want[ruleKey(prio, src, dst, p.Table)] = true
+			}
+		}
+	}
+	var stale [][3]string
+	seen := make(map[string]bool)
+	for _, row := range live {
+		prio := row["priority"]
+		tables, ours := tabs[prio]
+		if !ours {
+			continue // 不是我们下发的 priority，绝不动
+		}
+		// `ip -j rule show` 的 lookup 条目带 lookup 字段；die-by-default 的
+		// local/main 等条目没有，不碰。
+		if row["lookup"] == "" {
+			continue
+		}
+		tbl, err := strconv.Atoi(row["lookup"])
+		if err != nil || !tables[tbl] {
+			continue // 同 priority 但指向别的 table：不是本集合的规则
+		}
+		src, dst := row["src"], row["dst"]
+		key := ruleKey(prio, src, dst, tbl)
+		if want[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		stale = append(stale, [3]string{prio, src, dst})
+	}
+	return stale
+}
+
+// ruleKey 是 (priority, src, dst, table) 的字符串化，只用于比较是否同一状态。
+func ruleKey(prio, src, dst string, table int) string {
+	return prio + "|" + src + "|" + dst + "|" + strconv.Itoa(table)
+}
+
 // RenderCommands 生成 ip rule add 命令（可选 from/to），若 ifaceByTable 有对应 table
 // 则追加 ip route replace default dev <iface> table <table>。
+//
+// 一条策略可能展开成多条 ip rule（组的每个前缀一条）。单个 SrcCIDR/DstCIDR
+// 走原来的单条路径；有 SrcCIDRs/DstCIDRs（ResolveGroups 的产出）时按笛卡尔
+// 积展开——通常源和目的只有一个方向有值，那就是 N 行。
 func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 	var cmds []string
+	// claimed 记下已经被前面的规则占用的 (priority,src,dst)。
+	//
+	// 关键：iproute2 在插入第二条 `pref N from X lookup T` 时会返回 "RTNETLINK
+	// answers: File exists"，而 ApplyPolicy 把这个错误当成幂等跳过。于是两条
+	// 不同策略如果展开出同一个 (priority, 前缀) 组合，后一条会静默丢失——界面
+	// 显示成功、内核里什么都没加。这里先记下，重复的组合只渲染一次，避免制造
+	// 一个注定被吞掉的命令。
+	claimed := make(map[string]bool)
 	for _, p := range ps {
 		if !p.Enabled {
 			continue
 		}
-		var parts []string
-		parts = append(parts, "ip", "rule", "add")
-		if p.SrcCIDR != "" {
-			parts = append(parts, "from", p.SrcCIDR)
+		srcs := p.SrcCIDRs
+		if len(srcs) == 0 && p.SrcCIDR != "" {
+			srcs = []string{p.SrcCIDR}
 		}
-		if p.DstCIDR != "" {
-			parts = append(parts, "to", p.DstCIDR)
+		dsts := p.DstCIDRs
+		if len(dsts) == 0 && p.DstCIDR != "" {
+			dsts = []string{p.DstCIDR}
 		}
-		parts = append(parts, "lookup", fmt.Sprintf("%d", p.Table), "priority", fmt.Sprintf("%d", p.Priority))
-		cmds = append(cmds, strings.Join(parts, " "))
+		if len(srcs) == 0 {
+			srcs = []string{""}
+		}
+		if len(dsts) == 0 {
+			dsts = []string{""}
+		}
+		for _, src := range srcs {
+			for _, dst := range dsts {
+				key := ruleKey(strconv.Itoa(p.Priority), src, dst, p.Table)
+				if claimed[key] {
+					continue
+				}
+				claimed[key] = true
+				var parts []string
+				parts = append(parts, "ip", "rule", "add")
+				if src != "" {
+					parts = append(parts, "from", src)
+				}
+				if dst != "" {
+					parts = append(parts, "to", dst)
+				}
+				parts = append(parts, "lookup", strconv.Itoa(p.Table), "priority", strconv.Itoa(p.Priority))
+				cmds = append(cmds, strings.Join(parts, " "))
+			}
+		}
 		if iface, ok := ifaceByTable[p.Table]; ok {
 			cmds = append(cmds, fmt.Sprintf("ip route replace default dev %s table %d", iface, p.Table))
 		}
@@ -98,12 +381,25 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 // 执行前先校验 table→接口名：这些名字会被 strings.Fields 重新切分成 argv，
 // 带空格就能追加任意 ip route 参数。校验放在这里而不是只放 handler，
 // 是为了让任何调用路径（含将来的内部调用）都受保护。
+//
+// 下发流程是「先对账、再添加」：
+//  1. 读当前 live 规则（读失败不算致命，最多是跳过对账）；
+//  2. 删掉 StaleRules 里那些本集合负责、但本次不该再存在的规则；
+//  3. 再逐条 add。
+//
+// 第 2 步是组引用的正确性前提：组的成员改了以后，旧前缀必须真的从内核里消失，
+// 否则「改组分 → 重新下发」只是把新的加上去，旧的继续分流。
 func ApplyPolicy(r execx.Runner, ps []Policy, ifaceByTable map[int]string) error {
 	if err := ValidatePolicy(ps); err != nil {
 		return err
 	}
 	if err := ValidateTableIfaces(ifaceByTable); err != nil {
 		return err
+	}
+	if live, err := ListRules(r); err == nil {
+		if err := pruneStale(r, StaleRules(live, ps)); err != nil {
+			return err
+		}
 	}
 	for _, cmd := range RenderCommands(ps, ifaceByTable) {
 		fields := strings.Fields(cmd)
@@ -115,6 +411,29 @@ func ApplyPolicy(r execx.Runner, ps []Policy, ifaceByTable map[int]string) error
 				continue // 已存在的规则，幂等忽略
 			}
 			return fmt.Errorf("policy command %q: %w", cmd, err)
+		}
+	}
+	return nil
+}
+
+// pruneStale 删除对账发现的旧规则。参数里为空的 src/dst 不拼进命令
+// （`ip rule del from  lookup 100` 会解析失败），靠 priority + lookup 定位。
+func pruneStale(r execx.Runner, stale [][3]string) error {
+	for _, s := range stale {
+		args := []string{"rule", "del"}
+		if s[1] != "" {
+			args = append(args, "from", s[1])
+		}
+		if s[2] != "" {
+			args = append(args, "to", s[2])
+		}
+		args = append(args, "priority", s[0])
+		if _, err := r.Run("ip", args...); err != nil {
+			// 已经被别人删掉/从未存在：幂等，继续。
+			if strings.Contains(err.Error(), "No such file") || strings.Contains(err.Error(), "not found") {
+				continue
+			}
+			return fmt.Errorf("policy prune (priority %s from %q to %q): %w", s[0], s[1], s[2], err)
 		}
 	}
 	return nil

@@ -9,6 +9,7 @@
       </template>
 
       <el-alert v-if="error" :title="error" type="error" show-icon :closable="true" @close="error=''" style="margin-bottom:12px" />
+      <el-alert v-if="renderError" :title="renderError" type="warning" show-icon :closable="false" style="margin-bottom:12px" />
 
       <!-- 区块一：路由表 -->
       <el-card shadow="hover" style="margin-bottom:16px">
@@ -37,8 +38,16 @@
         </template>
         <el-table :data="rules" border style="width:100%">
           <el-table-column prop="priority" label="优先级" width="90" />
-          <el-table-column prop="from" label="源(from)" />
-          <el-table-column prop="to" label="目的(to)" />
+          <el-table-column prop="from" label="源(from)">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtSide(row.from, row.from_groups) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="to" label="目的(to)">
+            <template #default="{ row }">
+              <span class="mono">{{ fmtSide(row.to, row.to_groups) }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="fwmark" label="fwmark" width="90" />
           <el-table-column prop="table" label="目标表" width="90" />
           <el-table-column prop="iif" label="入接口(iif)" />
@@ -92,10 +101,41 @@
           <el-input-number v-model="newRule.priority" :min="1" />
         </el-form-item>
         <el-form-item label="源(from)">
-          <PresetInput v-model="newRule.from" :presets="CIDRS" placeholder="如 10.0.0.0/8" />
+          <div style="display:flex; flex-direction:column; gap:6px; width:100%">
+            <el-select
+              v-model="newRule.fromGroups"
+              multiple
+              filterable
+              clearable
+              collapse-tags
+              collapse-tags-tooltip
+              placeholder="选择 IP 分组（可多选，可留空）"
+              style="width:100%"
+              no-data-text="还没有 IP 分组，请到「对象管理 · 分组」新建"
+            >
+              <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${g.items.length} 项）`" :value="g.name" />
+            </el-select>
+            <PresetInput v-model="newRule.from" :presets="CIDRS" placeholder="或手填 CIDR，如 10.0.0.0/8" />
+            <div class="hint">分组与手填 CIDR 会取并集；规则里存的是分组名，改组内容后重新下发即生效。</div>
+          </div>
         </el-form-item>
         <el-form-item label="目的(to)">
-          <PresetInput v-model="newRule.to" :presets="CIDRS" placeholder="如 8.8.8.0/24" />
+          <div style="display:flex; flex-direction:column; gap:6px; width:100%">
+            <el-select
+              v-model="newRule.toGroups"
+              multiple
+              filterable
+              clearable
+              collapse-tags
+              collapse-tags-tooltip
+              placeholder="选择 IP 分组（可多选，可留空）"
+              style="width:100%"
+              no-data-text="还没有 IP 分组，请到「对象管理 · 分组」新建"
+            >
+              <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${g.items.length} 项）`" :value="g.name" />
+            </el-select>
+            <PresetInput v-model="newRule.to" :presets="CIDRS" placeholder="或手填 CIDR，如 8.8.8.0/24" />
+          </div>
         </el-form-item>
         <el-form-item label="fwmark">
           <el-input-number v-model="newRule.fwmark" :min="0" />
@@ -125,7 +165,11 @@ import api from '../api';
 const loading = ref(false);
 const saving = ref(false);
 const error = ref('');
+const renderError = ref('');
 
+// IP 分组下拉的数据源（分组下拉只列 ip 类型：分流要的是地址集合，
+// MAC / 终端分组在这里展开不出前缀）。
+const ipGroups = ref<any[]>([]);
 const tables = ref<any[]>([]);
 const rules = ref<any[]>([]);
 const renderedTables = ref<Record<string, string[]>>({});
@@ -135,7 +179,15 @@ const tableDialog = ref(false);
 const ruleDialog = ref(false);
 
 const newTable = ref<any>({ id: 100, name: '', routes: [{ dst: '', via: '', dev: '', metric: 0 }] });
-const newRule = ref<any>({ priority: 10, from: '', to: '', fwmark: 0, table: 100, iif: '' });
+const newRule = ref<any>({ priority: 10, from: '', to: '', fromGroups: [], toGroups: [], fwmark: 0, table: 100, iif: '' });
+
+// fmtSide 把「分组引用 + 手填 CIDR」渲染成一栏文本。
+function fmtSide(cidr: string, groups: string[] | undefined) {
+  const parts: string[] = [];
+  if (groups && groups.length) parts.push(`组: ${groups.join('、')}`);
+  if (cidr) parts.push(cidr);
+  return parts.join(' + ') || '—';
+}
 
 const renderedText = computed(() => {
   const lines: string[] = [];
@@ -167,11 +219,22 @@ async function loadTables() {
   }
 }
 
+async function loadGroups() {
+  try {
+    const res = await api.get('/api/v1/objects/groups');
+    ipGroups.value = (res.data?.groups || []).filter((g: any) => g.kind === 'ip');
+  } catch (e: any) {
+    // 分组加载失败不应该把整个页面搞崩：下拉为空，仍可手填 CIDR。
+    ipGroups.value = [];
+  }
+}
+
 async function loadRules() {
   try {
     const res = await api.get('/api/v1/routing/rules');
     rules.value = res.data?.rules || [];
     renderedRules.value = res.data?.rendered || [];
+    renderError.value = res.data?.render_error || '';
     // fetch hits
     try {
       const hres = await api.get('/api/v1/policyroute/hits');
@@ -193,7 +256,7 @@ async function loadRules() {
 async function loadAll() {
   loading.value = true;
   error.value = '';
-  await Promise.all([loadTables(), loadRules()]);
+  await Promise.all([loadTables(), loadRules(), loadGroups()]);
   loading.value = false;
 }
 
@@ -233,18 +296,29 @@ async function saveTable() {
 }
 
 function openRuleDialog() {
-  newRule.value = { priority: 10, from: '', to: '', fwmark: 0, table: 100, iif: '' };
+  newRule.value = { priority: 10, from: '', to: '', fromGroups: [], toGroups: [], fwmark: 0, table: 100, iif: '' };
   ruleDialog.value = true;
 }
 
 async function saveRule() {
+  const r = newRule.value;
+  // 与服务端 ValidateRule 对齐：全条件为空等于匹配所有流量、劫持默认路由。
+  if (!r.from && !r.to && !r.fromGroups.length && !r.toGroups.length && !r.fwmark && !r.iif) {
+    ElMessage.warning('至少需要填写源/目的（可选用分组）或 fwmark / 入接口之一');
+    return;
+  }
   saving.value = true;
   error.value = '';
   try {
-    const payload = { rules: [...rules.value, { ...newRule.value }] };
+    const payload = { rules: [...rules.value, { ...r }] };
     const res = await api.post('/api/v1/routing/rules', payload);
     if (res.data) {
-      ElMessage.success('保存成功');
+      if (res.data.applied === false && res.data.error) {
+        // 落盘成功但内核没变：必须让用户看到，不能只弹"保存成功"。
+        ElMessage.warning(res.data.error);
+      } else {
+        ElMessage.success('保存成功');
+      }
       ruleDialog.value = false;
       await loadRules();
     }
@@ -282,4 +356,6 @@ onMounted(loadAll);
 
 <style scoped>
 pre { font-family: ui-monospace, SFMono-Regular, "Courier New", monospace; white-space: pre-wrap; word-break: break-all; }
+.hint { color: #909399; font-size: 12px; }
+.mono { font-family: ui-monospace, SFMono-Regular, "Courier New", monospace; }
 </style>

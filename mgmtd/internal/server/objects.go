@@ -3,10 +3,12 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
+	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 )
 
 // 对象管理：IP 分组 / MAC 分组 / 终端分组。
@@ -37,6 +39,16 @@ func (s *Server) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// groupRefsInUse 返回当前被其它对象引用的分组名（object_ref 的读侧）。
+//
+// 目前只有策略路由（分流）引用分组。这里读的是落盘规则里的组名，不是展开
+// 结果——展开结果里没有分组身份，删了组就再也追不回来。
+func (s *Server) groupRefsInUse() []string {
+	var ps []portmap.Policy
+	s.loadJSON("policyroute", "rules", &ps)
+	return portmap.PolicyGroupRefs(ps)
+}
+
 func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Groups []netgroup.Group `json:"groups"`
@@ -51,6 +63,20 @@ func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := map[string]bool{}
 	names := map[string]bool{}
+	// 反向引用检查（对应 iKuai 的 object_ref）：被分流规则按名字引用的分组
+	// 不允许删掉。删了以后那条 ip rule 会失去来源定义，而下发路径又会把它当成
+	// 「不限制源」，等于悄悄把定向分流放大成默认路由劫持——必须显式阻断。
+	var policyRefs map[string]bool
+	if inUse := s.groupRefsInUse(); len(inUse) > 0 {
+		policyRefs = make(map[string]bool, len(inUse))
+		for _, n := range inUse {
+			policyRefs[n] = true
+		}
+	}
+	oldByName := make(map[string]bool, len(req.Groups))
+	for _, g := range s.loadGroups() {
+		oldByName[g.Name] = true
+	}
 	cleaned := make([]netgroup.Group, 0, len(req.Groups))
 	for i, g := range req.Groups {
 		if err := netgroup.ValidateGroup(g); err != nil {
@@ -75,6 +101,24 @@ func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
 		ids[g.ID] = true
 		g.Items = netgroup.NormalizeItems(g.Kind, g.Items)
 		cleaned = append(cleaned, g)
+	}
+	// 逐名比对「原来有、现在没了」的分组，被规则引用就整批拒绝。
+	// 判断依据是分组名而不是 ID：策略规则按名字引用，改名等于删掉旧名字。
+	var kept = make(map[string]bool, len(cleaned))
+	for _, g := range cleaned {
+		kept[g.Name] = true
+	}
+	var blocked []string
+	for name := range oldByName {
+		if !kept[name] && policyRefs[name] {
+			blocked = append(blocked, name)
+		}
+	}
+	if len(blocked) > 0 {
+		sort.Strings(blocked)
+		writeJSON(w, 422, errBody(11108, "group in use",
+			"分组被分流规则引用，不能删除："+strings.Join(blocked, "、")+"（请先在这些规则里移除对该分组的引用）"))
+		return
 	}
 	b, err := json.Marshal(cleaned)
 	if err != nil {

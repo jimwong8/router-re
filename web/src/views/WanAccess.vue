@@ -44,9 +44,26 @@
         </template>
       </el-table-column>
 
-      <el-table-column label="状态" width="110">
+      <el-table-column label="启用" width="76">
         <template #default="{ row }">
-          <span class="status" :class="row.status && row.status.running ? 'on' : 'off'">
+          <!-- 停用的线路不拨号，但配置保留。开关直接保存：保存后才算数，
+               拖动本身不改任何东西（见 toggleEnabled）。 -->
+          <el-switch
+            :model-value="row.enabled !== false"
+            :loading="toggling === row.iface"
+            size="small"
+            @change="(v: any) => toggleEnabled(row, v === true)"
+          />
+        </template>
+      </el-table-column>
+
+      <el-table-column label="状态" width="130">
+        <template #default="{ row }">
+          <span v-if="row.enabled === false" class="status off" title="线路已停用：配置保留，不会拨号">
+            <span class="dot" />
+            已停用
+          </span>
+          <span v-else class="status" :class="row.status && row.status.running ? 'on' : 'off'">
             <span class="dot" />
             {{ row.status && row.status.running ? '已连接' : '未连接' }}
           </span>
@@ -115,6 +132,7 @@
             v-if="row.type === 'pppoe'"
             class="link"
             :class="{ warn: row.status && row.status.running }"
+            :title="row.enabled === false ? '线路已停用，先在「启用」里打开' : ''"
             @click="quickDial(row)"
           >
             {{ row.status && row.status.running ? '断开' : '拨号' }}
@@ -131,6 +149,21 @@
       :close-on-click-modal="false"
     >
       <el-form label-position="top" @submit.prevent>
+        <el-form-item label="线路启用">
+          <el-switch v-model="form.enabled" />
+          <span class="hint" style="margin-left:10px">
+            {{ form.enabled ? '启用：按配置正常拨号' : '停用：配置保留，但不会拨号' }}
+          </span>
+        </el-form-item>
+        <el-alert
+          v-if="!form.enabled"
+          title="已停用：保存后这条线路不会拨号（若正在拨，保存时会自动断开）。配置会完整保留，重新打开「线路启用」并保存即可恢复。"
+          type="warning"
+          show-icon
+          :closable="false"
+          style="margin-bottom:14px"
+        />
+
         <el-form-item label="接入方式">
           <el-radio-group v-model="form.type" @change="onTypeChange">
             <el-radio-button value="pppoe">PPPoE 拨号</el-radio-button>
@@ -291,7 +324,7 @@
         <el-button :loading="previewing" @click="doPreview">预览</el-button>
         <el-button type="primary" :loading="saving" @click="doSave">保存</el-button>
         <template v-if="form.type === 'pppoe'">
-          <el-button type="success" :loading="dialing" @click="doDial('up')">拨号</el-button>
+          <el-button type="success" :loading="dialing" :disabled="!form.enabled" @click="doDial('up')">拨号</el-button>
           <el-button
             type="warning"
             :disabled="!(cur.status && cur.status.running)"
@@ -347,6 +380,8 @@ interface Row {
   type: string;
   username?: string;
   has_config: boolean;
+  // 服务端始终给布尔；旧后端不给这个字段时按启用处理（升级兼容）
+  enabled?: boolean;
   address?: string;
   spec: any;
   status: any;
@@ -360,6 +395,7 @@ const filter = ref<'all' | 'up' | 'down' | 'default'>('all');
 const drawer = ref(false);
 const cur = ref<Row>({ iface: '', type: 'dhcp', has_config: false, spec: {}, status: {} });
 const form = reactive({
+  enabled: true,
   type: 'pppoe',
   username: '',
   password: '',
@@ -376,6 +412,9 @@ const form = reactive({
 
 const previewing = ref(false);
 const saving = ref(false);
+// 正在切换启用的接口名。开关是受控组件：拖了不会立刻变，
+// 等后端保存成功、列表刷新后才反映真实状态，避免"看起来关了其实还在拨"。
+const toggling = ref('');
 const dialing = ref(false);
 const loadingLog = ref(false);
 const preview = ref<any>(null);
@@ -498,6 +537,9 @@ function openDrawer(row: Row) {
   clearNotice();
   openPanels.value = [];
   const sp = row.spec || {};
+  // undefined（老数据 / 老后端）按启用处理，和 Spec.Enabled 为 nil 的规则一致。
+  // 必须以 spec.enabled 为准：列表行的 enabled 来自服务端，抽屉保存也回写 spec。
+  form.enabled = sp.enabled !== false && row.enabled !== false;
   form.type = sp.type || row.type || 'dhcp';
   form.username = (sp.pppoe && sp.pppoe.username) || '';
   // 后端永远不发明文，这里清空；留空 = 沿用已保存的密码
@@ -534,9 +576,11 @@ function onTypeChange() {
 // 密码特殊——留空表示沿用已保存的密码，所以只有在"本来就没有密码"时才要求填写。
 function validateForm(): string {
   if (form.type === 'pppoe') {
-    if (!form.username.trim()) return '请填写宽带账号';
+    // 停用的线路仍然是完整可保存的配置：不校验账号/密码。
+    // 否则"先停用一条还没配完的线"会卡在账号必填上。
+    if (form.enabled && !form.username.trim()) return '请填写宽带账号';
     const savedPw = !!(cur.value.spec && cur.value.spec.pppoe && cur.value.spec.pppoe.password);
-    if (!form.password && !savedPw) return '首次配置需要填写宽带密码';
+    if (form.enabled && !form.password && !savedPw) return '首次配置需要填写宽带密码';
   } else if (form.type === 'static') {
     const ip = /^\d{1,3}(\.\d{1,3}){3}$/;
     if (!ip.test(form.address.trim())) return 'IP 地址格式不对（如 192.168.1.2）';
@@ -547,7 +591,7 @@ function validateForm(): string {
 }
 
 function buildSpec() {
-  const spec: any = { iface: cur.value.iface, type: form.type, mtu: form.mtu };
+  const spec: any = { iface: cur.value.iface, type: form.type, mtu: form.mtu, enabled: form.enabled };
   if (form.type === 'pppoe') {
     spec.pppoe = {
       username: form.username,
@@ -613,7 +657,9 @@ async function doSave() {
   try {
     const { data } = await api.post('/api/v1/wan/access', buildSpec());
     notice.text = data.detail || '已保存';
-    notice.type = 'success';
+    // 挂断失败时后端仍然 200（配置已落盘），但线路可能还在拨——必须报错色，
+    // 不能让用户以为停用成功了。
+    notice.type = data.hangup_error ? 'error' : 'success';
     preview.value = null;
     await loadList();
   } catch (e: any) {
@@ -655,6 +701,11 @@ async function doDial(action: 'up' | 'down') {
 // 行内快速拨号/断开，省去开抽屉
 async function quickDial(row: Row) {
   const action = row.status && row.status.running ? 'down' : 'up';
+  if (action === 'up' && row.enabled === false) {
+    // 后端也会拒（409），但提前挡住能直接告诉用户该点哪里
+    ElMessage.warning('线路已停用，请先打开「启用」并保存');
+    return;
+  }
   if (action === 'up') {
     try {
       await ElMessageBox.confirm(
@@ -672,6 +723,41 @@ async function quickDial(row: Row) {
     setTimeout(loadList, 3000);
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
+  }
+}
+
+// 列表里的启用开关。
+//
+// 直接调保存接口，而不是在抽屉里改完再存：这个开关的语义是"这条线路现在
+// 要不要拨"，用户拖了开关就该立刻生效。请求体沿用服务端已存的 spec 再改
+// enabled，避免列表行里缺字段（比如密码只有 ***）把配置冲掉——密码 *** 由
+// 后端沿用旧值，其余字段列表都带全了。
+async function toggleEnabled(row: Row, on: boolean) {
+  if (toggling.value) return;
+  if (!on) {
+    try {
+      await ElMessageBox.confirm(
+        '停用 ' + row.iface + ' 会断开当前拨号（若正在拨），但配置会保留，随时可以再启用。',
+        '确认停用线路',
+        { confirmButtonText: '停用', cancelButtonText: '取消', type: 'warning' },
+      );
+    } catch {
+      return;
+    }
+  }
+  toggling.value = row.iface;
+  try {
+    const { data } = await api.post('/api/v1/wan/access', { ...(row.spec || {}), iface: row.iface, enabled: on });
+    if (data && data.hangup_error) {
+      ElMessage.error('已保存为停用，但断开失败：' + data.hangup_error);
+    } else {
+      ElMessage.success(on ? '已启用：点「拨号」即可连上' : '已停用，不会拨号（配置已保留）');
+    }
+    await loadList();
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || e.message);
+  } finally {
+    toggling.value = '';
   }
 }
 

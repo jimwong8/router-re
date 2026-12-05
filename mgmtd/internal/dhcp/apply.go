@@ -3,36 +3,78 @@ package dhcp
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 )
 
+// DefaultLeasesPath 是 dnsmasq 租约文件（v4）的默认位置。
+const DefaultLeasesPath = "/var/lib/misc/dnsmasq.leases"
+
 // Lease 描述 dnsmasq 租约文件中的一条租约记录。
 // 解析自 /var/lib/misc/dnsmasq.leases。
+//
+// Expiry 是租约文件里写的绝对时间（unix 秒，dnsmasq 自己维护）。
+// RemainingSec / IsStatic / Interface 是派生字段，只在 Applier.Leases()
+// 返回时填充：前两个给前端直接展示「还剩多久」「是不是静态」，第三个是
+// 借邻居表补出来的接口名（租约文件本身没有接口列）。
 type Lease struct {
 	Expiry   int64  `json:"expiry"`
 	MAC      string `json:"mac"`
 	IP       string `json:"ip"`
 	Hostname string `json:"hostname"`
 	ClientID string `json:"client_id"`
+
+	// RemainingSec = Expiry - now，已过期或 Expiry<=0 时为 0。
+	// 用 int 是为了和前端 Date.now()/1000 的比较语义一致，避免 JSON
+	// 里出现一长串 float。
+	RemainingSec int `json:"remaining_sec"`
+	// IsStatic 表示该 MAC 已在静态租约（dhcp-host）里登记。
+	IsStatic bool `json:"is_static"`
+	// Interface 取自 ip neigh / /proc/net/arp 的「MAC → 设备」映射；
+	// 补不上就留空串，不猜。
+	Interface string `json:"interface"`
 }
 
 // Applier 执行 DHCP 配置的真实应用（写配置文件 + 重载 dnsmasq）。
 // 使用 execx.Runner 执行外部命令（可被测试 FakeRunner 替代）。
+//
+// LeasesPath 是租约文件路径（测试用临时文件替换）；空则用 DefaultLeasesPath。
+// Now 是时间源（测试注入固定时钟）；nil 则用 time.Now。
 type Applier struct {
-	R        execx.Runner
-	ConfPath string
+	R          execx.Runner
+	ConfPath   string
+	LeasesPath string
+	Now        func() time.Time
 }
 
 // NewApplier 创建真实 Applier（使用 DefaultRunner 与标准配置路径）。
 func NewApplier() *Applier {
 	return &Applier{
-		R:        execx.DefaultRunner{},
-		ConfPath: "/etc/dnsmasq.d/router-re.conf",
+		R:          execx.DefaultRunner{},
+		ConfPath:   "/etc/dnsmasq.d/router-re.conf",
+		LeasesPath: DefaultLeasesPath,
 	}
+}
+
+// leaseFile 返回本 Applier 使用的租约文件路径。
+func (a *Applier) leaseFile() string {
+	if a.LeasesPath != "" {
+		return a.LeasesPath
+	}
+	return DefaultLeasesPath
+}
+
+// now 返回本 Applier 的时间源。
+func (a *Applier) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
 }
 
 // Apply 将 DHCPConfig 渲染为 dnsmasq 配置并写入 ConfPath，
@@ -146,14 +188,141 @@ func parseLeases(data string) []Lease {
 	return result
 }
 
-// Leases 解析 /var/lib/misc/dnsmasq.leases，文件不存在时返回空切片和 nil 错误。
-func (a *Applier) Leases() ([]Lease, error) {
-	data, err := os.ReadFile("/var/lib/misc/dnsmasq.leases")
+// Leases 解析租约文件并补齐派生字段（剩余租期、是否静态、接口）。
+//
+// 文件不存在时返回空切片和 nil 错误。静态租约集合取自第一个参数
+// （通常是 ServerConfig.StaticLeases），为 nil 时 IsStatic 恒为 false。
+// 接口从 ip neigh 补，补不上留空——租约文件没有接口信息，编不出来。
+func (a *Applier) Leases(staticLeases ...StaticLease) ([]Lease, error) {
+	path := a.leaseFile()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []Lease{}, nil
 		}
 		return nil, fmt.Errorf("read leases: %w", err)
 	}
-	return parseLeases(string(data)), nil
+	leases := parseLeases(string(data))
+	return enrichLeases(leases, staticLeases, a.neighByMAC(), a.now()), nil
+}
+
+// enrichLeases 给解析出的租约填派生字段。单拆出来是为了能脱离文件系统测试：
+// 输入租约、静态集合、MAC→接口映射、当前时间，输出被填好的租约。
+func enrichLeases(leases []Lease, staticLeases []StaticLease, macToIface map[string]string, now time.Time) []Lease {
+	staticSet := make(map[string]bool, len(staticLeases))
+	for _, sl := range staticLeases {
+		if m := normalizeMAC(sl.MAC); m != "" {
+			staticSet[m] = true
+		}
+	}
+	nowUnix := now.Unix()
+	for i := range leases {
+		l := &leases[i]
+		switch {
+		case l.Expiry <= 0:
+			// dnsmasq 在 expiry=0 时表示「无限租期」的写盘形式（实际很少见），
+			// 但不能算出负数剩余时间，统一按 0 处理，前面再用 is_static 区分。
+			l.RemainingSec = 0
+		case l.Expiry > nowUnix:
+			l.RemainingSec = int(l.Expiry - nowUnix)
+		default:
+			l.RemainingSec = 0
+		}
+		l.IsStatic = staticSet[normalizeMAC(l.MAC)]
+		if macToIface != nil {
+			// 映射表的两个来源（parseNeigh / parseARP）键已归一；这里再归一
+			// 一次是便宜的保险，防止调用方传入未归一化的键导致接口静默丢失。
+			l.Interface = macToIface[normalizeMAC(l.MAC)]
+		}
+	}
+	return leases
+}
+
+// normalizeMAC 统一 MAC 大小写并去掉非十六进制分隔符，便于跨来源比对
+// （租约文件小写、arp 大写、静态租约用户可能乱写分隔符）。
+func normalizeMAC(mac string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(mac) {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// neighByMAC 构建 MAC → 接口名映射，来源依次为 ip neigh、/proc/net/arp。
+//
+// 租约文件不含接口列；dnsmasq 的接口只能从邻居表反查。两条路径都拿不到
+// 就返回空 map —— 调用方据此留空，而不是写一个猜测值。
+func (a *Applier) neighByMAC() map[string]string {
+	out := map[string]string{}
+	if a.R != nil {
+		if s, err := a.R.Run("ip", "neigh", "show"); err == nil {
+			for mac, iface := range parseNeigh(string(s)) {
+				out[mac] = iface
+			}
+		}
+	}
+	// ip neigh 缺失（busybox / 无 iproute2）时退回 /proc/net/arp
+	if data, err := os.ReadFile("/proc/net/arp"); err == nil {
+		for mac, iface := range parseARP(string(data)) {
+			if _, exists := out[mac]; !exists {
+				out[mac] = iface
+			}
+		}
+	}
+	return out
+}
+
+// parseNeigh 解析 `ip neigh show` 输出，返回 MAC → 设备。
+//
+// 格式：<ip> dev <iface> lladdr <mac> REACHABLE|STALE|DELAY ...
+// 只取带 lladdr 的行；FAILED/INCOMPLETE 本来就没有 lladdr 字段，自然排除。
+func parseNeigh(s string) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(s, "\n") {
+		f := strings.Fields(line)
+		iface, mac := "", ""
+		for i := 0; i < len(f)-1; i++ {
+			switch f[i] {
+			case "dev":
+				iface = f[i+1]
+			case "lladdr":
+				mac = f[i+1]
+			}
+		}
+		if iface == "" || mac == "" {
+			continue
+		}
+		if _, err := net.ParseMAC(mac); err != nil {
+			continue
+		}
+		out[normalizeMAC(mac)] = iface
+	}
+	return out
+}
+
+// parseARP 解析 /proc/net/arp（首行表头）。
+// 格式：IP type flags HW-address mask Device；MAC 全 0 表示未解析，跳过。
+func parseARP(s string) map[string]string {
+	out := map[string]string{}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if i == 0 {
+			continue // 表头
+		}
+		f := strings.Fields(line)
+		if len(f) < 6 {
+			continue
+		}
+		mac := f[3]
+		if strings.Trim(mac, "0:") == "" {
+			continue // 00:00:00:00:00:00
+		}
+		if _, err := net.ParseMAC(mac); err != nil {
+			continue
+		}
+		out[normalizeMAC(mac)] = f[5]
+	}
+	return out
 }

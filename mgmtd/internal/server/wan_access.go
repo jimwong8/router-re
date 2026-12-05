@@ -24,6 +24,13 @@ import (
 
 const wanAccessSection = "wanaccess"
 
+// boolPtr / isLineEnabled 是「线路启用开关」的公共判断点。巡检和重拨路径
+// **必须**走 isLineEnabled，不许直接看 spec.Type 或解引用 Enabled：
+// 停用的线路配置还在，按类型判断会让它被当成正常线路继续重拨。
+func boolPtr(b bool) *bool { return &b }
+
+func isLineEnabled(sp wanaccess.Spec) bool { return sp.IsEnabled() }
+
 func (s *Server) wanAccessSpec(iface string) wanaccess.Spec {
 	var spec wanaccess.Spec
 	if raw, _ := s.store.Get(wanAccessSection, iface); raw != "" {
@@ -49,6 +56,13 @@ func (s *Server) wanAccessSpec(iface string) wanaccess.Spec {
 	}
 	if spec.Type == "" {
 		spec.Type = wanaccess.TypeDHCP
+	}
+	// 存量配置没有 enabled 字段，解析后是 nil。这里显式补成 true，而不是
+	// 留给调用方各自判断：任何漏判都会把老线路当停用，而且是"静默停拨"
+	// ——没有报错，只是不拨号了。补过之后输出里也带着 enabled:true，
+	// 前端不用再猜"没这个字段"是什么意思。
+	if spec.Enabled == nil {
+		spec.Enabled = boolPtr(true)
 	}
 	return spec
 }
@@ -148,6 +162,12 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(10545, "invalid spec", err.Error()))
 		return
 	}
+	// Enabled 省略（null）按启用处理，和 wanaccess.Spec 的升级兼容规则一致。
+	if sp.Enabled == nil {
+		sp.Enabled = boolPtr(true)
+	}
+	// 转换前的状态要拿来判断"true→false"该不该挂断。
+	prev := s.wanAccessSpec(sp.Iface)
 
 	// 密码是 *** 说明前端把读到的掩码原样提交回来了。
 	// 这时要沿用已存的密码，否则一保存就把真密码冲掉。
@@ -195,15 +215,37 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.Commit()
 	}
 
+	// 保存配置不会停拨：pppd 带 persist，peers 文件变成注释也照样重连。
+	// 所以 启用→停用 这一步必须在这里显式挂断，否则用户看到"已停用"
+	// 而线路还在跑——这正是"界面显示成功、内核里什么也没发生"的老毛病。
+	//
+	// 停用→启用 故意不自动拨号：和"保存不自动拨号"是同一条规则，
+	// 拨号会改默认路由、可能切断管理连接，必须由 /api/v1/wan/dial 单独确认。
 	detail := "已保存到 " + strings.Join(written, "、")
 	if sp.Type == wanaccess.TypePPPoE {
 		detail += "。尚未拨号——点\"拨号\"或调用 /api/v1/wan/dial 才会连上"
 	} else {
 		detail += "。非 PPPoE 类型的生效依赖系统网络管理，界面只记录选择"
 	}
-	writeJSON(w, 200, map[string]interface{}{
+	resp := map[string]interface{}{
 		"iface": sp.Iface, "type": sp.Type, "written": written, "detail": detail,
-	})
+		"enabled": sp.IsEnabled(),
+	}
+	if sp.Type == wanaccess.TypePPPoE && prev.IsEnabled() && !sp.IsEnabled() {
+		if err := wanaccess.Hangup(sp.Iface); err != nil {
+			// 配置已经落盘（disabled），这里如实报错：让用户知道线路
+			// 现在可能还在拨，而不是悄悄吞掉。
+			resp["hangup_error"] = err.Error()
+			resp["detail"] = detail + "。已停用，但挂断失败：" + err.Error() + "；请点\"断开\"重试"
+			writeJSON(w, 200, resp)
+			return
+		}
+		resp["hangup"] = true
+		resp["detail"] = detail + "。线路已停用，拨号进程已停止；配置保留，重新启用后点\"拨号\"即可"
+	} else if sp.Type == wanaccess.TypePPPoE && !sp.IsEnabled() {
+		resp["detail"] = detail + "。线路处于停用状态，不会拨号；配置已保留"
+	}
+	writeJSON(w, 200, resp)
 }
 
 // handleWANDial 拨号或断开。
@@ -233,6 +275,14 @@ func (s *Server) handleWANDial(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action != "up" && req.Action != "down" {
 		writeJSON(w, 422, errBody(10554, "invalid action", "action 只能是 up 或 down"))
+		return
+	}
+	// 停用的线路不让手动拨号，否则用户点了"拨号"看起来成功，下一次
+	// 巡检/重拨又会把它当停用处理，行为和状态对不上。要拨先启用。
+	if req.Action == "up" && !spec.IsEnabled() {
+		writeJSON(w, 409, errBody(10558,
+			"line disabled",
+			"线路已停用，不会拨号；请先在界面启用（保存）再拨"))
 		return
 	}
 
@@ -381,9 +431,15 @@ func (s *Server) handleListWANAccess(w http.ResponseWriter, r *http.Request) {
 			"iface":      it.Name,
 			"type":       string(spec.Type),
 			"has_config": hasCfg,
+			"enabled":    spec.IsEnabled(),
 			"spec":       redactSpec(spec),
 			"status":     st,
 			"address":    it.IP,
+		}
+		// 停用的线路可能还有残留 pppd（升级前就在跑、或者挂断失败），
+		// 界面上不能把它显示成"正常在线"——它不是这条线路被期望的状态。
+		if !spec.IsEnabled() {
+			row["disabled_running"] = st.Running
 		}
 		// 链路状态取自既有的链路检测系统（监控中心 → 链路检测），
 		// 按接口把该接口下所有目标的状态汇总成一个结论。

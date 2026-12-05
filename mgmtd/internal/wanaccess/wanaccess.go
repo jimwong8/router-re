@@ -61,6 +61,20 @@ type Spec struct {
 
 	// TimingReset 是定时/周期重拨。
 	TimingReset *TimingReset `json:"timing_reset,omitempty"`
+
+	// Enabled 是线路开关。停用 = 保留配置但不再拨号（对齐 iKuai 每个 WAN
+	// 的 enabled:yes/no），和"删掉配置"是两件事。
+	//
+	// 必须是指针，不能是 bool：存量配置里没有这个字段，json.Unmarshal 会
+	// 给 bool 填 false，一次升级就把所有线路全停掉。nil 表示"升级前写的
+	// 老配置"，按启用处理——老配置在升级前一直在拨号，升级后也必须继续拨。
+	// 判断一律走 IsEnabled()，不要直接解引用。
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// IsEnabled 返回线路是否启用。Enabled 为 nil（老配置 / 未设置）视为启用。
+func (s Spec) IsEnabled() bool {
+	return s.Enabled == nil || *s.Enabled
 }
 
 // TimingReset 按计划重拨。
@@ -235,6 +249,16 @@ func RenderPeers(s Spec) (string, error) {
 	}
 	if s.Type != TypePPPoE {
 		return "", fmt.Errorf("只有 pppoe 类型才有 peers 配置")
+	}
+	// 停用的线路照样落 peers 文件，但不生成 dial 配置。
+	//
+	// 不删文件的原因：界面要靠「文件存在」告诉用户配置还在（只是暂停），
+	// 而且写完立刻 Hangup 会把 persist 的 pppd 停掉——peers 里只剩注释
+	// 也起不来。用注释而不是空文件，是为了有人手工 `pppd call router-re-net1`
+	// 时能从文件里看出「这是被界面停用的」，而不是以为配置坏了。
+	if !s.IsEnabled() {
+		return fmt.Sprintf("# 由 router-re 生成，请勿手工修改：界面保存会整体覆盖\n" +
+			"# 该线路已在界面停用，不生成拨号配置；启用后重新保存即可\n"), nil
 	}
 	mtu := s.MTU
 	if mtu == 0 {
