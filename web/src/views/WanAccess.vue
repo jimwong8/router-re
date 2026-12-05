@@ -1,141 +1,219 @@
 <template>
-  <div>
-    <!-- 实时状态放在最上面：拨号这类事，用户第一眼要的是"通没通" -->
-    <el-card shadow="never">
-      <template #header>
-        <div style="display:flex;align-items:center;justify-content:space-between">
-          <span>WAN 接入状态</span>
-          <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-        </div>
-      </template>
+  <div class="wan-page">
+    <!-- 汇总条：一眼看出几条线路、几条通、谁在出口 -->
+    <div class="summary-bar">
+      <div
+        v-for="f in filters"
+        :key="f.key"
+        class="filter-chip"
+        :class="{ active: filter === f.key }"
+        @click="filter = f.key"
+      >
+        <span class="chip-dot" :class="f.dot" />
+        <span>{{ f.label }}</span>
+        <span class="chip-count">{{ f.count }}</span>
+      </div>
 
-      <el-descriptions :column="3" border>
-        <el-descriptions-item label="接口">{{ cfg.iface || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="接入方式">
-          <el-tag :type="cfg.type === 'pppoe' ? 'primary' : 'info'">{{ typeLabel(cfg.type) }}</el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="连接状态">
-          <el-tag :type="status.running ? 'success' : 'danger'">
-            {{ status.running ? '拨号中/已连接' : '未连接' }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="本端地址">{{ status.ip || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="对端地址">{{ status.peer || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="运行时长">{{ uptimeText }}</el-descriptions-item>
-        <el-descriptions-item label="默认路由">
-          <el-tag :type="status.default_route ? 'success' : 'warning'" size="small">
-            {{ status.default_route ? '走本线路' : '不在本线路' }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="运营商 DNS" :span="2">
-          {{ status.dns?.length ? status.dns.join('  ') : '—' }}
-        </el-descriptions-item>
-      </el-descriptions>
-      <el-alert v-if="status.note" :title="status.note" type="info" show-icon :closable="false" style="margin-top:10px" />
-    </el-card>
+      <div class="summary-right">
+        <span class="metric">
+          <span class="metric-label">在线</span>
+          <span class="metric-value">{{ summary.connected }}/{{ summary.total }}</span>
+        </span>
+        <el-button size="small" :loading="loading" @click="loadList">刷新</el-button>
+      </div>
+    </div>
 
-    <!-- 配置 -->
-    <el-card shadow="never" style="margin-top:16px">
-      <template #header>接入配置</template>
-      <el-form label-width="130px" @submit.prevent>
-        <el-form-item label="WAN 接口">
-          <el-select v-model="cfg.iface" style="width:220px" @change="load">
-            <el-option v-for="i in ifaces" :key="i.name" :label="`${i.name}（${i.state}）`" :value="i.name" />
-          </el-select>
-        </el-form-item>
+    <!-- 线路表：列全平铺，不藏信息 -->
+    <el-table
+      v-loading="loading"
+      :data="visibleRows"
+      class="wan-table"
+      size="small"
+      :row-class-name="rowClass"
+      empty-text="没有匹配的接口"
+    >
+      <el-table-column prop="iface" label="接口" width="110">
+        <template #default="{ row }">
+          <span class="iface-name">{{ row.iface }}</span>
+        </template>
+      </el-table-column>
 
+      <el-table-column label="接入方式" width="130">
+        <template #default="{ row }">
+          <span :class="['type-tag', row.type]">{{ typeLabel(row.type) }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <span class="status" :class="row.status && row.status.running ? 'on' : 'off'">
+            <span class="dot" />
+            {{ row.status && row.status.running ? '已连接' : '未连接' }}
+          </span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="本端地址" min-width="150">
+        <template #default="{ row }">
+          <span class="mono">{{ (row.status && row.status.ip) || row.address || '—' }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="对端地址" width="140">
+        <template #default="{ row }">
+          <span class="mono">{{ (row.status && row.status.peer) || '—' }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="运营商 DNS" min-width="180">
+        <template #default="{ row }">
+          <span class="mono dim">{{ ((row.status && row.status.dns) || []).join('  ') || '—' }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="在线时长" width="110">
+        <template #default="{ row }">
+          <span class="dim">{{ uptime(row.status && row.status.uptime_sec) }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="默认路由" width="100">
+        <template #default="{ row }">
+          <span v-if="row.status && row.status.default_route" class="default-tag">出口</span>
+          <span v-else class="dim">—</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column prop="username" label="账号" min-width="150">
+        <template #default="{ row }">
+          <span class="dim mono">{{ row.username || '—' }}</span>
+        </template>
+      </el-table-column>
+
+      <el-table-column label="操作" width="160" fixed="right">
+        <template #default="{ row }">
+          <a class="link" @click="openDrawer(row)">配置</a>
+          <a
+            v-if="row.type === 'pppoe'"
+            class="link"
+            :class="{ warn: row.status && row.status.running }"
+            @click="quickDial(row)"
+          >
+            {{ row.status && row.status.running ? '断开' : '拨号' }}
+          </a>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <!-- 配置抽屉：列表保持可见，配置不挤占主界面 -->
+    <el-drawer
+      v-model="drawer"
+      :title="cur.iface + ' 接入配置'"
+      size="560px"
+      :close-on-click-modal="false"
+    >
+      <el-form label-position="top" @submit.prevent>
         <el-form-item label="接入方式">
-          <el-radio-group v-model="cfg.type">
+          <el-radio-group v-model="form.type" @change="onTypeChange">
             <el-radio-button value="pppoe">PPPoE 拨号</el-radio-button>
-            <el-radio-button value="dhcp">DHCP 自动获取</el-radio-button>
+            <el-radio-button value="dhcp">DHCP</el-radio-button>
             <el-radio-button value="static">静态地址</el-radio-button>
           </el-radio-group>
         </el-form-item>
 
-        <template v-if="cfg.type === 'pppoe'">
+        <template v-if="form.type === 'pppoe'">
           <el-form-item label="宽带账号">
-            <el-input v-model="pppoe.username" placeholder="运营商给的账号" style="width:280px" autocomplete="off" />
+            <el-input v-model="form.username" placeholder="运营商给的账号" autocomplete="off" />
           </el-form-item>
           <el-form-item label="宽带密码">
             <el-input
-              v-model="pppoe.password"
+              v-model="form.password"
               type="password"
               show-password
-              placeholder="留 *** 表示沿用已保存的密码"
-              style="width:280px"
+              placeholder="留空表示沿用已保存的密码"
               autocomplete="new-password"
             />
           </el-form-item>
           <el-form-item label="服务名">
-            <el-input v-model="pppoe.service" placeholder="留空表示接受任意接入服务器" style="width:280px" />
+            <el-input v-model="form.service" placeholder="留空表示接受任意接入服务器" />
           </el-form-item>
           <el-form-item label="MTU">
-            <el-input-number v-model="cfg.mtu" :min="576" :max="1500" :step="4" />
-            <span class="hint" style="margin-left:8px">PPPoE 默认 1492（1500 减去 8 字节 PPPoE 头）</span>
+            <el-input-number v-model="form.mtu" :min="576" :max="1500" :step="4" />
+            <span class="hint">默认 1492（1500 减 8 字节 PPPoE 头）</span>
           </el-form-item>
         </template>
 
-        <template v-else-if="cfg.type === 'static'">
+        <template v-else-if="form.type === 'static'">
           <el-form-item label="IP 地址">
-            <el-input v-model="staticCfg.address" placeholder="192.168.1.2" style="width:220px" />
+            <el-input v-model="form.address" placeholder="192.168.1.2" />
           </el-form-item>
           <el-form-item label="子网掩码">
-            <el-input v-model="staticCfg.netmask" placeholder="255.255.255.0" style="width:220px" />
+            <el-input v-model="form.netmask" placeholder="255.255.255.0" />
           </el-form-item>
           <el-form-item label="网关">
-            <el-input v-model="staticCfg.gateway" placeholder="192.168.1.1" style="width:220px" />
+            <el-input v-model="form.gateway" placeholder="192.168.1.1" />
           </el-form-item>
           <el-form-item label="DNS">
-            <el-input v-model="dnsStr" placeholder="多个用逗号分隔" style="width:280px" />
+            <el-input v-model="form.dns" placeholder="多个用逗号分隔" />
           </el-form-item>
         </template>
 
-        <template v-else>
-          <el-alert
-            title="DHCP：配置会记录为选择，实际获取地址由系统的网络管理负责，界面不直接改动 /etc/network/interfaces"
-            type="info"
-            show-icon
-            :closable="false"
-            style="margin-bottom:14px"
-          />
-        </template>
-
-        <el-form-item>
-          <el-button :loading="previewing" @click="doPreview">预览配置</el-button>
-          <el-button type="primary" :loading="saving" @click="doSave">保存配置</el-button>
-          <template v-if="cfg.type === 'pppoe'">
-            <el-button type="success" :loading="dialing" @click="doDial('up')">拨号</el-button>
-            <el-button type="warning" :disabled="!status.running" :loading="dialing" @click="doDial('down')">断开</el-button>
-          </template>
-        </el-form-item>
+        <el-alert
+          v-else
+          title="DHCP：界面只记录选择，实际取址由系统网络管理负责，不改 /etc/network/interfaces"
+          type="info"
+          show-icon
+          :closable="false"
+        />
       </el-form>
 
-      <el-alert v-if="saveDetail" :title="saveDetail" type="success" show-icon :closable="false" />
-      <el-alert v-if="errorMsg" :title="errorMsg" type="error" show-icon :closable="false" />
-    </el-card>
+      <div class="drawer-actions">
+        <el-button :loading="previewing" @click="doPreview">预览</el-button>
+        <el-button type="primary" :loading="saving" @click="doSave">保存</el-button>
+        <template v-if="form.type === 'pppoe'">
+          <el-button type="success" :loading="dialing" @click="doDial('up')">拨号</el-button>
+          <el-button
+            type="warning"
+            :disabled="!(cur.status && cur.status.running)"
+            :loading="dialing"
+            @click="doDial('down')"
+          >
+            断开
+          </el-button>
+        </template>
+      </div>
 
-    <!-- 预览 -->
-    <el-card v-if="preview" shadow="never" style="margin-top:16px">
-      <template #header>将要写入的内容（未落盘）</template>
-      <div v-if="preview.peers_path" class="hint" style="margin-bottom:6px">{{ preview.peers_path }}</div>
-      <pre v-if="preview.peers_content" class="cmd-output">{{ preview.peers_content }}</pre>
-      <div v-if="preview.chap_path" class="hint" style="margin:10px 0 6px">{{ preview.chap_path }}</div>
-      <pre v-if="preview.chap_line" class="cmd-output">{{ preview.chap_line }}</pre>
-      <pre v-if="preview.interfaces_stanza" class="cmd-output">{{ preview.interfaces_stanza }}</pre>
-    </el-card>
+      <el-alert
+        v-if="notice.text"
+        :title="notice.text"
+        :type="notice.type"
+        show-icon
+        :closable="false"
+        style="margin-top:12px"
+      />
 
-    <!-- 日志 -->
-    <el-card shadow="never" style="margin-top:16px">
-      <template #header>
-        <div style="display:flex;align-items:center;justify-content:space-between">
-          <span>拨号日志</span>
-          <el-button size="small" :loading="loadingLog" @click="loadLog">拉取</el-button>
-        </div>
-      </template>
-      <div v-if="logSource" class="hint" style="margin-bottom:6px">来源：{{ logSource }}</div>
-      <pre v-if="logText" class="cmd-output" style="max-height:420px;overflow:auto">{{ logText }}</pre>
-      <el-empty v-else description="暂无日志（拨一次号后再看，或该接口从未拨过）" :image-size="60" />
-    </el-card>
+      <el-collapse v-model="openPanels" style="margin-top:14px">
+        <el-collapse-item title="将要写入的配置" name="preview">
+          <div v-if="preview" class="pre-block">
+            <div v-if="preview.peers_path" class="path">{{ preview.peers_path }}</div>
+            <pre v-if="preview.peers_content">{{ preview.peers_content }}</pre>
+            <div v-if="preview.chap_path" class="path">{{ preview.chap_path }}</div>
+            <pre v-if="preview.chap_line">{{ preview.chap_line }}</pre>
+            <pre v-if="preview.interfaces_stanza">{{ preview.interfaces_stanza }}</pre>
+          </div>
+          <el-empty v-else description="点「预览」看会写什么（不会落盘）" :image-size="50" />
+        </el-collapse-item>
+
+        <el-collapse-item title="拨号日志" name="log">
+          <div class="log-head">
+            <span class="dim">{{ logSource || '未拉取' }}</span>
+            <el-button size="small" text :loading="loadingLog" @click="loadLog">拉取</el-button>
+          </div>
+          <pre v-if="logText" class="log-pre">{{ logText }}</pre>
+          <el-empty v-else description="暂无日志" :image-size="50" />
+        </el-collapse-item>
+      </el-collapse>
+    </el-drawer>
   </div>
 </template>
 
@@ -144,107 +222,145 @@ import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
-type WanType = 'pppoe' | 'dhcp' | 'static';
-
-interface IfaceItem { name: string; state: string }
+interface Row {
+  iface: string;
+  type: string;
+  username?: string;
+  has_config: boolean;
+  address?: string;
+  spec: any;
+  status: any;
+}
 
 const loading = ref(false);
+const rows = ref<Row[]>([]);
+const summary = reactive({ total: 0, connected: 0, default_iface: '' });
+const filter = ref<'all' | 'up' | 'down' | 'default'>('all');
+
+const drawer = ref(false);
+const cur = ref<Row>({ iface: '', type: 'dhcp', has_config: false, spec: {}, status: {} });
+const form = reactive({
+  type: 'pppoe',
+  username: '',
+  password: '',
+  service: '',
+  mtu: 1492,
+  address: '',
+  netmask: '',
+  gateway: '',
+  dns: '',
+});
+
 const previewing = ref(false);
 const saving = ref(false);
 const dialing = ref(false);
 const loadingLog = ref(false);
-
-const ifaces = ref<IfaceItem[]>([]);
-const errorMsg = ref('');
-const saveDetail = ref('');
 const preview = ref<any>(null);
 const logText = ref('');
 const logSource = ref('');
-
-const cfg = reactive<{ iface: string; type: WanType; mtu: number }>({
-  iface: 'net1',
-  type: 'pppoe',
-  mtu: 1492,
-});
-const pppoe = reactive({ username: '', password: '', service: '' });
-const staticCfg = reactive({ address: '', netmask: '', gateway: '' });
-const dnsStr = ref('');
-
-const status = reactive<any>({
-  running: false, ip: '', peer: '', uptime_sec: 0, dns: [], default_route: false, note: '',
+const openPanels = ref<string[]>([]);
+const notice = reactive<{ text: string; type: 'success' | 'error' | 'info' | 'warning' }>({
+  text: '',
+  type: 'info',
 });
 
-const typeLabel = (t: string) =>
-  t === 'pppoe' ? 'PPPoE 拨号' : t === 'static' ? '静态地址' : 'DHCP';
+const filters = computed(() => [
+  { key: 'all' as const, label: '全部', dot: 'dot-all', count: summary.total },
+  { key: 'up' as const, label: '已连接', dot: 'dot-up', count: summary.connected },
+  {
+    key: 'down' as const,
+    label: '未连接',
+    dot: 'dot-down',
+    count: Math.max(0, summary.total - summary.connected),
+  },
+  { key: 'default' as const, label: '默认出口', dot: 'dot-def', count: summary.default_iface ? 1 : 0 },
+]);
 
-const uptimeText = computed(() => {
-  const s = status.uptime_sec || 0;
-  if (!s) return '—';
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  return h > 0 ? `${h} 小时 ${m} 分` : m > 0 ? `${m} 分 ${sec} 秒` : `${sec} 秒`;
+const visibleRows = computed(() => {
+  if (filter.value === 'up') return rows.value.filter((r) => r.status && r.status.running);
+  if (filter.value === 'down') return rows.value.filter((r) => !(r.status && r.status.running));
+  if (filter.value === 'default') return rows.value.filter((r) => r.status && r.status.default_route);
+  return rows.value;
 });
 
-function clearNotices() {
-  errorMsg.value = '';
-  saveDetail.value = '';
+const typeLabel = (t: string) => (t === 'pppoe' ? 'PPPoE 拨号' : t === 'static' ? '静态地址' : 'DHCP');
+
+function uptime(sec?: number) {
+  if (!sec) return '—';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return h + '时' + m + '分';
+  if (m > 0) return m + '分' + (sec % 60) + '秒';
+  return sec + '秒';
 }
 
-async function loadIfaces() {
-  try {
-    const { data } = await api.get('/api/v1/interfaces');
-    ifaces.value = (data.interfaces || []).map((i: any) => ({ name: i.name, state: i.state || '' }));
-  } catch {
-    ifaces.value = [];
-  }
+function rowClass({ row }: { row: Row }) {
+  return row.status && row.status.running ? 'row-on' : '';
 }
 
-async function load() {
+function clearNotice() {
+  notice.text = '';
+}
+
+async function loadList() {
   loading.value = true;
-  clearNotices();
   try {
-    const { data } = await api.get('/api/v1/wan/access', { params: { iface: cfg.iface } });
-    const sp = data.spec || {};
-    cfg.type = (sp.type || 'dhcp') as WanType;
-    cfg.mtu = sp.mtu || 1492;
-    if (sp.pppoe) {
-      pppoe.username = sp.pppoe.username || '';
-      // 密码永远是 ***：后端不下发明文，这里也不保留上一次的输入
-      pppoe.password = '';
-      pppoe.service = sp.pppoe.service || '';
+    const { data } = await api.get('/api/v1/wan/access/list');
+    rows.value = data.interfaces || [];
+    Object.assign(summary, data.summary || {});
+    // 抽屉开着时同步当前行状态，否则"断开"按钮的可用性会停在旧值
+    if (drawer.value) {
+      const fresh = rows.value.find((r) => r.iface === cur.value.iface);
+      if (fresh) cur.value = fresh;
     }
-    if (sp.static) {
-      staticCfg.address = sp.static.address || '';
-      staticCfg.netmask = sp.static.netmask || '';
-      staticCfg.gateway = sp.static.gateway || '';
-      dnsStr.value = (sp.static.dns || []).join(', ');
-    }
-    Object.assign(status, data.status || {});
-    if (data.note) status.note = data.note;
   } catch (e: any) {
-    errorMsg.value = e?.response?.data?.message || e.message;
+    ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
     loading.value = false;
   }
 }
 
+function openDrawer(row: Row) {
+  cur.value = row;
+  preview.value = null;
+  logText.value = '';
+  logSource.value = '';
+  clearNotice();
+  openPanels.value = [];
+  const sp = row.spec || {};
+  form.type = sp.type || row.type || 'dhcp';
+  form.username = (sp.pppoe && sp.pppoe.username) || '';
+  // 后端永远不发明文，这里清空；留空 = 沿用已保存的密码
+  form.password = '';
+  form.service = (sp.pppoe && sp.pppoe.service) || '';
+  form.mtu = sp.mtu || 1492;
+  form.address = (sp.static && sp.static.address) || '';
+  form.netmask = (sp.static && sp.static.netmask) || '';
+  form.gateway = (sp.static && sp.static.gateway) || '';
+  form.dns = ((sp.static && sp.static.dns) || []).join(', ');
+  drawer.value = true;
+}
+
+function onTypeChange() {
+  preview.value = null;
+  clearNotice();
+}
+
 function buildSpec() {
-  const spec: any = { iface: cfg.iface, type: cfg.type, mtu: cfg.mtu };
-  if (cfg.type === 'pppoe') {
+  const spec: any = { iface: cur.value.iface, type: form.type, mtu: form.mtu };
+  if (form.type === 'pppoe') {
     spec.pppoe = {
-      username: pppoe.username,
-      // 空密码不在前端编造，交给后端报错：宁可失败也不要悄悄用旧密码
-      password: pppoe.password || '***',
-      service: pppoe.service,
+      username: form.username,
+      // 空密码不在这里编造，交给后端：宁可失败也不要悄悄用旧密码
+      password: form.password || '***',
+      service: form.service,
     };
-  }
-  if (cfg.type === 'static') {
+  } else if (form.type === 'static') {
     spec.static = {
-      address: staticCfg.address,
-      netmask: staticCfg.netmask,
-      gateway: staticCfg.gateway,
-      dns: dnsStr.value.split(/[,\s]+/).filter(Boolean),
+      address: form.address,
+      netmask: form.netmask,
+      gateway: form.gateway,
+      dns: form.dns.split(/[,\s]+/).filter(Boolean),
     };
   }
   return spec;
@@ -252,12 +368,14 @@ function buildSpec() {
 
 async function doPreview() {
   previewing.value = true;
-  clearNotices();
+  clearNotice();
   try {
     const { data } = await api.post('/api/v1/wan/access/preview', buildSpec());
     preview.value = data;
+    if (openPanels.value.indexOf('preview') < 0) openPanels.value.push('preview');
   } catch (e: any) {
-    errorMsg.value = e?.response?.data?.message || e.message;
+    notice.text = e?.response?.data?.message || e.message;
+    notice.type = 'error';
   } finally {
     previewing.value = false;
   }
@@ -265,14 +383,16 @@ async function doPreview() {
 
 async function doSave() {
   saving.value = true;
-  clearNotices();
+  clearNotice();
   try {
     const { data } = await api.post('/api/v1/wan/access', buildSpec());
-    saveDetail.value = data.detail || '已保存';
+    notice.text = data.detail || '已保存';
+    notice.type = 'success';
     preview.value = null;
-    await load();
+    await loadList();
   } catch (e: any) {
-    errorMsg.value = e?.response?.data?.message || e.message;
+    notice.text = e?.response?.data?.message || e.message;
+    notice.type = 'error';
   } finally {
     saving.value = false;
   }
@@ -282,8 +402,8 @@ async function doDial(action: 'up' | 'down') {
   if (action === 'up') {
     try {
       await ElMessageBox.confirm(
-        `将用 ${cfg.iface} 发起 PPPoE 拨号。如果这台设备目前正靠这条线远程管理，` +
-          '拨号成功会改默认路由，连接可能中断；拨不上则不影响现有网络。',
+        '用 ' + cur.value.iface + ' 发起 PPPoE 拨号。拨通后默认路由会切到这条线；' +
+          '如果正靠这条线远程管理，连接可能中断。',
         '确认拨号',
         { confirmButtonText: '拨号', cancelButtonText: '取消', type: 'warning' },
       );
@@ -292,34 +412,277 @@ async function doDial(action: 'up' | 'down') {
     }
   }
   dialing.value = true;
-  clearNotices();
+  clearNotice();
   try {
-    await api.post('/api/v1/wan/dial', { iface: cfg.iface, action });
-    ElMessage.success(action === 'up' ? '已下发拨号，请等几秒后刷新' : '已下发断开');
-    // pppd 协商要几秒，立刻查是查不出结果的
-    setTimeout(load, 3000);
+    await api.post('/api/v1/wan/dial', { iface: cur.value.iface, action });
+    notice.text = action === 'up' ? '已下发拨号，几秒后自动刷新' : '已下发断开';
+    notice.type = 'success';
+    setTimeout(loadList, 3000);
   } catch (e: any) {
-    errorMsg.value = e?.response?.data?.message || e.message;
+    notice.text = e?.response?.data?.message || e.message;
+    notice.type = 'error';
   } finally {
     dialing.value = false;
+  }
+}
+
+// 行内快速拨号/断开，省去开抽屉
+async function quickDial(row: Row) {
+  const action = row.status && row.status.running ? 'down' : 'up';
+  if (action === 'up') {
+    try {
+      await ElMessageBox.confirm(
+        '用 ' + row.iface + ' 发起 PPPoE 拨号。拨通后默认路由会切到这条线。',
+        '确认拨号',
+        { confirmButtonText: '拨号', cancelButtonText: '取消', type: 'warning' },
+      );
+    } catch {
+      return;
+    }
+  }
+  try {
+    await api.post('/api/v1/wan/dial', { iface: row.iface, action });
+    ElMessage.success(action === 'up' ? '已下发拨号' : '已下发断开');
+    setTimeout(loadList, 3000);
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || e.message);
   }
 }
 
 async function loadLog() {
   loadingLog.value = true;
   try {
-    const { data } = await api.get('/api/v1/wan/access/log', { params: { iface: cfg.iface, lines: 120 } });
+    const { data } = await api.get('/api/v1/wan/access/log', {
+      params: { iface: cur.value.iface, lines: 120 },
+    });
     logText.value = data.log || '';
     logSource.value = data.source === 'none' ? '（没找到 pppd 日志）' : data.source;
   } catch (e: any) {
-    errorMsg.value = e?.response?.data?.message || e.message;
+    notice.text = e?.response?.data?.message || e.message;
+    notice.type = 'error';
   } finally {
     loadingLog.value = false;
   }
 }
 
-onMounted(async () => {
-  await loadIfaces();
-  await load();
-});
+onMounted(loadList);
 </script>
+
+<style scoped>
+/* 汇总条：参照 iKuai 的可点击筛选胶囊 */
+.summary-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: #fff;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: #f5f6f8;
+  cursor: pointer;
+  font-size: 13px;
+  color: #555;
+  transition: background 0.15s, color 0.15s;
+  user-select: none;
+}
+.filter-chip:hover {
+  background: #eceef2;
+}
+.filter-chip.active {
+  background: #eaf3ff;
+  color: #2563eb;
+}
+.chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.dot-all {
+  background: #9aa4b2;
+}
+.dot-up {
+  background: #0f9f3c;
+}
+.dot-down {
+  background: #c0c6cf;
+}
+.dot-def {
+  background: #2563eb;
+}
+.chip-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.summary-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.metric-label {
+  font-size: 12px;
+  color: #8a929e;
+}
+.metric-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: #333;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 表格：表头压低对比度，让数据成为视觉主体 */
+.wan-table {
+  border-radius: 8px;
+  overflow: hidden;
+}
+.wan-table :deep(th) {
+  background: #f9f9f9 !important;
+  color: #666;
+  font-size: 12px;
+  font-weight: 500;
+  height: 40px;
+  padding: 0 14px;
+}
+.wan-table :deep(td) {
+  padding: 9px 14px;
+  font-size: 13px;
+}
+.wan-table :deep(.row-on td) {
+  background: #fbfefc;
+}
+
+.iface-name {
+  font-weight: 600;
+  color: #222;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.dim {
+  color: #8a929e;
+}
+
+.type-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: #f2f4f7;
+  color: #5b6472;
+}
+.type-tag.pppoe {
+  background: #eef4ff;
+  color: #3563c9;
+}
+.type-tag.static {
+  background: #fff4ec;
+  color: #b56a20;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.status .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.status.on {
+  color: #0f9f3c;
+}
+.status.on .dot {
+  background: #0f9f3c;
+}
+.status.off {
+  color: #98a1ad;
+}
+.status.off .dot {
+  background: #c0c6cf;
+}
+
+.default-tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: #eaf3ff;
+  color: #2563eb;
+}
+
+/* 行内操作：文字链接，不做成一排按钮 */
+.link {
+  color: #2563eb;
+  cursor: pointer;
+  font-size: 13px;
+  margin-right: 14px;
+  text-decoration: none;
+}
+.link:hover {
+  text-decoration: underline;
+}
+.link.warn {
+  color: #b4741f;
+}
+
+/* 抽屉 */
+.drawer-actions {
+  display: flex;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid #f0f2f5;
+}
+.hint {
+  margin-left: 10px;
+  font-size: 12px;
+  color: #8a929e;
+}
+.pre-block .path {
+  font-size: 12px;
+  color: #8a929e;
+  margin: 8px 0 4px;
+}
+.pre-block pre {
+  background: #f7f8fa;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  margin: 0;
+}
+.log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.log-pre {
+  background: #1e2227;
+  color: #cfd6de;
+  border-radius: 6px;
+  padding: 12px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  max-height: 380px;
+  overflow: auto;
+  margin: 0;
+}
+</style>

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jimwong/router-re/mgmtd/internal/system"
 	"github.com/jimwong/router-re/mgmtd/internal/wanaccess"
 )
 
@@ -320,4 +322,100 @@ func renderIfaceStanza(sp wanaccess.Spec) string {
 		}
 	}
 	return b.String()
+}
+
+// handleListWANAccess 一次返回所有接口的接入状态，供列表页使用。
+//
+// 为什么不复用单接口接口：界面要"一屏看全部线路"，逐个请求会闪，
+// 也让"哪条是默认出口"这种跨接口的事实无法在一个快照里成立。
+func (s *Server) handleListWANAccess(w http.ResponseWriter, r *http.Request) {
+	ifs := system.GetInterfaces()
+	rows := make([]map[string]interface{}, 0, len(ifs))
+	connected := 0
+	defaultIface := ""
+
+	for _, it := range ifs {
+		if skipWANIface(it.Name) {
+			continue
+		}
+		spec := s.wanAccessSpec(it.Name)
+		st := wanaccess.StatusOf(it.Name)
+		// 非拨号接口没有 pppd，StatusOf 只能报"没在拨号"。直接照搬会把
+		// 一个正常工作的 DHCP/静态接口显示成"未连接"，所以这里按接口
+		// 自身有没有地址来判定。
+		if spec.Type != wanaccess.TypePPPoE {
+			st.Running = it.IP != ""
+			st.IP = it.IP
+			st.Note = ""
+			if st.Running && !st.DefaultRoute {
+				st.DefaultRoute = isDefaultRouteIface(it.Name)
+			}
+		}
+		hasCfg := false
+		if raw, _ := s.store.Get(wanAccessSection, it.Name); raw != "" {
+			hasCfg = true
+		}
+		if st.Running {
+			connected++
+		}
+		if st.DefaultRoute {
+			defaultIface = it.Name
+		}
+		row := map[string]interface{}{
+			"iface":      it.Name,
+			"type":       string(spec.Type),
+			"has_config": hasCfg,
+			"spec":       redactSpec(spec),
+			"status":     st,
+			"address":    it.IP,
+		}
+		if spec.PPPoE != nil {
+			row["username"] = spec.PPPoE.Username
+		}
+		rows = append(rows, row)
+	}
+
+	writeJSON(w, 200, map[string]interface{}{
+		"interfaces": rows,
+		"summary": map[string]interface{}{
+			"total":         len(rows),
+			"connected":     connected,
+			"default_iface": defaultIface,
+		},
+	})
+}
+
+// skipWANIface 过滤掉不该出现在 WAN 列表里的接口。
+//
+// ppp0 是 net1 拨号的产物，单独列会让"一个 WAN"看起来像两条；
+// 其余是隧道/容器桥，不是上联。
+func skipWANIface(name string) bool {
+	if name == "lo" {
+		return true
+	}
+	for _, p := range []string{"ppp", "tailscale", "tun", "tap", "docker", "virbr", "veth", "br-", "wg"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDefaultRouteIface 判断这个接口是否承载默认路由。
+// wanaccess 的实现只认 PPP 接口，非拨号接口需要单独看一眼。
+func isDefaultRouteIface(name string) bool {
+	f, err := os.Open("/proc/net/route")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Scan()
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) >= 2 && fields[0] == name && fields[1] == "00000000" {
+			return true
+		}
+	}
+	return false
 }

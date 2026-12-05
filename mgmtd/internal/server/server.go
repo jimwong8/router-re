@@ -733,6 +733,7 @@ func (s *Server) routes() {
 	// WAN 口接入（运营商侧上联）。与 /api/v1/pppoe/* 不同：那组是给下游
 	// 拨入当 AC 用的，这里管本机自己怎么上网。
 	s.mux.HandleFunc("GET /api/v1/wan/access", s.auth(s.handleGetWANAccess))
+	s.mux.HandleFunc("GET /api/v1/wan/access/list", s.auth(s.handleListWANAccess))
 	s.mux.HandleFunc("GET /api/v1/wan/access/log", s.auth(s.handleWANAccessLog))
 	s.mux.HandleFunc("POST /api/v1/wan/access/preview", s.auth(s.handlePreviewWANAccess))
 	s.mux.HandleFunc("POST /api/v1/wan/access", s.auth(s.auditWrap("wan.access.set", s.handleSetWANAccess)))
