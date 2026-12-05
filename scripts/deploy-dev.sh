@@ -16,6 +16,7 @@
 set -euo pipefail
 
 HOST="${HOST:-10.100.1.132}"
+CLOUD_HOST="${CLOUD_HOST:-100.88.33.61}"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
 LOCAL_BIN="${LOCAL_BIN:-/tmp/mgmtd-new}"
 REMOTE_DIR="/data/router-re/mgmtd/bin"
@@ -119,6 +120,32 @@ if [ "$DO_CLOUD" = "1" ]; then
     say "推送 router-cloud（分块，约 3 分钟）"
     python3 "$HOME/.hermes/skills/devops/remote-execution/scripts/chunk_push.py" \
         /tmp/router-cloud-new /opt/router-cloud/router-cloud 131072 10 2>&1 | tail -2
+
+    # 传完必须重启。漏这一步的后果实测过：二进制是新的（23:37 更新），
+    # 进程还是旧的（23:03 启动），磁盘上对、内存里错，所有新代码都不生效。
+    say "重启 router-cloud 并核对进程启动时间晚于二进制修改时间"
+    timeout 120 ssh "${SSH_OPTS[@]}" "root@${CLOUD_HOST}" "bash -s" <<'CLOUD_EOF'
+systemctl restart router-cloud.service
+sleep 6
+ACTIVE=$(systemctl is-active router-cloud.service)
+PID=$(systemctl show router-cloud -p MainPID --value)
+STARTED=$(ps -o lstart= -p "$PID" 2>/dev/null)
+MODIFIED=$(stat -c %y /opt/router-cloud/router-cloud 2>/dev/null)
+echo "  服务=$ACTIVE  进程启动=$STARTED"
+echo "  二进制修改=$MODIFIED"
+# 进程启动时间必须晚于二进制修改时间，否则说明跑的还是旧代码
+if [ -n "$STARTED" ] && [ -n "$MODIFIED" ]; then
+    S=$(date -d "$STARTED" +%s 2>/dev/null || echo 0)
+    M=$(date -d "$MODIFIED" +%s 2>/dev/null || echo 0)
+    if [ "$S" -lt "$M" ]; then
+        echo "  !! 进程启动早于二进制修改，新代码没生效"
+        exit 21
+    fi
+fi
+[ "$ACTIVE" = "active" ] || exit 22
+echo "  OK"
+CLOUD_EOF
+    [ $? -eq 0 ] || die "router-cloud 重启失败或新代码未生效"
 fi
 
 say "完成"
