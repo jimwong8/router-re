@@ -385,10 +385,15 @@ function formatTime(ts: number): string {
   return new Date(ts * 1000).toLocaleString();
 }
 
-function multiwanStatesList(): any[] {
+// 这个列表给模板里的表格用。写成函数时模板必须写 multiwanStatesList()，
+// 漏了括号就会把函数对象交给 el-table，它对 data 做 reduce 时抛
+// "n.reduce is not a function"，整页渲染中断。用 computed 杜绝这种写法问题。
+const multiwanStatesList = computed<any[]>(() => {
   const states = multiwanStates.value || {};
+  // 后端返回的可能是 null / 非对象，Object.values(null) 会抛
+  if (typeof states !== 'object' || states === null) return [];
   return Object.values(states);
-}
+});
 
 onMounted(() => {
   load();

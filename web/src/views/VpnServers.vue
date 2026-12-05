@@ -147,7 +147,6 @@
         title="只跑 xl2tpd 不配 IPSec 等于把明文 L2TP 暴露在公网，因此强制要求预共享密钥（除非显式关闭）。" />
 
       <!-- 公共基础设置（PPTP / L2TP / OpenVPN 共用；EasyTier 有自己的一套字段） -->
-      <template v-if="proto === 'openvpn'">
       <el-form label-width="110px" style="max-width:760px">
         <el-form-item label="启用">
           <el-switch v-model="cfg.enabled" active-text="保存后立即启停服务" />
@@ -242,6 +241,7 @@
         </el-form-item>
       </el-form>
 
+      <template v-if="proto !== 'openvpn'">
       <el-divider content-position="left">拨号账号</el-divider>
       <el-table :data="users" size="small" empty-text="还没有账号">
         <el-table-column label="用户名" width="180">

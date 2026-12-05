@@ -485,7 +485,7 @@
 import PresetInput from '../components/PresetInput.vue';
 import { CIDRS, HOSTS, IFACES, IP_OR_CIDR, PORTS, PRIVATE_IPS } from '../utils/presets';
 import { ref, reactive, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 function showError(e: any, fallback: string) {

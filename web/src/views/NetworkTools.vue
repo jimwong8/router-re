@@ -130,7 +130,7 @@
             </el-table-column>
             <el-table-column prop="interface" label="网卡" width="100" />
             <el-table-column prop="bytes_written" label="文件大小" width="120">
-              <template #default="scope">{{ (scope.row.bytes_written || 0) | bytes }}</template>
+              <template #default="scope">{{ bytes(scope.row.bytes_written || 0) }}</template>
             </el-table-column>
             <el-table-column label="操作" width="220">
               <template #default="scope">
