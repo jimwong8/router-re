@@ -12,6 +12,7 @@ import (
 func newQ(t *testing.T) *Queue {
 	t.Helper()
 	q := New("", 2, 5)
+	t.Cleanup(q.Close)
 	q.Register("echo", func(ctx context.Context, params json.RawMessage, progress func(int)) (any, error) {
 		return params, nil
 	})
@@ -150,6 +151,7 @@ func TestPersistence(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/tasks.json"
 	q := New(path, 2, 10)
+	t.Cleanup(q.Close)
 	q.Register("echo", func(ctx context.Context, params json.RawMessage, progress func(int)) (any, error) {
 		return params, nil
 	})
@@ -157,6 +159,7 @@ func TestPersistence(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	// reload
 	q2 := New(path, 2, 10)
+	t.Cleanup(q2.Close)
 	q2.Register("echo", func(ctx context.Context, params json.RawMessage, progress func(int)) (any, error) {
 		return params, nil
 	})
@@ -175,6 +178,7 @@ func TestPersistenceAtomicNoTempLeftover(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/tasks.json"
 	q := New(path, 2, 10)
+	t.Cleanup(q.Close)
 	q.Register("echo", func(ctx context.Context, params json.RawMessage, progress func(int)) (any, error) {
 		return params, nil
 	})
@@ -208,6 +212,7 @@ func TestCorruptStoreNotOverwritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := New(path, 2, 10)
+	t.Cleanup(q.Close)
 	q.Register("echo", func(ctx context.Context, params json.RawMessage, progress func(int)) (any, error) {
 		return nil, nil
 	})

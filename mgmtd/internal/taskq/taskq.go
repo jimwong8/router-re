@@ -58,6 +58,12 @@ type Queue struct {
 	// loadFailed 表示启动时持久化文件读不出来。为 true 时拒绝回写，
 	// 防止"读失败 + 回写空"把队列真的清空。
 	loadFailed bool
+	// closed 让 Close 之后的回写停止。测试里清理临时目录时会和
+	// 持久化 goroutine 抢文件，没有这个标志就会出现
+	// "TempDir RemoveAll cleanup: directory not empty"。
+	closed bool
+	// wg 跟踪正在跑的任务，Close 要等它们收尾。
+	wg sync.WaitGroup
 }
 
 // New creates a queue. storePath may be "" (no persistence).
@@ -79,6 +85,32 @@ func New(storePath string, maxWorkers, maxTasks int) *Queue {
 	}
 	q.load()
 	return q
+}
+
+// Close 停止接收新任务并等待正在跑的任务结束。
+//
+// 守护进程不需要调用（它一直跑）；主要给测试用——测试结束时如果持久化
+// 或任务 goroutine 还在写文件，t.TempDir 的清理会失败（实测报
+// "RemoveAll cleanup: directory not empty"）。
+func (q *Queue) Close() {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.closed = true
+	for _, cancel := range q.cancelFns {
+		cancel()
+	}
+	q.mu.Unlock()
+	q.wg.Wait()
+}
+
+// IsClosed 报告队列是否已关闭。
+func (q *Queue) IsClosed() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.closed
 }
 
 // Register adds a handler for a task type.
@@ -110,11 +142,13 @@ func (q *Queue) Submit(typ string, params json.RawMessage) (*Task, error) {
 	q.order = append(q.order, id)
 	q.evictLocked()
 	q.saveLocked()
+	q.wg.Add(1)
 	go q.run(id)
 	return cloneTask(t), nil
 }
 
 func (q *Queue) run(id string) {
+	defer q.wg.Done()
 	// acquire semaphore first (blocks until a worker slot is free)
 	q.sem <- struct{}{}
 	defer func() { <-q.sem }()
@@ -278,6 +312,11 @@ func (q *Queue) evictLocked() {
 
 func (q *Queue) saveLocked() {
 	if q.storePath == "" {
+		return
+	}
+	// 已关闭：不再回写。Close 之后写文件会和调用方的目录清理抢，
+	// 测试里表现为 "TempDir RemoveAll cleanup: directory not empty"。
+	if q.closed {
 		return
 	}
 	// 持久化文件读不出来时绝不回写：那会把"可能是好文件、只是这次没读到"
