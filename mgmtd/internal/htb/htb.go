@@ -160,20 +160,48 @@ func Validate(c Config) error {
 // RenderScript 生成 HTB 整形的 tc 命令序列（每行一条，顺序即执行顺序）。
 //
 // 顺序至关重要：
-//  1. `tc qdisc del dev <iface> root 2>/dev/null || true` —— 先删旧根 qdisc。
-//     tc 根 qdisc 只有 del+add 是幂等的；replace/add 在已有根 qdisc 时会报
-//     "Change operation not supported by specified qdisc" 或
-//     "Exclusivity flag on, cannot modify"。del 在不存在时返回非零，故吞掉。
+//  1. `tc qdisc del dev <iface> root` —— 先删旧根 qdisc。
+//     实测（tc 6.x，loopback 上验证）：htb 根 qdisc 不支持 replace，
+//     第二次 replace 直接报 "Change operation not supported by specified
+//     qdisc"。所以 del+add 是唯一能重复执行的路径。
+//
+//     注意这里**不能**写 `2>/dev/null || true`：Apply 是用 exec 直接跑
+//     （不走 shell），那两个 token 会被当成 tc 的参数传进去，tc 报错后
+//     又被下面的 Contains("qdisc del") 吞掉，永远看不出问题。del 在根
+//     qdisc 不存在时的非零返回由 Apply 按命令类型判断，不靠 shell。
 //  2. `tc qdisc add dev <iface> root handle 1: htb default 10` —— 建根 HTB。
 //  3. `tc class add dev <iface> parent 1: classid 1:1 htb rate <root>mbit` —— 根类。
 //  4. 每条 class：classid 从 1:10 开始编号，避开根类 1:1。
 //  5. 每条 match port：u32 按 dport 分流到对应 classid。
 //  6. 每条 match dst IP：u32 按 dst 分流（/32 掩码）。
+// isNoSuchQdisc 判断 tc 的错误是不是"根 qdisc 不存在"。
+//
+// 只认这几种措辞：tc 在不同版本和设备上会说 "Cannot find qdisc"、
+// "No such file or directory"、"Cannot delete qdisc with handle of zero"。
+// 其它错误（Operation not permitted、Device or resource busy）必须上抛。
+func isNoSuchQdisc(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{
+		"cannot find qdisc",
+		"no such file or directory",
+		"cannot delete qdisc with handle of zero",
+		"rtnetlink answers: invalid argument",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func RenderScript(c Config) string {
 	var b strings.Builder
 	// 1) 幂等：先删旧根 qdisc（不存在时忽略）
 	b.WriteString("# 幂等重建：先删除已存在的根 qdisc（tc 根 qdisc 只有 del+add 幂等）\n")
-	b.WriteString(fmt.Sprintf("tc qdisc del dev %s root 2>/dev/null || true\n", c.Iface))
+	b.WriteString(fmt.Sprintf("tc qdisc del dev %s root\n", c.Iface))
 	// 2) 根 qdisc
 	b.WriteString("# 建立根 HTB qdisc，默认类 1:10\n")
 	b.WriteString(fmt.Sprintf("tc qdisc add dev %s root handle 1: htb default 10\n", c.Iface))
@@ -262,11 +290,13 @@ func Apply(r execx.Runner, c Config) (bool, string) {
 			return false, fmt.Sprintf("refusing to execute unexpected line %q", t)
 		}
 		if _, err := r.Run(fields[0], fields[1:]...); err != nil {
-			// `tc qdisc del` 在根 qdisc 不存在时返回非零——这是预期行为，吞掉。
-			if strings.Contains(t, "qdisc del") {
+			// `tc qdisc del` 在根 qdisc 不存在时返回非零，这是预期行为。
+			// 但只有这**一种**情况可以忽略：其它 del 失败（权限、设备忙）
+			// 必须报出来，否则后面的 add 会失败在一个更难懂的地方。
+			if strings.Contains(t, "qdisc del") && isNoSuchQdisc(err) {
 				continue
 			}
-			return false, fmt.Sprintf("command failed: %s → %v", t, err)
+			return false, fmt.Sprintf("命令失败: %s → %v", t, err)
 		}
 	}
 

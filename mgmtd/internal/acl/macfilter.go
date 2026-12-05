@@ -46,6 +46,13 @@ func RenderMacFilter(cfg MacFilter) string {
 	b.WriteString("table inet mac_filter {\n")
 	b.WriteString("    chain forward {\n")
 	b.WriteString("        type filter hook forward priority filter;\n")
+	// 已建立的连接走快路径。
+	//
+	// 白名单模式的末尾是无条件 drop。没有这一条的话，每次保存 MAC 过滤
+	// 都会把**已建立**的连接一起切断——DHCP 续租、VPN 重握手、正在下的
+	// 文件全部断掉，用户看到的是"改个白名单就断网一下"。
+	// 挂在 forward 链上，established 的包本来就该直接放行。
+	b.WriteString("        ct state established,related accept\n")
 	if mode == MacFilterModeBlacklist {
 		for _, mc := range cfg.MACs {
 			b.WriteString("        ether saddr " + mc + " drop\n")

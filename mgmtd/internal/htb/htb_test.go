@@ -326,7 +326,7 @@ func TestApplyFailsWhenCommandFails(t *testing.T) {
 	if applied {
 		t.Fatal("expected failure when a tc command fails")
 	}
-	if !strings.Contains(detail, "command failed") {
+	if !strings.Contains(detail, "命令失败") {
 		t.Fatalf("detail must mention the failed command, got %q", detail)
 	}
 	if !strings.Contains(detail, "tc class add") {
