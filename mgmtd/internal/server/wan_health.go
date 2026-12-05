@@ -1,0 +1,333 @@
+package server
+
+import (
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jimwong/router-re/mgmtd/internal/execx"
+	"github.com/jimwong/router-re/mgmtd/internal/linkcheck"
+	"github.com/jimwong/router-re/mgmtd/internal/wanaccess"
+)
+
+// healthBook 是定时重拨的排期，和链路检测的联动计数。
+//
+// 链路探测本身不在这里——那套（target 管理 + 迟滞状态机）已经由
+// internal/linkcheck 和 p18.go 提供了，这里只补两件它没有的事：
+//   1. 一个后台循环，按 target 的 interval 自动探测（原来只能手动点）
+//   2. target 判定 Down 之后可选地重拨对应接口
+type healthBook struct {
+	mu      sync.RWMutex
+	nextDue map[string]time.Time // target id -> 下次探测时间
+	// downRedial 记录因链路 Down 触发的重拨次数，配合冷却防止把线路打抖
+	downRedial map[string]int
+	lastRedial map[string]time.Time
+	// lastCycle 是周期重拨的基准时间
+	lastCycle map[string]time.Time
+	// firedAt 防同一分钟的定点重拨被重复触发
+	firedAt map[string]bool
+}
+
+func newHealthBook() *healthBook {
+	return &healthBook{
+		nextDue:    map[string]time.Time{},
+		downRedial: map[string]int{},
+		lastRedial: map[string]time.Time{},
+		lastCycle:  map[string]time.Time{},
+		firedAt:    map[string]bool{},
+	}
+}
+
+const (
+	healthTick        = 10 * time.Second
+	linkRedialCool    = 180 * time.Second
+	linkRedialMax     = 3
+)
+
+func (s *Server) wanHealthLoop() {
+	if s.health == nil {
+		s.health = newHealthBook()
+	}
+	ticker := time.NewTicker(healthTick)
+	defer ticker.Stop()
+	for range ticker.C {
+		s.tickLinkScheduler()
+		s.tickTimingReset()
+	}
+}
+
+// tickLinkScheduler 让既有的链路检测目标自己转起来。
+//
+// 原来只有 POST /api/v1/linkcheck/probe 会探一次，状态页上的"在线/离线"
+// 只在用户点刷新时才更新——一个监控系统不主动探就没有意义。
+func (s *Server) tickLinkScheduler() {
+	now := time.Now()
+	targets := s.loadLinkCheckTargets()
+	if len(targets) == 0 {
+		return
+	}
+	states := s.loadLinkCheckStates()
+
+	for _, tgt := range targets {
+		if !tgt.Enabled || tgt.Interval <= 0 {
+			continue
+		}
+		s.health.mu.RLock()
+		due := s.health.nextDue[tgt.ID]
+		s.health.mu.RUnlock()
+		if !due.IsZero() && now.Before(due) {
+			continue
+		}
+
+		args, err := linkcheck.ProbeArgs(tgt)
+		if err != nil {
+			log.Printf("linkcheck: 目标 %s(%s) 参数不合法: %v", tgt.Name, tgt.ID, err)
+			s.health.mu.Lock()
+			s.health.nextDue[tgt.ID] = now.Add(time.Duration(tgt.Interval) * time.Second)
+			s.health.mu.Unlock()
+			continue
+		}
+		cmdName := probeCommand(tgt.Kind)
+		if cmdName == "" {
+			continue
+		}
+
+		out, runErr := (execx.DefaultRunner{}).Run(cmdName, args...)
+		ok, reason := linkcheck.ParseProbeOK(tgt, out, runErr)
+
+		prev := states[tgt.ID]
+		newState, _ := s.applyLinkCheckProbe(tgt.ID, ok, now.Unix(), tgt)
+
+		s.health.mu.Lock()
+		s.health.nextDue[tgt.ID] = now.Add(time.Duration(tgt.Interval) * time.Second)
+		if newState.Up {
+			// 探测恢复说明线路好了，重拨计数归零，否则下次出问题会接着旧账算
+			s.health.downRedial[tgt.ID] = 0
+		}
+		s.health.mu.Unlock()
+
+		// 只在"刚掉下线"这一刻动作。持续 Down 期间不重复重拨——
+		// 上游真断了的话，反复重拨只会让线路振荡。
+		if prev.Up && !newState.Up {
+			log.Printf("linkcheck: 目标 %s(%s) 判定 DOWN，原因 %s", tgt.Name, tgt.ID, reason)
+			if s.linkDownAction() == "redial" && s.isPPPoEIface(tgt.Iface) {
+				s.tryLinkRedial(tgt, now)
+			}
+		} else if !prev.Up && newState.Up {
+			log.Printf("linkcheck: 目标 %s(%s) 恢复 UP", tgt.Name, tgt.ID)
+		}
+	}
+}
+
+// linkDownAction 决定链路 Down 后是否自动重拨。
+// 默认 log：刚接上的线路可能还在收敛，或者上游只是短暂抖动，
+// 贸然重拨会把本来能自愈的连接打断。确认了再打开。
+func (s *Server) linkDownAction() string {
+	if v := os.Getenv("LINKCHECK_DOWN_ACTION"); v == "redial" {
+		return "redial"
+	}
+	return "log"
+}
+
+// tryLinkRedial 在链路 Down 后重拨接口，带冷却和次数上限。
+func (s *Server) tryLinkRedial(tgt linkcheck.Target, now time.Time) {
+	s.health.mu.Lock()
+	n := s.health.downRedial[tgt.ID]
+	last := s.health.lastRedial[tgt.ID]
+	if n >= linkRedialMax {
+		s.health.mu.Unlock()
+		return
+	}
+	if !last.IsZero() && now.Sub(last) < linkRedialCool {
+		s.health.mu.Unlock()
+		return
+	}
+	s.health.downRedial[tgt.ID] = n + 1
+	s.health.lastRedial[tgt.ID] = now
+	s.health.mu.Unlock()
+
+	log.Printf("linkcheck: 因目标 %s DOWN，第 %d/%d 次重拨接口 %s", tgt.Name, n+1, linkRedialMax, tgt.Iface)
+	if err := s.redial(tgt.Iface); err != nil {
+		log.Printf("linkcheck: 重拨 %s 失败: %v", tgt.Iface, err)
+	}
+}
+
+// tickTimingReset 处理定时/周期重拨。
+func (s *Server) tickTimingReset() {
+	now := time.Now()
+	for _, iface := range s.wanManagedIfaces() {
+		spec := s.wanAccessSpec(iface)
+		tr := spec.TimingReset
+		if spec.Type != wanaccess.TypePPPoE || tr == nil || !tr.Enabled {
+			continue
+		}
+
+		reason := ""
+		if tr.CycleHours > 0 {
+			s.health.mu.RLock()
+			last := s.health.lastCycle[iface]
+			s.health.mu.RUnlock()
+			if last.IsZero() {
+				// 刚配好只记基准，不立刻掉一次线
+				s.health.mu.Lock()
+				s.health.lastCycle[iface] = now
+				s.health.mu.Unlock()
+				continue
+			}
+			if now.Sub(last) >= time.Duration(tr.CycleHours)*time.Hour {
+				reason = "周期重拨"
+			}
+		} else if tr.Time != "" {
+			hhmm, err := time.Parse("15:04", tr.Time)
+			if err != nil || !dayMatched(tr.Days, now) {
+				continue
+			}
+			if now.Hour() != hhmm.Hour() || now.Minute() != hhmm.Minute() {
+				continue
+			}
+			key := iface + "|" + now.Format("2006-01-02") + "|" + tr.Time
+			s.health.mu.RLock()
+			done := s.health.firedAt[key]
+			s.health.mu.RUnlock()
+			if done {
+				continue
+			}
+			s.health.mu.Lock()
+			s.health.firedAt[key] = true
+			s.health.mu.Unlock()
+			reason = "定点重拨 " + tr.Time
+		}
+
+		if reason == "" {
+			continue
+		}
+		log.Printf("wan reset: %s 触发%s", iface, reason)
+		if err := s.redial(iface); err != nil {
+			log.Printf("wan reset: %s 重拨失败: %v", iface, err)
+		}
+		if tr.CycleHours > 0 {
+			s.health.mu.Lock()
+			s.health.lastCycle[iface] = now
+			s.health.mu.Unlock()
+		}
+	}
+}
+
+func probeCommand(kind string) string {
+	switch kind {
+	case "icmp":
+		return "ping"
+	case "dns":
+		return "nslookup"
+	case "http":
+		return "curl"
+	}
+	return ""
+}
+
+// isPPPoEIface 判断这个接口是不是由本机 PPPoE 拨号提供的。
+// 链检目标可能挂在 eth0 这种物理口上，那种接口没有 pppd 可重拨。
+func (s *Server) isPPPoEIface(iface string) bool {
+	if iface == "" {
+		return false
+	}
+	spec := s.wanAccessSpec(iface)
+	return spec.Type == wanaccess.TypePPPoE
+}
+
+func dayMatched(days []int, now time.Time) bool {
+	if len(days) == 0 {
+		return true
+	}
+	wd := int(now.Weekday())
+	if wd == 0 {
+		wd = 7
+	}
+	for _, d := range days {
+		if d == wd {
+			return true
+		}
+	}
+	return false
+}
+
+// redial 断开再拨号。错误 IP、链路 Down、定时重拨三处共用。
+func (s *Server) redial(iface string) error {
+	if err := wanaccess.Hangup(iface); err != nil {
+		return err
+	}
+	time.Sleep(2 * time.Second)
+	return wanaccess.Dial(iface)
+}
+
+// tzName 返回设备时区名。
+func tzName() string {
+	if b, err := os.ReadFile("/etc/timezone"); err == nil {
+		if s := strings.TrimSpace(string(b)); s != "" {
+			return s
+		}
+	}
+	if z, _ := time.Now().Zone(); z != "" {
+		return z
+	}
+	return "unknown"
+}
+
+func utcOffsetMinutes(t time.Time) int {
+	_, off := t.Zone()
+	return off / 60
+}
+
+// linkSummaryForIface 把既有链路检测里属于这个接口的目标聚合成一个结论。
+//
+// 任一个目标 Up 就算"链路可用"——多目标存在的意义就是某个探测点被屏蔽时
+// 还能靠另一个判断。全部 Down 才算坏；一个目标都没有则返回 nil（未检测）。
+func (s *Server) linkSummaryForIface(iface string) map[string]interface{} {
+	targets := s.loadLinkCheckTargets()
+	if len(targets) == 0 {
+		return nil
+	}
+	states := s.loadLinkCheckStates()
+
+	var mine []linkcheck.Target
+	for _, t := range targets {
+		if t.Iface == iface {
+			mine = append(mine, t)
+		}
+	}
+	if len(mine) == 0 {
+		return nil
+	}
+
+	total, up := 0, 0
+	var lastErr, lastChange string
+	for _, t := range mine {
+		if !t.Enabled {
+			continue
+		}
+		total++
+		st := states[t.ID]
+		if st.Up {
+			up++
+		} else {
+			if st.LastError != "" {
+				lastErr = st.LastError
+			}
+			if st.Reason != "" {
+				lastChange = st.Reason
+			}
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	return map[string]interface{}{
+		"ok":          up > 0,
+		"up":          up,
+		"total":       total,
+		"err":         lastErr,
+		"last_reason": lastChange,
+	}
+}

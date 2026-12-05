@@ -1,6 +1,7 @@
 package server
 
 import (
+	"time"
 	"bufio"
 	"encoding/json"
 	"net/http"
@@ -369,6 +370,12 @@ func (s *Server) handleListWANAccess(w http.ResponseWriter, r *http.Request) {
 			"status":     st,
 			"address":    it.IP,
 		}
+		// 链路状态取自既有的链路检测系统（监控中心 → 链路检测），
+		// 按接口把该接口下所有目标的状态汇总成一个结论。
+		// 不再另起一套探测——那已经是重复造轮子。
+		if lk := s.linkSummaryForIface(it.Name); lk != nil {
+			row["link"] = lk
+		}
 		if spec.PPPoE != nil {
 			row["username"] = spec.PPPoE.Username
 		}
@@ -381,6 +388,12 @@ func (s *Server) handleListWANAccess(w http.ResponseWriter, r *http.Request) {
 			"total":         len(rows),
 			"connected":     connected,
 			"default_iface": defaultIface,
+			// 定时重拨的时间是"设备本地时间"。设备时区常常不是用户所在时区
+			// （这台是 Etc/UTC），前端必须把这个差明确显示出来，否则用户
+			// 填 04:00 以为凌晨重拨，实际是中午——而且不触发时毫无提示。
+			"server_time":     time.Now().Format("15:04"),
+			"server_tz":       tzName(),
+			"server_utc_offset_min": utcOffsetMinutes(time.Now()),
 		},
 	})
 }

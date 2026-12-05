@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Type 是 WAN 口的接入方式。
@@ -51,6 +52,23 @@ type Spec struct {
 	// 没有上限的话，只要运营商持续分配同一个网段，就会无限重拨，
 	// 把线路打成反复掉线的状态，比一直连着更糟。
 	ErrorIPMaxRetry int `json:"error_ip_max_retry,omitempty"`
+
+	// TimingReset 是定时/周期重拨。
+	TimingReset *TimingReset `json:"timing_reset,omitempty"`
+}
+
+// TimingReset 按计划重拨。
+//
+// 用途是运营商侧：有些地区长时间不重拨会被限速，或者拿不到需要的公网段。
+// 重拨本身会断网几秒，所以默认关闭，且两条规则互斥使用（都填时按周期优先）。
+type TimingReset struct {
+	Enabled bool `json:"enabled"`
+	// Days 是星期几，1=周一 … 7=周日；留空表示每天。
+	Days []int `json:"days,omitempty"`
+	// Time 是 HH:MM（本机时区）。空表示不用"定点"。
+	Time string `json:"time,omitempty"`
+	// CycleHours 是每 N 小时重拨一次，0 表示不用"周期"。
+	CycleHours int `json:"cycle_hours,omitempty"`
 }
 
 // PPPoE 是运营商拨号凭据。
@@ -129,6 +147,24 @@ func Validate(s Spec) error {
 		}
 		if s.ErrorIPMaxRetry < 0 || s.ErrorIPMaxRetry > 100 {
 			return fmt.Errorf("错误 IP 重拨上限超出范围（0-100，0 表示默认 5）")
+		}
+		if tr := s.TimingReset; tr != nil && tr.Enabled {
+			if tr.CycleHours < 0 || tr.CycleHours > 720 {
+				return fmt.Errorf("周期重拨间隔超出范围（0-720 小时）")
+			}
+			if tr.CycleHours == 0 && tr.Time == "" {
+				return fmt.Errorf("定时重拨开启了但既没填时间也没填周期，什么都不会发生")
+			}
+			if tr.Time != "" {
+				if _, err := time.Parse("15:04", tr.Time); err != nil {
+					return fmt.Errorf("重拨时间 %q 不是 HH:MM 格式", tr.Time)
+				}
+			}
+			for _, d := range tr.Days {
+				if d < 1 || d > 7 {
+					return fmt.Errorf("星期取值必须在 1-7 之间，收到 %d", d)
+				}
+			}
 		}
 	case TypeDHCP:
 		// 无需额外字段

@@ -53,6 +53,24 @@
         </template>
       </el-table-column>
 
+      <!-- 数据来自「监控中心 → 链路检测」，这里只按接口汇总。
+           没配过目标就显示"未配置"，不给一个没有依据的绿点。 -->
+      <el-table-column label="链路检测" width="136">
+        <template #default="{ row }">
+          <template v-if="row.link">
+            <span v-if="row.link.ok" class="status on" :title="linkTitle(row.link)">
+              <span class="dot" />
+              正常 {{ row.link.up }}/{{ row.link.total }}
+            </span>
+            <span v-else class="status off" :title="linkTitle(row.link)">
+              <span class="dot" />
+              全部失败 {{ row.link.total }}
+            </span>
+          </template>
+          <span v-else class="muted">未配置</span>
+        </template>
+      </el-table-column>
+
       <el-table-column label="本端地址" min-width="150">
         <template #default="{ row }">
           <span class="mono">{{ (row.status && row.status.ip) || row.address || '—' }}</span>
@@ -173,6 +191,66 @@
                 <span class="hint">0 = 默认 5 次；到上限后停止自动重拨，避免线路振荡</span>
               </el-form-item>
             </el-collapse-item>
+
+            <el-collapse-item name="reset">
+              <template #title>
+                <span style="font-size:13px">
+                  定时 / 周期重拨
+                  <span v-if="form.timingReset.enabled" class="default-tag" style="margin-left:6px">已启用</span>
+                </span>
+              </template>
+              <div class="hint" style="margin:0 0 10px; line-height:1.6">
+                有些地区长时间不重拨会被限速、或拿不到想要的公网段。<br />
+                重拨会断网几秒，默认关闭。
+              </div>
+              <el-form-item label="启用">
+                <el-switch v-model="form.timingReset.enabled" />
+              </el-form-item>
+              <template v-if="form.timingReset.enabled">
+                <el-form-item label="每天几点">
+                  <el-time-picker
+                    v-model="form.timingReset.time"
+                    format="HH:mm"
+                    value-format="HH:mm"
+                    placeholder="04:00"
+                    style="width:140px"
+                  />
+                  <span class="hint">留空则不按点重拨</span>
+                </el-form-item>
+                <!-- 时间是按"设备时区"解释的。设备常是 UTC，用户以为是本地
+                     时间的话，填 04:00 实际是中午，而且不触发时毫无提示。 -->
+                <el-alert
+                  v-if="serverClock"
+                  :type="tzDiffersFromLocal ? 'warning' : 'info'"
+                  :closable="false"
+                  show-icon
+                  style="margin-bottom:12px"
+                >
+                  <template #title>
+                    按设备时间填写：设备当前 {{ serverClock }}（{{ serverTz }}，UTC{{ tzOffsetText }}）
+                    <template v-if="tzDiffersFromLocal">
+                      — 与你本地时间相差 {{ localTzOffsetText }}，别按本地钟点填
+                    </template>
+                  </template>
+                </el-alert>
+                <el-form-item label="星期">
+                  <el-checkbox-group v-model="form.timingReset.days">
+                    <el-checkbox :label="1">一</el-checkbox>
+                    <el-checkbox :label="2">二</el-checkbox>
+                    <el-checkbox :label="3">三</el-checkbox>
+                    <el-checkbox :label="4">四</el-checkbox>
+                    <el-checkbox :label="5">五</el-checkbox>
+                    <el-checkbox :label="6">六</el-checkbox>
+                    <el-checkbox :label="7">日</el-checkbox>
+                  </el-checkbox-group>
+                  <span class="hint">不勾=每天</span>
+                </el-form-item>
+                <el-form-item label="或每隔">
+                  <el-input-number v-model="form.timingReset.cycleHours" :min="0" :max="720" />
+                  <span class="hint">小时重拨一次（0=不用；填了就按周期，忽略上面的时间）</span>
+                </el-form-item>
+              </template>
+            </el-collapse-item>
           </el-collapse>
         </template>
 
@@ -280,6 +358,7 @@ const form = reactive({
   mtu: 1492,
   errorIpRanges: [] as string[],
   errorIpMaxRetry: 0,
+  timingReset: { enabled: false, days: [] as number[], time: '', cycleHours: 0 },
   address: '',
   netmask: '',
   gateway: '',
@@ -318,6 +397,43 @@ const visibleRows = computed(() => {
   if (filter.value === 'default') return rows.value.filter((r) => r.status && r.status.default_route);
   return rows.value;
 });
+
+// 悬停能看到"测的什么地方、错在哪"，表格里放不下这些
+// 设备时钟。定时重拨按设备时间执行，和浏览器本地时间常常不是一个钟。
+const serverClock = ref('');
+const serverTz = ref('');
+const serverOffsetMin = ref<number | null>(null);
+
+const tzOffsetText = computed(() => {
+  if (serverOffsetMin.value === null) return '';
+  const m = serverOffsetMin.value;
+  const sign = m >= 0 ? '+' : '-';
+  const a = Math.abs(m);
+  return sign + String(Math.floor(a / 60)).padStart(2, '0') + ':' + String(a % 60).padStart(2, '0');
+});
+
+const localTzOffsetText = computed(() => {
+  const m = -new Date().getTimezoneOffset();
+  const sign = m >= 0 ? '+' : '-';
+  const a = Math.abs(m);
+  return sign + String(Math.floor(a / 60)).padStart(2, '0') + ':' + String(a % 60).padStart(2, '0');
+});
+
+const tzDiffersFromLocal = computed(() => {
+  if (serverOffsetMin.value === null) return false;
+  return serverOffsetMin.value !== -new Date().getTimezoneOffset();
+});
+
+function linkTitle(l: any) {
+  const parts: string[] = [];
+  if (typeof l.up === 'number' && typeof l.total === 'number') {
+    parts.push(l.up + '/' + l.total + ' 个目标在线');
+  }
+  if (l.err) parts.push(l.err);
+  if (l.last_reason) parts.push('原因 ' + l.last_reason);
+  if (!l.err && !l.last_reason) parts.push('明细见「监控中心 → 链路检测」');
+  return parts.join('｜');
+}
 
 const typeLabel = (t: string) => (t === 'pppoe' ? 'PPPoE 拨号' : t === 'static' ? '静态地址' : 'DHCP');
 
@@ -372,8 +488,18 @@ function openDrawer(row: Row) {
   form.mtu = sp.mtu || 1492;
   form.errorIpRanges = Array.isArray(sp.error_ip_ranges) ? [...sp.error_ip_ranges] : [];
   form.errorIpMaxRetry = sp.error_ip_max_retry || 0;
+  const tr = sp.timing_reset || {};
+  form.timingReset = {
+    enabled: !!tr.enabled,
+    days: Array.isArray(tr.days) ? [...tr.days] : [],
+    time: tr.time || '',
+    cycleHours: tr.cycle_hours || 0,
+  };
   // 配了网段就默认展开，否则用户不知道有这个开关
-  advPanels.value = form.errorIpRanges.length ? ['errip'] : [];
+  const open: string[] = [];
+  if (form.errorIpRanges.length) open.push('errip');
+  if (form.timingReset.enabled) open.push('reset');
+  advPanels.value = open;
   form.address = (sp.static && sp.static.address) || '';
   form.netmask = (sp.static && sp.static.netmask) || '';
   form.gateway = (sp.static && sp.static.gateway) || '';
@@ -416,6 +542,14 @@ function buildSpec() {
     if (ranges.length) {
       spec.error_ip_ranges = ranges;
       spec.error_ip_max_retry = form.errorIpMaxRetry || 0;
+    }
+    if (form.timingReset.enabled) {
+      spec.timing_reset = {
+        enabled: true,
+        days: form.timingReset.days,
+        time: form.timingReset.time || '',
+        cycle_hours: form.timingReset.cycleHours || 0,
+      };
     }
   } else if (form.type === 'static') {
     spec.static = {
@@ -543,6 +677,11 @@ onMounted(loadList);
 </script>
 
 <style scoped>
+.muted {
+  color: #b0b4bb;
+  font-size: 12px;
+}
+
 /* 汇总条：参照 iKuai 的可点击筛选胶囊 */
 .summary-bar {
   display: flex;

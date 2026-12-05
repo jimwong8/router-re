@@ -123,3 +123,35 @@ func TestStaticValidation(t *testing.T) {
 		t.Error("非法地址应当被拒绝")
 	}
 }
+
+func TestValidateTimingReset(t *testing.T) {
+	base := Spec{Iface: "net1", Type: TypePPPoE, PPPoE: &PPPoE{Username: "u", Password: "p"}}
+
+	cases := []struct {
+		tr   *TimingReset
+		ok   bool
+		desc string
+	}{
+		{nil, true, "不配"},
+		{&TimingReset{Enabled: false}, true, "关闭"},
+		{&TimingReset{Enabled: true, Time: "04:30"}, true, "定点"},
+		{&TimingReset{Enabled: true, CycleHours: 24}, true, "周期"},
+		{&TimingReset{Enabled: true, Time: "04:30", Days: []int{1, 3, 5}}, true, "定点+星期"},
+		{&TimingReset{Enabled: true}, false, "开着但什么都没填"},
+		{&TimingReset{Enabled: true, Time: "4点半"}, false, "时间格式错"},
+		{&TimingReset{Enabled: true, Time: "25:00"}, false, "小时越界"},
+		{&TimingReset{Enabled: true, CycleHours: 1000}, false, "周期越界"},
+		{&TimingReset{Enabled: true, Time: "04:00", Days: []int{0}}, false, "星期越界"},
+	}
+	for _, c := range cases {
+		sp := base
+		sp.TimingReset = c.tr
+		err := Validate(sp)
+		if c.ok && err != nil {
+			t.Errorf("%s: 不该报错，得到 %v", c.desc, err)
+		}
+		if !c.ok && err == nil {
+			t.Errorf("%s: 应该报错", c.desc)
+		}
+	}
+}

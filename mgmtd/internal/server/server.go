@@ -69,6 +69,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/traffic"
 	"github.com/jimwong/router-re/mgmtd/internal/vpn"
 	"github.com/jimwong/router-re/mgmtd/internal/wan"
+	"github.com/jimwong/router-re/mgmtd/internal/wanaccess"
 	"github.com/jimwong/router-re/mgmtd/internal/webfilter"
 	"github.com/jimwong/router-re/mgmtd/internal/wireless"
 )
@@ -136,6 +137,8 @@ type Server struct {
 	trafficState trafficSampler
 	// errip 是错误 IP 检测的计数器（连续重拨次数、冷却时间）。
 	errip *erripState
+	// health 是链路探测结果和定时重拨的排期。
+	health *healthBook
 	// threatList 是内存封禁表（P7-4 威胁情报与 IP 封禁）。
 	threatList *threat.List
 	// linkcheckMu 串行化链路检测的「读整份 states → 改一条 → 写整份」序列。
@@ -282,6 +285,8 @@ func New(cfg Config) *Server {
 	go s.trafficSamplerLoop()
 	// 错误 IP 检测：拨到用户标记为无效的网段就重拨。默认没配网段不动作。
 	go s.wanErrorIPLoop()
+	// 链路探测 + 定时重拨。没配就不动任何线路。
+	go s.wanHealthLoop()
 	// Audit logger: MGM_AUDIT_LOG env or default; degrade to ./audit.jsonl
 	// if the default dir cannot be created (never fail startup for logging).
 	auditPath := os.Getenv("MGM_AUDIT_LOG")
@@ -2236,20 +2241,64 @@ func (s *Server) handleSetStaticRoutes(w http.ResponseWriter, r *http.Request) {
 
 // handleWANStatus returns health reports for all configured WAN links.
 func (s *Server) handleWANStatus(w http.ResponseWriter, r *http.Request) {
-	var links []wan.WANLink
+	// 数据源是 wanaccess（「WAN 接入 / 拨号」页真正存配置的地方），
+	// 不是老的 wan section。
+	//
+	// 之前这里只读 wan，而用户在 wanaccess 里配好拨号后 wan 是空的，
+	// 首页就显示「未配置 WAN 链路」——明明拨上了、也出得去网。
+	// 两块配置是不同时期的产物：wan 是早期"多线路设置"，wanaccess 才是
+	// 现在的上联配置入口。
+	var out []map[string]interface{}
+	seen := map[string]bool{}
+	for _, it := range system.GetInterfaces() {
+		if skipWANIface(it.Name) || seen[it.Name] {
+			continue
+		}
+		raw, _ := s.store.Get(wanAccessSection, it.Name)
+		if raw == "" {
+			continue
+		}
+		seen[it.Name] = true
+		spec := s.wanAccessSpec(it.Name)
+		st := wanaccess.StatusOf(it.Name)
+		if spec.Type != wanaccess.TypePPPoE {
+			st.Running = it.IP != ""
+			st.IP = it.IP
+		}
+		out = append(out, map[string]interface{}{
+			"name":      it.Name,
+			"interface": it.Name,
+			"gateway":   st.Peer,
+			"alive":     st.Running,
+			"type":      string(spec.Type),
+			"ip":        st.IP,
+			"uptime_sec": st.UptimeSec,
+			"default_route": st.DefaultRoute,
+		})
+	}
+
+	// 兼容：老的 wan section 里如果还有条目，一起列出来，别让升级前的
+	// 配置突然从首页消失。
 	for i := 0; ; i++ {
 		name, err := s.store.Get("wan", itoa(i)+".name")
 		if err != nil || name == "" {
 			break
 		}
 		iface, _ := s.store.Get("wan", itoa(i)+".interface")
+		if seen[iface] {
+			continue
+		}
 		gw, _ := s.store.Get("wan", itoa(i)+".gateway")
-		wl := wan.WANLink{Name: name, Interface: iface, Gateway: gw}
-		links = append(links, wl)
+		out = append(out, map[string]interface{}{
+			"name": name, "interface": iface, "gateway": gw, "alive": false,
+			"legacy": true,
+		})
 	}
-	checker := &wan.Checker{R: execx.DefaultRunner{}, Count: 3}
-	status := checker.Check(links)
-	writeJSON(w, 200, map[string]interface{}{"status": status})
+
+	if out == nil {
+		out = []map[string]interface{}{}
+	}
+	writeJSON(w, 200, map[string]interface{}{"status": out})
 }
 
 // handleGetClientLimits returns persisted per-client limits and their rendered commands.

@@ -76,9 +76,10 @@
       </el-col>
     </el-row>
 
-    <!-- WAN 状态 + 流量 -->
+    <!-- WAN 状态整行：7 列在半宽卡片里会溢出 200 多像素，
+         后两列只能横向滚才看得到，等于没有 -->
     <el-row :gutter="16" class="stat-row">
-      <el-col :span="12">
+      <el-col :span="24">
         <el-card shadow="never" class="placeholder-card">
           <template #header>
             <div class="card-header">
@@ -88,8 +89,13 @@
           </template>
           <el-table v-if="wanStatus.length" :data="wanStatus" border style="width: 100%">
             <el-table-column label="名称" prop="name" width="120" />
-            <el-table-column label="接口" prop="interface" width="100" />
-            <el-table-column label="网关" prop="gateway" width="140" />
+            <el-table-column label="类型" width="86">
+              <template #default="{ row }">
+                <el-tag v-if="row.legacy" size="small" type="info">历史</el-tag>
+                <span v-else>{{ row.type === 'pppoe' ? 'PPPoE' : row.type === 'static' ? '静态' : 'DHCP' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="网关" prop="gateway" min-width="130" />
             <el-table-column label="状态" width="90">
               <template #default="{ row }">
                 <el-tag :type="row.alive ? 'success' : 'danger'" size="small">
@@ -97,21 +103,27 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="延迟" width="90">
+            <!-- 新的 WAN 数据来自 wanaccess，没有每次请求现测的延迟/丢包
+                 （那是老 checker 的行为，测一次要发三个包）。没有就显示 —，
+                 不要拼出 "undefined ms"。明细在「监控中心 → 链路检测」。 -->
+            <el-table-column label="本端 IP" min-width="140">
               <template #default="{ row }">
-                {{ row.alive ? row.latency_ms + ' ms' : '—' }}
+                <span class="mono">{{ row.ip || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="丢包" width="80">
+            <el-table-column label="在线时长" width="100">
               <template #default="{ row }">
-                {{ row.loss_pct != null ? row.loss_pct + '%' : '—' }}
+                {{ row.uptime_sec ? formatUptime(row.uptime_sec) : '—' }}
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="未配置 WAN 链路" :image-size="60" />
+          <el-empty v-else description="还没有配置 WAN 上联（去「网络配置 → WAN 接入 / 拨号」）" :image-size="60" />
         </el-card>
       </el-col>
-      <el-col :span="12">
+    </el-row>
+
+    <el-row :gutter="16" class="stat-row">
+      <el-col :span="24">
         <el-card shadow="never" class="placeholder-card">
           <template #header>实时流量</template>
           <div class="traffic-row">
@@ -184,6 +196,18 @@ const txRate = ref(0);
 
 const interfaces = ref<Array<{ name: string; ipaddr: string; rx_bytes: number; tx_bytes: number }>>([]);
 const wanStatus = ref<any[]>([]);
+
+// 秒数转"1天2小时"这种；不足一分钟显示秒，别显示 0 分钟
+function formatUptime(sec: number) {
+  if (!sec || sec < 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return d + '天' + h + '小时';
+  if (h > 0) return h + '小时' + m + '分';
+  if (m > 0) return m + '分';
+  return sec + '秒';
+}
 const wanLoading = ref(false);
 
 const memPercent = ref(0);
