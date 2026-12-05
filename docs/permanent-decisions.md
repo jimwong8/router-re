@@ -82,3 +82,49 @@ POST /ha/config             {} → {"status":"ok"} 什么都没做却报成功
 - 白名单分两层：精确路径 map（动作型端点）+ 后缀列表（`/stop`、`/apply` 等，
   兜住 `/tools/capture/{id}/stop` 这种资源标识在路径里的端点）。
 - **新增配置型端点时不要加进白名单**——它就该拒绝空 body。
+
+## 审计中发现、评估后明确「不改」的四项
+
+决定日期：2026-12-06
+状态：已知边界，不是遗漏
+
+### 1. `acl.RenderNft` 链尾的无条件 `accept`
+
+审计说它"silently defeats drop rules"。实际上它等价于 `policy accept`：
+nft 顺序匹配，用户配的 drop 规则在它之前，照常生效；只有**没有命中任何规则**的
+包才走到它。改成默认拒绝会让用户在页面上删错一条规则就把自己锁在门外。
+
+真正需要"默认拒绝"的场景，应该给 ACL 增加显式的 policy 字段，而不是把链尾
+改成 `drop`——那是把"防锁死"换成"随时锁死"。保留现状。
+
+### 2. `portal` 的 `tcp dport <门户端口> accept` 在 forward 链
+
+审计说门户端口应该在 input 链（门户服务在路由器自己身上）。这个判断是对的，
+但**在当前架构下改不了**：input 上如果用户的防火墙规则先 drop 了 8080，
+portal 表里再 accept 也没用（nft 的 accept 不是终态，前序链 drop 就结束了）。
+要真正解决，需要 firewall 渲染时知道门户端口并主动放行，而不是 portal 包
+自己加一条 input 规则。
+
+保留现状，因为它对透明转发/DNAT 拓扑仍然有效，删掉反而会坏。
+
+### 3. htb 根 qdisc 的 `del` + `add` 之间有毫秒级限速空窗
+
+`tc qdisc replace` 在 htb 根上第二次调用会报 `Change operation not supported`
+（已实测），所以只能 del + add。要消除空窗得改成 `qdisc change` + 逐 class
+增删，复杂度高、收益是"调限速时少闪断几毫秒"。
+
+保留现状。注意：nft 侧（quota / portal / webfilter）的空窗已经用单事务消除了，
+tc 侧做不到。
+
+### 4. `firewall` 应用失败后用 `sudo -n` 重试
+
+审计说这依赖"重启即消失的运行时表"。这是**故意的救急路径**：nft 失败时
+防火墙可能处于半应用状态，sudo 重试让最后一次尝试更有机会成功。
+失败仍然如实返回错误，不吞。
+
+### 附：限速单位仍分三处
+
+quota 用 packet-rate（1500 字节满包折算）、client-limit 用 kbit 直译、
+qos 用 mbit。三处换算**都已核对正确**（quota 的 1900 包/Mbit 错值已改成
+83 包/Mbit），只是表述方式不同。统一成同一套需要改前端文案和已有配置的语义，
+收益是"看起来整齐"，不动。
