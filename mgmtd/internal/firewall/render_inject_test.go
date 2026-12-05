@@ -21,7 +21,7 @@ func TestRenderNftablesNoInjection(t *testing.T) {
 		{"proto", Rule{Chain: "forward", Proto: "tcp\nflush ruleset", DPort: "22", Action: "accept"}},
 	}
 	for _, c := range cases {
-		out := RenderNftables([]Rule{c.rule})
+		out, _ := RenderNftables([]Rule{c.rule})
 		if strings.Contains(out, "flush ruleset") {
 			t.Errorf("%s: 注入内容进入了渲染结果:\n%s", c.name, out)
 		}
@@ -30,7 +30,7 @@ func TestRenderNftablesNoInjection(t *testing.T) {
 
 // 合法规则必须照常渲染，白名单不能误伤。
 func TestRenderNftablesAcceptsLegitRules(t *testing.T) {
-	out := RenderNftables([]Rule{
+	out, _ := RenderNftables([]Rule{
 		{Chain: "forward", Src: "10.0.0.0/8", Dst: "192.168.1.0/24", Proto: "tcp", DPort: "22", Action: "accept"},
 		{Chain: "input", Proto: "udp", DPort: "53", Action: "accept"},
 		{Chain: "forward", Proto: "icmp", Action: "drop"},

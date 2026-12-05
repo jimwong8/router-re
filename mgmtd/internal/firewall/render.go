@@ -2,13 +2,14 @@ package firewall
 
 import (
 	"fmt"
+	"net"
 	"strings"
 )
 
 // RenderNftables renders the rule list into a complete nftables ruleset.
 // Each chain is declared exactly once (hook attributes + its rules), so the
 // output can be applied idempotently after the old table is deleted.
-func RenderNftables(rules []Rule) string {
+func RenderNftables(rules []Rule) (string, error) {
 	var b strings.Builder
 	b.WriteString("table inet router {\n")
 
@@ -57,11 +58,17 @@ func RenderNftables(rules []Rule) string {
 			b.WriteString(fmt.Sprintf("  chain %s {\n    %s\n", ch, hook))
 		}
 		for _, r := range chainRules[ch] {
-			parts := renderMatch(r)
+			parts, err := renderMatch(r)
+			if err != nil {
+				// 非法字段绝不能被"忽略掉条件后继续渲染"。那就是把
+				// {src: "写错的地址", action: "drop"} 变成无条件 drop——
+				// 规则没消失，反而变宽了，而且面板上看不出差别。
+				return "", err
+			}
 			// 动作必须是白名单里的终结符。否则 "accept\nflush ruleset" 这类值
 			// 会直接写成两行——渲染层不能假设调用方一定先跑过 Validate。
 			if !actionAllow[r.Action] {
-				continue
+				return "", fmt.Errorf("不支持的动作 %q（只允许 accept/drop/reject/return）", r.Action)
 			}
 			cond := ""
 			if len(parts) > 0 {
@@ -73,27 +80,71 @@ func RenderNftables(rules []Rule) string {
 	}
 
 	b.WriteString("}\n")
-	return b.String()
+	return b.String(), nil
 }
 
 // renderMatch builds the match expression for a single rule.
 //
 // 每个字段都先过白名单：这里是渲染层，不能假设调用方一定跑了 Validate。
 // 任何一个值带换行/分号/空格都会让一行规则变成多条指令。
-func renderMatch(r Rule) []string {
+// checkAddr 校验一个地址字段：裸 IP 或 CIDR 都要真解析一遍。
+func checkAddr(v string) error {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return fmt.Errorf("为空")
+	}
+	if strings.Contains(v, "/") {
+		if _, _, err := net.ParseCIDR(v); err != nil {
+			return fmt.Errorf("不是合法的网段")
+		}
+		return nil
+	}
+	if net.ParseIP(v) == nil {
+		return fmt.Errorf("不是合法的 IP 地址")
+	}
+	return nil
+}
+
+// renderMatch 生成一条规则的匹配子句。
+//
+// 任何写错的字段都返回错误，绝不"跳过这个条件继续渲染"。丢弃条件的后果
+// 是规则变宽：{src: "写错的地址", action: "drop"} 会变成无条件 drop，
+// 把整个转发流量掐掉，而界面上看不出和原来有什么区别。
+func renderMatch(r Rule) ([]string, error) {
 	var parts []string
-	if r.Src != "" && addrRe.MatchString(r.Src) {
+
+	// 地址校验必须真解析，不能只靠字符集正则：addrRe 的
+	// `[0-9A-Fa-f:.]+(/\d+)?` 会放过 192.168.1.999 这种"看起来像地址"的串，
+	// 而 nft 拿到它会直接报错，或者更糟——被上游当成别的东西。
+	if r.Src != "" {
+		if err := checkAddr(r.Src); err != nil {
+			return nil, fmt.Errorf("源地址 %q: %w", r.Src, err)
+		}
 		parts = append(parts, fmt.Sprintf("ip saddr %s", r.Src))
 	}
-	if r.Dst != "" && addrRe.MatchString(r.Dst) {
+	if r.Dst != "" {
+		if err := checkAddr(r.Dst); err != nil {
+			return nil, fmt.Errorf("目标地址 %q: %w", r.Dst, err)
+		}
 		parts = append(parts, fmt.Sprintf("ip daddr %s", r.Dst))
 	}
-	if r.Proto != "" && protoAllow[strings.ToLower(r.Proto)] {
-		if r.DPort != "" && portRe.MatchString(r.DPort) {
-			parts = append(parts, fmt.Sprintf("%s dport %s", strings.ToLower(r.Proto), r.DPort))
-		} else {
-			parts = append(parts, strings.ToLower(r.Proto))
+	if r.Proto != "" {
+		proto := strings.ToLower(r.Proto)
+		if !protoAllow[proto] {
+			return nil, fmt.Errorf("不支持的协议 %q", r.Proto)
 		}
+		if r.DPort != "" {
+			if !portInRange(r.DPort) {
+				return nil, fmt.Errorf("端口 %q 超出 1-65535 或格式不对", r.DPort)
+			}
+			parts = append(parts, fmt.Sprintf("%s dport %s", proto, r.DPort))
+		} else {
+			parts = append(parts, proto)
+		}
+	} else if r.DPort != "" {
+		// 有端口没协议：nft 语法上不成立，不能把端口条件悄悄丢掉
+		// （那会把"只允许 22 端口"变成"允许全部"）。
+		return nil, fmt.Errorf("指定了端口 %q 但没有协议", r.DPort)
 	}
-	return parts
+	return parts, nil
 }

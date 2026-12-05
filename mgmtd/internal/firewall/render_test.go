@@ -13,7 +13,7 @@ func contains(s, sub string) bool {
 
 func TestRenderNftables(t *testing.T) {
 	rules := []Rule{{Chain: "forward", Proto: "tcp", DPort: "80", Action: "accept"}}
-	out := RenderNftables(rules)
+	out, _ := RenderNftables(rules)
 	if out == "" {
 		t.Fatal("empty output")
 	}

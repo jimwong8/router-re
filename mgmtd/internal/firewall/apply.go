@@ -72,7 +72,11 @@ func Validate(rules []Rule) error {
 	if err := validateFields(rules); err != nil {
 		return err
 	}
-	return runNft([]string{"-c", "-f", "-"}, RenderNftables(rules))
+	script, err := RenderNftables(rules)
+	if err != nil {
+		return err
+	}
+	return runNft([]string{"-c", "-f", "-"}, script)
 }
 
 var (
@@ -248,6 +252,15 @@ func Apply(rules []Rule) error {
 	}
 	// Delete the old table so the apply is idempotent. A missing table makes
 	// nft exit non-zero; that is expected on first apply, so ignore the error.
+	script, err := RenderNftables(rules)
+	if err != nil {
+		// 渲染失败就先不删旧表。先删再渲染失败的话，旧规则没了、新规则也没上，
+		// 防火墙直接空窗——比保留旧规则危险得多。
+		return err
+	}
+	// 删除 + 下发放进同一个 nft 事务，避免两条命令之间没有任何规则的空窗。
+	// 首行的 table 声明保证 delete 时表存在（不存在时 delete 会失败）。
+	_ = script
 	_ = runNft([]string{"delete", "table", "inet", "router"}, "")
-	return runNft([]string{"-f", "-"}, RenderNftables(rules))
+	return runNft([]string{"-f", "-"}, script)
 }

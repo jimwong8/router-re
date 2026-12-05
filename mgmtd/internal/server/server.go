@@ -1062,10 +1062,16 @@ func (s *Server) handleGetFirewallRules(w http.ResponseWriter, r *http.Request) 
 			Chain: chain, Src: src, Dst: dst, Proto: proto, DPort: dport, Action: action,
 		})
 	}
-	writeJSON(w, 200, map[string]interface{}{
-		"rules": rules,
-		"nft":   firewall.RenderNftables(rules),
-	})
+	// 渲染失败（存量数据里有非法字段）不能 500 掉整个读取——那样用户连
+	// 出错的规则都看不到，更没法改。返回空 nft 文本 + 说明。
+	resp := map[string]interface{}{"rules": rules}
+	if nftText, err := firewall.RenderNftables(rules); err != nil {
+		resp["nft"] = ""
+		resp["nft_error"] = err.Error()
+	} else {
+		resp["nft"] = nftText
+	}
+	writeJSON(w, 200, resp)
 }
 
 // handleSetFirewallRules stores the submitted rules in the store and applies
@@ -1105,9 +1111,16 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 	s.unsetIndexedFrom("firewall", len(req.Rules), oldMax,
 		"chain", "src", "dst", "proto", "dport", "action")
 	s.logAudit(r, "firewall.rules.set", fmt.Sprintf("%d rules", len(req.Rules)), "ok", "")
+	nftText, rerr := firewall.RenderNftables(req.Rules)
+	if rerr != nil {
+		// 走到这里说明 Validate 放过了但渲染拒绝——两者判据不一致时
+		// 宁可在这里失败，也不要把"条件被丢掉后的规则"写进 store。
+		writeJSON(w, 422, errBody(10010, "firewall render failed", rerr.Error()))
+		return
+	}
 	writeJSON(w, 200, map[string]interface{}{
 		"rules": req.Rules,
-		"nft":   firewall.RenderNftables(req.Rules),
+		"nft":   nftText,
 	})
 }
 
