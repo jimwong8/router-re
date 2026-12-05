@@ -16,11 +16,14 @@
     </el-header>
 
     <el-container class="body">
-      <el-aside v-if="!isLogin" :width="collapsed ? '0px' : '232px'" class="sidebar">
+      <!-- 窄屏下侧栏是抽屉：::width 只在宽屏生效，窄屏用 transform 推入推出 -->
+      <div v-if="!isLogin && !collapsed" class="sidebar-mask" @click="collapsed = true" />
+      <el-aside v-if="!isLogin" :width="collapsed ? '0px' : '232px'" class="sidebar" :class="{ open: !collapsed }">
         <el-menu
           class="nav-menu"
           :default-active="activePath"
           :default-openeds="openedGroups"
+          @select="onMenuSelect"
           router
           unique-opened
         >
@@ -75,7 +78,12 @@ const groups: NavGroup[] = navGroups;
 
 const route = useRoute();
 const router = useRouter();
-const collapsed = ref(false);
+const collapsed = ref(typeof window !== 'undefined' && window.innerWidth <= 820);
+
+// 窄屏点完菜单就收起抽屉，宽屏保持展开状态不变
+function onMenuSelect() {
+  if (window.innerWidth <= 820) collapsed.value = true;
+}
 
 const activePath = computed(() => route.path);
 const isLogin = computed(() => route.path === '/login');
@@ -327,9 +335,29 @@ async function doChangePw() {
   overflow-y: auto;
 }
 
+/* 窄屏抽屉。原来这里直接 display:none，而顶栏的 ☰ 按钮点的是 collapsed，
+   只改 el-aside 的 width —— 被 display:none 压住，按钮等于摆设。 */
+.sidebar-mask {
+  display: none;
+  position: fixed;
+  left: 0; right: 0; top: 64px; bottom: 0;
+  z-index: 1400;
+  background: rgba(0, 0, 0, .34);
+}
 @media (max-width: 820px) {
+  .sidebar-mask { display: block; }
   .sidebar {
-    display: none;
+    display: block;
+    position: fixed;
+    left: 0;
+    top: 64px;
+    bottom: 0;
+    width: 232px !important;
+    z-index: 1500;
+    transform: translateX(-100%);
+    transition: transform .18s ease;
+    box-shadow: 4px 0 20px rgba(0, 0, 0, .16);
   }
+  .sidebar.open { transform: translateX(0); }
 }
 </style>
