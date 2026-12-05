@@ -12,20 +12,20 @@ shell）逐行对照我们的实现。分六个功能域各出一份清单，共
 
 | 问题 | iKuai 怎么做的 | 我们的问题 | 状态 |
 |---|---|---|---|
-| **防火墙下发非原子** | —（它是 iptables-restore，同样有此问题） | `Apply` 先 `nft delete table inet router` 再 `nft -f`，第二步失败时旧防火墙已被删、内核为空，接口返回 500 掩盖 | 修中 |
-| **NAT 页保存不下发** | `nat_rule.sh` 写 iptables restore 文件 | `handleSetNATRules` 只 `store.Set` + 返回渲染文本，**从不 nft -f** | 修中 |
-| **端口映射不能新增** | `dnat.sh` 完整 CRUD | 前端 Tab 只有「加载」，无新增/保存 | 修中 |
+| **防火墙下发非原子** | —（它是 iptables-restore，同样有此问题） | `Apply` 先 `nft delete table inet router` 再 `nft -f`，第二步失败时旧防火墙已被删、内核为空，接口返回 500 掩盖 | **已修** 1.12.18（同一 `nft -f` 事务，真内核验证失败时旧表保留） |
+| **NAT 页保存不下发** | `nat_rule.sh` 写 iptables restore 文件 | `handleSetNATRules` 只 `store.Set` + 返回渲染文本，**从不 nft -f** | **已修** 1.12.19/20（真机 POST→内核→读回；另修 `dport` 取错字段） |
+| **端口映射不能新增** | `dnat.sh` 完整 CRUD | 前端 Tab 只有「加载」，无新增/保存 | **已修** 1.12.18 |
 | **多拨 peers 渲染错** | `nic-$dev_ifname` + `rp_pppoe_service` + `rp_pppoe_ac` | 裸写网卡名、`nic-<AC>` 把 AC 当网卡、`service` 缺前缀 → pppd 起不来 | **已修** |
 | **智能流控确认必 422** | 保存即下发 | 前端提交 `{iface, root_mbit}`，后端要 `confirm=true` | **已修** |
 | **多拨保存后不启拨号** | `__set_poppe` 保存即启动 | 只写 JSON，返回「需要手动 pon」 | 待修 |
-| **策略路由断线不切换** | `monitor_link_auto_switch` 翻转时重建该 WAN 的策略路由表 | 状态机只写 store，从不碰 `ip rule`/路由表 → 绑定该 WAN 的流量黑洞 | 待修 |
+| **策略路由断线不切换** | `monitor_link_auto_switch` 翻转时重建该 WAN 的策略路由表 | 状态机只写 store，从不碰 `ip rule`/路由表 → 绑定该 WAN 的流量黑洞 | **已修** 1.12.21（只在状态翻转时下发，`iface_band` 开关） |
 | **双套策略路由栈** | 单一实现 | `policyroute.Rule` 只存不下发，`portmap.Policy` 真执行，**两者写同一个 store key** | 待修 |
 | **终端限速与 HTB 抢根 qdisc** | `qos.sh start` 全量重建，天然一致 | 两套各自 `tc qdisc del root`，后配的静默清空先配的；`handleSetClientLimits` 也没持 `htbMu` | 待修 |
-| **配额限速单位错位** | 全链路 kbit | nft `limit rate N/second` 是**包/秒**，UI 标称 Mbit/s → 小包流量只有标称的 10~50% | 修中 |
-| **配额 max_conns 失效** | 连接数限制独立链 | `ct state established,related accept` 在 `ct count` 之前 → 已建立连接永远不被数 | 修中 |
+| **配额限速单位错位** | 全链路 kbit | nft `limit rate N/second` 是**包/秒**，UI 标称 Mbit/s → 小包流量只有标称的 10~50% | **已修** 1.12.18（UI 改为「包速率 (pps)」并写明换算假设） |
+| **配额 max_conns 失效** | 连接数限制独立链 | `ct state established,related accept` 在 `ct count` 之前 → 已建立连接永远不被数 | **已修** 1.12.18（accept 移到策略之后） |
 | **PPPoE 会话列表永远空** | 读 accounting 脚本 | 从 `ps -eo args` 里猜 `-u` 参数，而服务端 `pppoe-server` 根本不用 `-u` | 待修 |
-| **IP-MAC 绑定要手抄 MAC** | `/proc/net/arp` 与已绑定条目合并，勾选批量绑定 | `acl.StaticBindings` 只读 `ip neigh`，无写入/批量接口 | 待修 |
-| **多线路 DNS 的 default_line 是死字段** | 按接口绑 DNS，一个接口一条 | 字段被校验、被保存、前端能选，但渲染器从不输出 | 修中 |
+| **IP-MAC 绑定要手抄 MAC** | `/proc/net/arp` 与已绑定条目合并，勾选批量绑定 | `acl.StaticBindings` 只读 `ip neigh`，无写入/批量接口 | **已修** 1.12.21（真机绑定→PERMANENT→解绑已验证） |
+| **多线路 DNS 的 default_line 是死字段** | 按接口绑 DNS，一个接口一条 | 字段被校验、被保存、前端能选，但渲染器从不输出 | **已修** 1.12.18（删除该字段，另修线路名换行注入） |
 
 ---
 
@@ -98,3 +98,43 @@ shell）逐行对照我们的实现。分六个功能域各出一份清单，共
 2. **再修「配了不生效」**（P0 中段）：单位错位、max_conns、策略路由切换、双套栈合并。
 3. **然后补最高频的使用细节**：IP-MAC 一键绑定、租约列表、对象组接进规则、线路启用开关。
 4. **最后做可观测性**：规则命中数、实时速率、IPsec 状态结构化、DHCP 池用量。
+
+---
+
+## 进展（截至 1.12.21）
+
+### 已完成（11 项）
+
+**第一批 · 静默失败清零**
+1. 防火墙下发原子化 — 同一 `nft -f` 事务，失败时旧规则完整保留
+2. NAT 保存真下发 — 真机 POST → 内核 → 读回全通；顺带修了 `dport` 取错字段、`Validate` 放行无端口 dnat（会把所有进站流量转发到内网一台机器）
+3. 端口映射前端可增删改
+4. quota 限速单位（UI 改「包速率 (pps)」）+ max_conns 链序
+5. 多拨 `RenderPeer` 三个参数前缀
+6. 智能流控 `confirm` 必 422
+7. 多线路 DNS 死字段删除 + 线路名注入
+
+**第二批 · 缺入口**
+8. IP-MAC 一键批量绑定（真机验证 PERMANENT）
+9. DHCP 租约列表（剩余租期 / 静态标记 / 主机名 / 一键加入静态分配）
+10. 断线切换策略路由 + `iface_band`
+11. 线路启用/停用（`*bool` 升级安全）+ 对象组接进分流规则
+
+### 修复过程中自己抓出的 4 个问题（子代理自测都通过了）
+
+| 问题 | 后果 |
+|---|---|
+| NAT `portforward` 的 `dport` 取自 `SrcPort` | 渲染出非法 nft 语法，整份事务被拒 |
+| `Validate` 放行无外部端口的 `portforward` | **把全部进站流量转发到内网一台机器**，nft 会接受 |
+| `/routing/rules` 下发传空 `table_ifaces` | `ip rule` 加了但表里没默认路由，**命中流量全丢包**，界面显示成功 |
+| `New()` 里 `go reconcileDPIEngine()` 异步 | 与测试的清理抢同一个 Engine，5% 概率假失败 |
+
+**共同点**：都跨模块（渲染器⨯校验器、下发器⨯配置持久化、构造函数⨯测试时序），
+子代理自测只覆盖自己写的代码路径。所以每批收工后必须自己过 diff + 真机验证。
+
+### 未做（按优先级）
+
+- **P0 剩余**：双套策略路由栈（`policyroute.Rule` 与 `portmap.Policy` 写同一个 store key）、
+  终端限速与 HTB 抢根 qdisc、多拨保存后不启拨号、PPPoE 会话列表永远空
+- **P1**：防火墙端口列表 `80,443`、对象组接进 ACL/限速、QoS「应用限速」接线、
+  上游 DNS 校验、地址池用量、DHCP 自定义选项、IPsec 状态结构化、整机备份文件
