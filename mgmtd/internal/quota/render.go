@@ -167,13 +167,18 @@ func renderOne(b *strings.Builder, p Policy, appMark map[string]int) {
 	}
 }
 
-// rateMbitToPPS 把 RateMbit(Mbit/s) 粗略换算成包/s（按 ~64 字节包估算，偏保守下限）。
-// 这是近似：真实字节限速需配合 ipset + byte counters，这里为可读文案用包速率。
-// 说明见 RenderNft 注释：app/ip 类用包速率近似，保证 nft 语法成立。
+// rateMbitToPPS 把 RateMbit(Mbit/s) 换算成包/s。
+//
+// 换算必须对得上，否则限速形同虚设。原实现用 1900 包/s 每 Mbit，
+// 注释还自相矛盾（一处写 512 字节包、一处写 1500 包/s）。按 1500 字节
+// 满包算，1 Mbit/s = 1e6/8 = 125000 字节/s ÷ 1500 = 83 包/s。写 1900
+// 意味着实际放行约 23 Mbit/s——用户配 10 Mbit 能跑到 70+，等于没限。
+//
+// 保守取 1500 字节满包：真实流量包会更小、包数更多，按满包折算出的
+// 包速率偏低，实际限速比标称更严一点，这比放水慢更安全。
 func rateMbitToPPS(mbit float64) int {
-	// 1 Mbit/s ≈ 1000 kbit/s；按平均 512 byte/包算 ≈ 约 1900 包/s 每 Mbit。
-	// 用 1500 包/s 每 Mbit 取整，避免过大 burst 值。
-	pps := int(float64(mbit) * 1900)
+	const bytesPerPacket = 1500
+	pps := int(float64(mbit) * 1e6 / 8 / bytesPerPacket)
 	if pps < 1 {
 		pps = 1
 	}

@@ -26,12 +26,17 @@ func Apply(r execx.Runner, policies []Policy) (bool, string) {
 	if r == nil {
 		r = execx.DefaultRunner{}
 	}
-	// 幂等：先删旧表（不存在不算错）。
-	if _, err := r.Run("nft", "delete", "table", "inet", "router_quota"); err != nil {
-		// 表不存在不是错误；其它错误静默留待 nft -f 时报。
-		_ = err
-	}
-	script := RenderNft(policies)
+	// 先删后建必须放进同一个 nft 事务。
+	//
+	// 原来是两条独立命令：nft delete table，然后 nft -f -。两条命令之间
+	// router_quota 表不存在，forward priority 20 那条链也跟着没了——
+	// 这期间所有限速、连接数、每秒新建策略全部失效，超额流量直接放行。
+	// 而且 delete 的真实错误被 `_ = err` 吞掉，排障时看不到根因。
+	//
+	// 合并后整个 -f 文件是一条 netlink 事务，中间状态对外不可见。
+	// 首行的 table 声明保证 delete 时表存在（不存在时 delete 会报错并
+	// 让整个文件失败，那样首次应用就永远失败）。
+	script := "table inet router_quota\ndelete table inet router_quota\n" + RenderNft(policies)
 	if _, err := r.RunWithInput(script, "nft", "-f", "-"); err != nil {
 		return false, "nft -f - 下发失败: " + err.Error()
 	}

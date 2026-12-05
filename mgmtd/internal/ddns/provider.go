@@ -71,11 +71,22 @@ func (p CloudflareProvider) Update(cfg Config, ip string) error {
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+
+	// 与 alidns 同理：状态码先看，解析失败不能当成功。
+	// 这里原来是 `_ = json.Unmarshal`，上游返回 HTML 错误页时 parsed 是零值，
+	// Success=false，报出来的是 "cloudflare update failed: null"——错误列表
+	// 是空的，等于只说"失败了"不说为什么。
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("cloudflare HTTP %d: %s", resp.StatusCode, truncate(string(data), 200))
+	}
+
 	var parsed struct {
 		Success bool          `json:"success"`
 		Errors  []interface{} `json:"errors"`
 	}
-	_ = json.Unmarshal(data, &parsed)
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return fmt.Errorf("cloudflare 返回无法解析（HTTP %d）: %s", resp.StatusCode, truncate(string(data), 200))
+	}
 	if !parsed.Success {
 		errs, _ := json.Marshal(parsed.Errors)
 		return fmt.Errorf("cloudflare update failed: %s", string(errs))
@@ -151,13 +162,35 @@ func alidnsUpdate(base string, cfg Config, ip string) error {
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+
+	// HTTP 状态先看。上游 401/429/5xx 返回的往往是 HTML 错误页而不是 JSON，
+	// 那种响应喂给 Unmarshal 会失败，parsed.Code 保持空串，下面的判断
+	// 全部跳过，函数 return nil —— 服务端于是报「DNS record updated」，
+	// 实际记录一个字节都没改。
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("alidns HTTP %d: %s", resp.StatusCode, truncate(string(data), 200))
+	}
+
 	var parsed struct {
 		Code    string `json:"Code"`
 		Message string `json:"Message"`
 	}
-	_ = json.Unmarshal(data, &parsed)
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		// 解析不了就不能当作成功。宁可报错让人看到真实响应，
+		// 也不要让一次失败的更新显示成成功。
+		return fmt.Errorf("alidns 返回无法解析（HTTP %d）: %s", resp.StatusCode, truncate(string(data), 200))
+	}
 	if parsed.Code != "" && parsed.Code != "OK" {
 		return fmt.Errorf("alidns update failed: %s %s", parsed.Code, parsed.Message)
 	}
 	return nil
+}
+
+// truncate 截断过长的响应体，避免把整个错误页塞进日志/界面。
+func truncate(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }

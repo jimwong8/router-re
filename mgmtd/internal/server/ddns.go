@@ -123,14 +123,16 @@ func (s *Server) handleSetNTPConfig(w http.ResponseWriter, r *http.Request) {
 		"text":    ddns.RenderTimesyncd(cfg),
 		"applied": false,
 	}
-	if cfg.Enabled {
-		err := ddns.ApplyTimesyncd(execx.DefaultRunner{}, cfg)
-		res["applied"] = err == nil
-		if err != nil {
-			res["reason"] = err.Error()
-		} else {
-			res["reason"] = "timesyncd restarted with new config"
-		}
+	// 启用和停用都要真正下发。原来只有启用时才调 Apply，禁用时只是把
+	// 配置写进 store 就返回 applied:false——关掉的 NTP 其实还在同步。
+	err := ddns.ApplyTimesyncd(execx.DefaultRunner{}, cfg)
+	res["applied"] = err == nil
+	if err != nil {
+		res["reason"] = err.Error()
+	} else if cfg.Enabled {
+		res["reason"] = "timesyncd 已按新配置重启"
+	} else {
+		res["reason"] = "timesyncd 已停止"
 	}
 	writeJSON(w, 200, res)
 }

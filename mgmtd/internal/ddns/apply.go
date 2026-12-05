@@ -76,10 +76,24 @@ func stringsJoin(a []string, sep string) string {
 func ApplyTimesyncd(r execx.Runner, cfg NTPConfig) error {
 	conf := RenderTimesyncd(cfg)
 	if err := os.WriteFile("/etc/systemd/timesyncd.conf", []byte(conf), 0644); err != nil {
-		return fmt.Errorf("write timesyncd.conf: %w", err)
+		return fmt.Errorf("写 timesyncd.conf 失败: %w", err)
 	}
+
+	// 停用语义必须真的停。
+	//
+	// 原来禁用时只是把配置写下去、不重启服务，而 RenderTimesyncd 在
+	// 禁用态输出的是 **生效的** `NTP=` 行（只多一行注释）——于是
+	// "关闭 NTP"之后 timesyncd 继续同步，界面却一直显示未应用。
+	// 这里显式停掉服务，让"关"等于真的关。
+	if !cfg.Enabled {
+		if _, err := r.Run("systemctl", "stop", "systemd-timesyncd"); err != nil {
+			return fmt.Errorf("停用 timesyncd 失败: %w", err)
+		}
+		return nil
+	}
+
 	if _, err := r.Run("systemctl", "restart", "systemd-timesyncd"); err != nil {
-		return fmt.Errorf("restart timesyncd: %w (conf written successfully; verify manually)", err)
+		return fmt.Errorf("重启 timesyncd 失败: %w（配置已写入，需手工确认）", err)
 	}
 	return nil
 }

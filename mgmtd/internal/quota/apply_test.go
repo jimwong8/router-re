@@ -75,15 +75,16 @@ func TestApplyUsesRunWithInput(t *testing.T) {
 	if !strings.Contains(s.lastInput, "table inet router_quota") {
 		t.Fatalf("stdin 应含表声明, got input:\n%s", s.lastInput)
 	}
-	// 且应先 delete 再下发
-	hasDelete := false
+	// delete 必须和建表在同一个 nft 事务里（同一次 -f 的 stdin），
+	// 不能是独立的 `nft delete` 命令 —— 两条命令之间存在表不存在的窗口，
+	// 这期间所有限速策略失效，超额流量直接放行。
+	if !strings.Contains(s.lastInput, "delete table inet router_quota") {
+		t.Fatalf("stdin 里应先 delete 旧表（同一事务内）, got input:\n%s", s.lastInput)
+	}
 	for _, c := range s.runCalls {
 		if strings.HasPrefix(c, "nft delete table inet router_quota") {
-			hasDelete = true
+			t.Fatalf("不该用独立的 nft delete 命令（会有空窗）, got %v", s.runCalls)
 		}
-	}
-	if !hasDelete {
-		t.Fatalf("apply 应先 delete 旧表（幂等）, got %v", s.runCalls)
 	}
 }
 

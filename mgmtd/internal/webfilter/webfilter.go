@@ -196,7 +196,13 @@ func ApplyWebfilterTo(r execx.Runner, rules []Rule, confPath string) (string, er
 	b.WriteString("    ip daddr @blocked_ips drop\n")
 	b.WriteString("  }\n")
 	b.WriteString("}\n")
-	script := b.String()
+	// 先删后建，且放进同一个 nft 事务。
+	//
+	// 原来只有"规则清空"的分支会 delete；非空分支直接 `nft -f`，
+	// 而 nft 的 table 声明是追加语义——第二次应用时旧的 blocked_ips
+	// 集合还在，已删掉的 IP 会留在集合里继续被拦，新链和旧链并存。
+	// 首行的 table 声明保证 delete 时表一定存在（不存在也不报错）。
+	script := "table inet webfilter\ndelete table inet webfilter\n" + b.String()
 	out.WriteString(script)
 	_, err := r.RunWithInput(script, "nft", "-f", "-")
 	if err != nil {
