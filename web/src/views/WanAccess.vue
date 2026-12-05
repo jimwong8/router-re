@@ -346,6 +346,22 @@ function onTypeChange() {
   clearNotice();
 }
 
+// 保存前先挡一次：后端对空账号/空地址的报错比较泛，用户看不出是哪个字段没填。
+// 密码特殊——留空表示沿用已保存的密码，所以只有在"本来就没有密码"时才要求填写。
+function validateForm(): string {
+  if (form.type === 'pppoe') {
+    if (!form.username.trim()) return '请填写宽带账号';
+    const savedPw = !!(cur.value.spec && cur.value.spec.pppoe && cur.value.spec.pppoe.password);
+    if (!form.password && !savedPw) return '首次配置需要填写宽带密码';
+  } else if (form.type === 'static') {
+    const ip = /^\d{1,3}(\.\d{1,3}){3}$/;
+    if (!ip.test(form.address.trim())) return 'IP 地址格式不对（如 192.168.1.2）';
+    if (!ip.test(form.netmask.trim())) return '子网掩码格式不对（如 255.255.255.0）';
+    if (form.gateway.trim() && !ip.test(form.gateway.trim())) return '网关格式不对';
+  }
+  return '';
+}
+
 function buildSpec() {
   const spec: any = { iface: cur.value.iface, type: form.type, mtu: form.mtu };
   if (form.type === 'pppoe') {
@@ -367,6 +383,12 @@ function buildSpec() {
 }
 
 async function doPreview() {
+  const bad = validateForm();
+  if (bad) {
+    notice.text = bad;
+    notice.type = 'error';
+    return;
+  }
   previewing.value = true;
   clearNotice();
   try {
@@ -382,6 +404,12 @@ async function doPreview() {
 }
 
 async function doSave() {
+  const bad = validateForm();
+  if (bad) {
+    notice.text = bad;
+    notice.type = 'error';
+    return;
+  }
   saving.value = true;
   clearNotice();
   try {
