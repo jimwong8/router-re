@@ -212,7 +212,13 @@ async function revoke(row: PortalClient) {
   try {
     const res = await api.post('/api/v1/portal/revoke', { mac: row.mac });
     nftText.value = res.data?.nft || '';
-    ElMessage.success(res.data?.revoked ? '已撤销' : '未找到该客户端');
+    if (res.data?.applied === false) {
+      // 授权表里删掉了，但 nft 规则没应用成功——设备现在还能上网。
+      // 这种情况下报"已撤销"是在骗人。
+      ElMessage.error(`已从列表移除，但防火墙规则没生效：${res.data?.error || '未知原因'}。该设备当前仍可上网，请重试。`);
+    } else {
+      ElMessage.success(res.data?.revoked ? '已撤销' : '未找到该客户端');
+    }
     await loadClients();
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
@@ -249,7 +255,12 @@ async function logoutClient(row: PortalClient) {
   try {
     const res = await api.post('/api/v1/portal/logout', { mac: row.mac });
     logoutResult.value = res.data || null;
-    ElMessage.success(`已登出 ${row.mac}（revoked=${res.data?.revoked ?? 0}）`);
+    if (res.data?.applied === false) {
+      // 内存里登出了，但 nft 放行集合没更新——设备实际还在通。
+      ElMessage.error(`已从在线列表移除，但防火墙规则没生效：${res.data?.error || '未知原因'}。该设备当前仍可上网。`);
+    } else {
+      ElMessage.success(`已登出 ${row.mac}（revoked=${res.data?.revoked ?? 0}）`);
+    }
     await loadPortalStatus();
     await loadClients();
   } catch (e: any) {

@@ -104,6 +104,9 @@ type Server struct {
 	loginLimiter *loginLimiter
 	// portalMgr tracks authorized MAC/IP pairs for the captive portal.
 	portalMgr *portal.Manager
+	// portalSvc 是面向终端用户的认证页服务（独立端口，不走管理 API 鉴权）。
+	portalSvc   *portalService
+	portalSvcMu sync.Mutex
 	// statsRing holds the rolling history of host samples.
 	statsRing *stats.Ring
 	// aclApplier runs nft rulesets (reuses execx; nil-safe in handlers).
@@ -1769,6 +1772,11 @@ func (s *Server) handlePostWirelessSSIDs(w http.ResponseWriter, r *http.Request)
 func (s *Server) Run() error {
 	// 特征库是包级全局状态，服务开始接请求前装载一次
 	loadAppidLibrary()
+
+	// 认证页服务是独立端口、独立 mux，和上面的管理 API 没有任何共享。
+	// 放在这里启动，失败只记日志——portal 起不来不该让管理面一起挂掉。
+	s.portalSvc = s.startPortalService()
+
 	// 用显式 http.Server 而不是裸 ListenAndServe，主要为了 ReadHeaderTimeout：
 	// 裸 ListenAndServe 没有任何超时，攻击者只要慢悠悠地发请求头（Slowloris），
 	// 就能用极少的连接把路由器的连接/goroutine 占满——管理界面直接失联。
@@ -2606,12 +2614,27 @@ func (s *Server) handlePortalRevoke(w http.ResponseWriter, r *http.Request) {
 	authorized := s.portalMgr.Authorized(time.Now())
 	port := s.portalPort()
 	nftText := portal.RenderNft(authorized, port)
+
+	// 和 handlePortalAuthorize 一样要上报 applied。
+	//
+	// 原来这里是 `_ = portal.Apply(...)`，注释还写着 "report applied state
+	// via returned flag"，但返回值里根本没有这个字段。后果是：设备从
+	// 授权表里删掉了、API 回 revoked:true，但如果 nft 没应用成功，
+	// 那个设备还能继续上网——用户以为踢掉了，其实没有。
 	if revoked {
-		// Best-effort reapply; report applied state via returned flag.
-		_ = portal.Apply(execx.DefaultRunner{}, authorized, port)
+		if err := portal.Apply(execx.DefaultRunner{}, authorized, port); err != nil {
+			writeJSON(w, 200, map[string]interface{}{
+				"revoked": true,
+				"applied": false,
+				"nft":     nftText,
+				"error":   err.Error(),
+			})
+			return
+		}
 	}
 	writeJSON(w, 200, map[string]interface{}{
 		"revoked": revoked,
+		"applied": true,
 		"nft":     nftText,
 	})
 }
@@ -2642,11 +2665,37 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 	s.store.Set("portal", "enabled", strconv.FormatBool(req.Enabled))
 	s.store.Set("portal", "portal_port", itoa(req.PortalPort))
 	s.store.Set("portal", "default_minutes", itoa(req.DefaultMinutes))
-	writeJSON(w, 200, map[string]interface{}{
+
+	// 配置存完了必须真的重建服务，否则用户点了"启用"、
+	// 页面显示已启用，但那个端口上什么都没监听。
+	//
+	// 这里是本文件里唯一会重启 portal 服务的地方，两个 goroutine
+	// 同时保存配置的可能性极低，但仍用锁串起来，避免两个实例
+	// 抢同一个端口导致其中一个静默失败。
+	s.portalSvcMu.Lock()
+	if s.portalSvc != nil {
+		s.portalSvc.stop()
+		s.portalSvc = nil
+	}
+	svcErr := ""
+	if req.Enabled {
+		s.portalSvc = s.startPortalService()
+		if s.portalSvc == nil {
+			svcErr = "认证页服务启动失败（端口 " + itoa(req.PortalPort) + " 可能被占用），配置已保存但页面暂不可用"
+		}
+	}
+	s.portalSvcMu.Unlock()
+
+	resp := map[string]interface{}{
 		"enabled":         req.Enabled,
 		"portal_port":     req.PortalPort,
 		"default_minutes": req.DefaultMinutes,
-	})
+		"applied":         svcErr == "" || !req.Enabled,
+	}
+	if svcErr != "" {
+		resp["error"] = svcErr
+	}
+	writeJSON(w, 200, resp)
 }
 
 // portalConfigFromStore reads portal settings from config store.
@@ -3856,16 +3905,30 @@ func (s *Server) loadAccounts() {
 	if !s.loadJSON("accounts", "list", &accts) {
 		return
 	}
+	// 失败的账号要收集起来，不能静默跳过。
+	//
+	// 原来这里是 `_ = CreateReloaded(a)` / `_ = Update(a)`，一个账号
+	// 因为数据问题载不进来，启动照常完成、日志里什么都没有——用户开机后
+	// 发现某个账号"自己没了"，无从查起。
+	var failed []string
 	for _, a := range accts {
 		// CreateReloaded on a fresh store; Update when the account already
 		// exists (e.g. a later start that re-reads a partially populated
 		// store). The persisted form carries no password, so the load path
 		// must not require one.
+		var err error
 		if _, ok := s.accountMgr.Get(a.Username); ok {
-			_ = s.accountMgr.Update(a)
-			continue
+			err = s.accountMgr.Update(a)
+		} else {
+			err = s.accountMgr.CreateReloaded(a)
 		}
-		_ = s.accountMgr.CreateReloaded(a)
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s(%v)", a.Username, err))
+			log.Printf("accounts: 载入 %q 失败: %v", a.Username, err)
+		}
+	}
+	if len(failed) > 0 {
+		log.Printf("accounts: 启动时有 %d 个账号未能载入: %s", len(failed), strings.Join(failed, ", "))
 	}
 }
 
