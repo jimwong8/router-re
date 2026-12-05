@@ -246,7 +246,17 @@
             </el-form-item>
           </el-form>
           <el-table :data="fwRules" size="small" border style="width:100%" empty-text="暂无防火墙规则">
-            <el-table-column prop="Chain" label="链" width="100" />
+            <!-- 链必须可编辑：jump 到自定义链的前提是"有一条规则把该链声明为 chain"。
+                 原来这里是只读文本、固定 input，用户在界面上根本无法声明 lan 之类的
+                 自定义链，于是"跳转目标"填什么都只会得到 422「目标链未声明」。 -->
+            <el-table-column prop="Chain" label="链" width="140">
+              <template #default="scope">
+                <el-select v-model="scope.row.Chain" size="small" filterable allow-create
+                           default-first-option style="width:100%" placeholder="链">
+                  <el-option v-for="c in FW_CHAINS" :key="c" :label="c" :value="c" />
+                </el-select>
+              </template>
+            </el-table-column>
             <el-table-column prop="Src" label="源地址" min-width="150">
               <template #default="scope">
                 <PresetInput v-model="scope.row.Src" :presets="CIDRS" size="small" placeholder="如 10.0.0.0/8 或留空" style="width:100%" />
@@ -288,7 +298,9 @@
                 </el-select>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90">
+            <!-- 操作列固定在右侧：8 列在小屏（<1000px）会横向溢出，
+                 不固定的话滚动时看不到"删除"，用户会以为这行删不掉。 -->
+            <el-table-column label="操作" width="90" fixed="right">
               <template #default="scope">
                 <el-button size="small" type="danger" @click="removeFirewallRule(scope.$index)">删除</el-button>
               </template>
@@ -729,6 +741,9 @@ const fwLoading = ref(false);
 const fwSaving = ref(false);
 const fwDetail = ref('');
 const fwRules = ref<{Chain: string; Src: string; Dst: string; Proto: string; DPort: string; Action: string; Jump: string}[]>([]);
+// 内置链 + 允许用户自己敲链名（allow-create）。自定义链只有在"某条规则的链等于它"
+// 时才算声明，后端会校验 jump 的目标必须已声明。
+const FW_CHAINS = ['input', 'forward', 'output'];
 const fwNft = ref('');
 
 async function loadFirewall() {
