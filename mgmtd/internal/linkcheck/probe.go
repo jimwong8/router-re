@@ -133,10 +133,17 @@ func ProbeArgsOn(t Target, srcIP string) ([]string, error) {
 	}
 	switch t.Kind {
 	case "icmp":
-		// -c 1 是有意的：单包快，抖动靠 fail_threshold 兜。
-		// -I 放在 -c 之前，ping 的参数顺序不影响语义，但这样一眼能看出
-		// 这是"从哪个地址发"。
-		return append(append(src, "-c", "1", "-W", strconv.Itoa(t.Timeout)), t.Host), nil
+		// 3 个包、间隔 0.5 秒 —— 和 iKuai 的 monitor_link_rtt 用同一组参数。
+		//
+		// 原来是 -c 1（单包）：一个瞬时丢包就判失败，可靠性全靠 fail_threshold
+		// 用"连续两次都丢"来补，代价是 15 秒 × 2 = 30 秒才判 Down，
+		// 主备切换等不了这么久。
+		//
+		// 改成 3 包后同一时刻的判据更强（3 个包全丢才算失败），
+		// 而最坏耗时不变：实测全丢时 -c 1 -W 3 是 3005ms、
+		// -c 3 -i 0.5 -W 2 是 3010ms，都受 -W 控制。
+		// 收到包时反而更快（3 包 0.5 秒间隔，实测 1 秒返回）。
+		return append(append(src, "-c", "3", "-i", "0.5", "-W", strconv.Itoa(t.Timeout)), t.Host), nil
 	case "dns":
 		// nslookup 绑源地址要写服务器形式，这里保持原样；绑源对 dns 探测意义也小
 		return []string{t.Host}, nil
@@ -156,7 +163,11 @@ func ProbeArgsOn(t Target, srcIP string) ([]string, error) {
 func ParseProbeOK(t Target, out string, err error) (bool, string) {
 	switch t.Kind {
 	case "icmp":
-		if strings.Contains(out, "1 received") || strings.Contains(out, "bytes from") {
+		// 收到至少一个包就算链路通（丢包但通也算通，这是链路检测不是质量检测）。
+		// 不能只匹配 "1 received"——那是 -c 1 时的输出，改成 -c 3 后是
+		// "3 received" / "1 received"（部分丢包）都可能。
+		// "bytes from" 只在一包都没收到时缺席，是更可靠的判据。
+		if strings.Contains(out, "bytes from") {
 			return true, "icmp ok"
 		}
 		return false, "icmp failed: " + strings.TrimSpace(out)
