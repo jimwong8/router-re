@@ -7,8 +7,25 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 VERSION=${1:-$(git rev-parse --short HEAD)}
 
+if [ "${SKIP_FAKE_DATA_CHECK:-0}" = "1" ]; then
+  echo "== 跳过假数据检查（SKIP_FAKE_DATA_CHECK=1）"
+else
+echo "== 检查展示层假数据写法"
+# 三条规则都来自真实事故（空 catch 覆盖配置、undefined.toFixed 白屏、
+# 缺失值显示成 0）。先跑 --self-test 确认规则本身有效，再扫源码——
+# 只跑源码不看自检，"0 处"可能是规则失效而不是代码干净。
+cd "$ROOT/web"
+node scripts/check-fake-data.mjs --self-test 2>&1 | tail -1
+if ! node scripts/check-fake-data.mjs; then
+  echo ""
+  echo "构建中止：以上写法会被用户看成假数据，或让空表单覆盖真实配置。"
+  echo "确认无误后可用 SKIP_FAKE_DATA_CHECK=1 ./scripts/build-all.sh 跳过。"
+  exit 1
+fi
+fi
+
 echo "== 构建前端"
-cd "$ROOT/web" && npm run build 2>&1 | tail -2
+npm run build 2>&1 | tail -2
 
 echo "== 同步到 mgmtd 内嵌目录"
 rm -rf "$ROOT/mgmtd/internal/server/webdist"
