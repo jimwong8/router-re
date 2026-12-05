@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,7 +49,12 @@ type Spec struct {
 	// 拿到私网就真的不通、或者端口映射全废。判断标准是地域和套餐相关的，
 	// 只能让用户自己定。默认空 = 不检测。
 	ErrorIPRanges []string `json:"error_ip_ranges,omitempty"`
-	// ErrorIPMaxRetry 是连续重拨上限，0 表示用默认 5 次。
+	// ErrorIPMaxRetry 是连续重拨上限。0 = 不限制（默认）。
+	//
+	// iKuai 的行为是不限次数：ip-up 里一命中就 kill -1 pppd，拿到好地址
+	// 才停。设上限是我们在它基础上加的可选项，所以默认要跟它一致——
+	// 用户没配过的地方不该有"比原厂更早放弃"的行为差异。
+	// 运营商一直给同段地址时，无限重拨确实可能触发风控，需要时再设上限。
 	// 没有上限的话，只要运营商持续分配同一个网段，就会无限重拨，
 	// 把线路打成反复掉线的状态，比一直连着更糟。
 	ErrorIPMaxRetry int `json:"error_ip_max_retry,omitempty"`
@@ -141,8 +147,22 @@ func Validate(s Spec) error {
 				if _, _, err := net.ParseCIDR(r); err != nil {
 					return fmt.Errorf("错误 IP 网段 %q 不是合法 CIDR（如 100.64.0.0/10）", r)
 				}
-			} else if net.ParseIP(r) == nil {
-				return fmt.Errorf("错误 IP %q 不是合法地址", r)
+				continue
+			}
+			// 前缀段：iKuai 的 pppoe_check_errip_list 用 `10.248.130` 这种
+			// 写法表示"这一段地址全算错误"。从 iKuai 迁过来的配置不能报错。
+			if strings.Count(r, ".") < 3 {
+				segs := strings.Split(r, ".")
+				for _, seg := range segs {
+					n, err := strconv.Atoi(seg)
+					if err != nil || n < 0 || n > 255 || seg == "" {
+						return fmt.Errorf("错误 IP 前缀 %q 不合法：每段必须是 0-255 的数字（如 10.248.130）", r)
+					}
+				}
+				continue
+			}
+			if net.ParseIP(r) == nil {
+				return fmt.Errorf("错误 IP %q 不合法（可填 10.248.130 / 10.248.130.0/24 / 10.248.130.77）", r)
 			}
 		}
 		if s.ErrorIPMaxRetry < 0 || s.ErrorIPMaxRetry > 100 {
@@ -313,8 +333,16 @@ func EnsureUnit() (changed bool, err error) {
 // MatchErrorIP 判断 addr 是否落在用户配置的错误网段里。
 // 只做字面网段匹配；解析失败一律当作不匹配（宁可多连一会儿，
 // 也不要把用户写错的网段当成"全部命中"导致无限掉线）。
+//
+// 三种写法都认，因为要和 iKuai 的既有配置兼容：
+//
+//	10.248.130        前缀段（iKuai 的 pppoe_check_errip_list 就是这个格式，
+//	                  它把逗号换成正则 `^(10\.248\.130\.|...)` 做前缀匹配）
+//	10.248.130.0/24   CIDR
+//	10.248.130.77     精确地址
 func MatchErrorIP(addr string, ranges []string) (string, bool) {
-	ip := net.ParseIP(strings.TrimSpace(addr))
+	addr = strings.TrimSpace(addr)
+	ip := net.ParseIP(addr)
 	if ip == nil || len(ranges) == 0 {
 		return "", false
 	}
@@ -323,14 +351,26 @@ func MatchErrorIP(addr string, ranges []string) (string, bool) {
 		if r == "" {
 			continue
 		}
-		// 允许写成裸 IP（等价于 /32）
-		if !strings.Contains(r, "/") {
-			if single := net.ParseIP(r); single != nil && single.Equal(ip) {
+
+		if strings.Contains(r, "/") {
+			if _, cidr, err := net.ParseCIDR(r); err == nil && cidr.Contains(ip) {
 				return r, true
 			}
 			continue
 		}
-		if _, cidr, err := net.ParseCIDR(r); err == nil && cidr.Contains(ip) {
+
+		// 少于四段的是前缀段。按段边界匹配：`10.248.130` 只吃
+		// `10.248.130.x`，不能把 `10.248.13.5` 也吃进去——
+		// 直接 HasPrefix(r) 会犯这个错，必须带上结尾的点。
+		if strings.Count(r, ".") < 3 {
+			if strings.HasPrefix(addr, r+".") {
+				return r, true
+			}
+			continue
+		}
+
+		// 完整地址：精确匹配
+		if single := net.ParseIP(r); single != nil && single.Equal(ip) {
 			return r, true
 		}
 	}

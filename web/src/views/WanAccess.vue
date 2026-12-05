@@ -173,14 +173,16 @@
                 </span>
               </template>
               <div class="hint" style="margin:0 0 10px; line-height:1.6">
-                拨到这些网段就断开重拨。留空 = 不检测。<br />
+                拨到这些地址就断开重拨。留空 = 不检测。<br />
+                三种写法都认：<code>10.248.130</code>（整段，和 iKuai 的写法一致）、
+                <code>100.64.0.0/10</code>（CIDR）、<code>10.1.2.3</code>（单个地址）。<br />
                 注意：部分地区运营商给 10.x / 100.64.x 仍能正常上网（NAT 后是公网），
                 配错会让线路反复掉线，请先确认当地情况。
               </div>
               <div v-for="(r, i) in form.errorIpRanges" :key="i" class="fwd-row" style="display:flex; gap:8px; margin-bottom:8px; align-items:center">
                 <el-input
                   v-model="form.errorIpRanges[i]"
-                  placeholder="100.64.0.0/10 或 10.248.0.0/16"
+                  placeholder="10.248.130 或 100.64.0.0/10"
                   style="width:260px"
                 />
                 <el-button size="small" type="danger" text @click="form.errorIpRanges.splice(i, 1)">删除</el-button>
@@ -188,7 +190,9 @@
               <el-button size="small" @click="form.errorIpRanges.push('')">+ 添加网段</el-button>
               <el-form-item label="重拨上限" style="margin-top:12px">
                 <el-input-number v-model="form.errorIpMaxRetry" :min="0" :max="100" />
-                <span class="hint">0 = 默认 5 次；到上限后停止自动重拨，避免线路振荡</span>
+                <!-- iKuai 本身不限次数，所以默认也必须是 0=不限，
+                     否则从 iKuai 迁过来会觉得"怎么重拨几次就不动了"。 -->
+                <span class="hint">0 = 不限次数（与 iKuai 一致）；运营商一直给同段地址时可设上限</span>
               </el-form-item>
             </el-collapse-item>
 

@@ -41,7 +41,6 @@ const (
 	// 两次重拨之间至少隔这么久。pppd 重拨本身要几秒，太密会把线路
 	// 打成振荡，也让运营商侧看成异常行为。
 	errIPCooldown = 45 * time.Second
-	defaultErrIPMaxRetry = 5
 )
 
 func (s *Server) wanErrorIPLoop() {
@@ -76,7 +75,10 @@ func (s *Server) checkErrorIPs() {
 
 		maxRetry := spec.ErrorIPMaxRetry
 		if maxRetry <= 0 {
-			maxRetry = defaultErrIPMaxRetry
+			// 0 = 不限次数，和 iKuai 的行为对齐。
+			// 早先这里是默认 5 次，等于我们比原厂更早放弃重拨——
+			// 用户从 iKuai 迁过来会觉得"怎么不重拨了"。
+			maxRetry = 0
 		}
 
 		s.errip.mu.Lock()
@@ -89,7 +91,9 @@ func (s *Server) checkErrorIPs() {
 		s.errip.lastBadIP[iface] = st.IP
 		attempts := s.errip.attempts[iface]
 		last := s.errip.lastAt[iface]
-		if attempts >= maxRetry {
+		// maxRetry == 0 表示不限次数。注意不能直接写 `attempts >= maxRetry`——
+		// 那样 0 会变成"一次都不允许"，比设上限还糟。
+		if maxRetry > 0 && attempts >= maxRetry {
 			s.errip.mu.Unlock()
 			// 只在到达上限的那一刻说一次，不然每 20 秒刷一条
 			if attempts == maxRetry {
