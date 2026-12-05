@@ -375,6 +375,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/firewall/rules", s.auth(s.auditWrap("firewall.rules.set", s.handleSetFirewallRules)))
 	s.mux.HandleFunc("GET /api/v1/nat/rules", s.auth(s.handleGetNATRules))
 	s.mux.HandleFunc("POST /api/v1/nat/rules", s.auth(s.auditWrap("nat.rules.set", s.handleSetNATRules)))
+	s.mux.HandleFunc("GET /api/v1/wan/links/candidates", s.auth(s.handleGetWANLinkCandidates))
 	s.mux.HandleFunc("GET /api/v1/wan/links", s.auth(s.handleGetWANLinks))
 	s.mux.HandleFunc("POST /api/v1/wan/links", s.auth(s.auditWrap("wan.links.set", s.handleSetWANLinks)))
 	s.mux.HandleFunc("GET /api/v1/route/bgp", s.auth(s.handleGetBGP))
@@ -1174,6 +1175,52 @@ func (s *Server) handleGetWANLinks(w http.ResponseWriter, r *http.Request) {
 		"links":    links,
 		"commands": wan.RenderPolicyRouting(links),
 	})
+}
+
+// handleGetWANLinkCandidates 列出可以直接加入多线路的接口。
+//
+// 多线路设置页原来只能手填接口名和网关——而这些信息系统本来就知道：
+// 用户在「WAN 接入 / 拨号」配好的就是这些。手抄一遍既容易抄错，也让
+// "已经拨上的线路"在新页面里看起来不存在。
+func (s *Server) handleGetWANLinkCandidates(w http.ResponseWriter, r *http.Request) {
+	// 已经在多线路里的接口，标出来，避免前端重复添加
+	existing := map[string]bool{}
+	for i := 0; ; i++ {
+		iface, _ := s.store.Get("wan", itoa(i)+".interface")
+		if name, err := s.store.Get("wan", itoa(i)+".name"); err != nil || name == "" {
+			break
+		}
+		if iface != "" {
+			existing[iface] = true
+		}
+	}
+
+	out := []map[string]interface{}{}
+	for _, it := range system.GetInterfaces() {
+		if skipWANIface(it.Name) {
+			continue
+		}
+		raw, _ := s.store.Get(wanAccessSection, it.Name)
+		if raw == "" {
+			continue
+		}
+		spec := s.wanAccessSpec(it.Name)
+		st := wanaccess.StatusOf(it.Name)
+		if spec.Type != wanaccess.TypePPPoE {
+			st.Running = it.IP != ""
+			st.IP = it.IP
+		}
+		out = append(out, map[string]interface{}{
+			"name":      it.Name,
+			"interface": it.Name,
+			"gateway":   st.Peer,
+			"type":      string(spec.Type),
+			"alive":     st.Running,
+			"ip":        st.IP,
+			"in_use":    existing[it.Name],
+		})
+	}
+	writeJSON(w, 200, map[string]interface{}{"candidates": out})
 }
 
 // handleSetWANLinks persists the submitted WAN links and returns their

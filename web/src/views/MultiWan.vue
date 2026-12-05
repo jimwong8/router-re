@@ -2,6 +2,30 @@
   <div>
     <el-card shadow="never">
       <template #header>多 WAN 负载均衡配置</template>
+      <!-- 从「WAN 接入 / 拨号」直接导入。这些接口和网关系统已经知道了，
+           再让用户手抄一遍既容易错，也让"已拨上的线路"在这里看着不存在。 -->
+      <el-alert
+        v-if="importable.length"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom:14px"
+      >
+        <template #title>
+          检测到 {{ importable.length }} 条已配置的 WAN 接入，可以直接加入多线路
+        </template>
+        <div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:8px">
+          <el-button
+            v-for="c in importable"
+            :key="c.interface"
+            size="small"
+            @click="importCandidate(c)"
+          >
+            + {{ c.name }}（{{ typeText(c.type) }}{{ c.gateway ? '，网关 ' + c.gateway : '' }}）
+          </el-button>
+        </div>
+      </el-alert>
+
       <el-form inline @submit.prevent>
         <el-form-item label="名称">
           <el-input v-model="newLink.name" placeholder="如 WAN1" />
@@ -52,18 +76,29 @@
       <el-table v-if="health.length" :data="health" border style="width:100%">
         <el-table-column prop="name" label="WAN名" width="120" />
         <el-table-column prop="interface" label="接口" width="120" />
-        <el-table-column label="在线" width="100">
+        <el-table-column label="在线" width="90">
           <template #default="{ row }">
-            <el-tag :type="row.alive ? 'success' : 'danger'">{{ row.alive ? '在线' : '离线' }}</el-tag>
+            <!-- 用 effect="dark"：浅色 tag（浅绿底 + 绿字）在浅色卡片上
+                 对比度太低，小字容易糊成一片。实色底白字更醒目。 -->
+            <el-tag :type="row.alive ? 'success' : 'danger'" size="small" effect="dark">
+              {{ row.alive ? '在线' : '离线' }}
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="latency_ms" label="延迟(ms)" width="110" />
-        <el-table-column prop="loss_pct" label="丢包(%)" width="110">
-          <template #default="{ row }">{{ (row.loss_pct ?? 0).toFixed(1) }}</template>
-        </el-table-column>
-        <el-table-column label="检查时间">
+        <!-- 链路可用性取自「监控中心 → 链路检测」的迟滞状态机，
+             比临时 ping 三个包可靠：它是持续探测 + 失败/恢复阈值。 -->
+        <el-table-column label="链路检测" width="130">
           <template #default="{ row }">
-            {{ new Date((row.checked_at || 0) * 1000).toLocaleString() }}
+            <span v-if="row.link_total" :class="row.link_up ? 'ok-text' : 'bad-text'">
+              {{ row.link_up }}/{{ row.link_total }} 目标在线
+            </span>
+            <span v-else class="muted">未配置</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近检测">
+          <template #default="{ row }">
+            <span v-if="row.checked_at">{{ formatTime(row.checked_at) }}</span>
+            <span v-else class="muted">未检测</span>
           </template>
         </el-table-column>
       </el-table>
@@ -194,6 +229,35 @@ interface WanLink {
 
 const newLink = ref<WanLink>({ name: '', interface: '', gateway: '', weight: 1 });
 const links = ref<WanLink[]>([]);
+
+// ---- 从「WAN 接入 / 拨号」导入 ----
+// 这些接口和网关系统已经知道（wanaccess 里有配置、StatusOf 能拿到对端），
+// 再让用户手抄一遍既容易抄错，也让"已经拨上的线路"在这页看着不存在。
+const candidates = ref<any[]>([]);
+const importable = computed(() =>
+  candidates.value.filter((c: any) => !c.in_use && !links.value.some((l: any) => l.interface === c.interface))
+);
+
+function typeText(t: string) {
+  return t === 'pppoe' ? 'PPPoE' : t === 'static' ? '静态' : 'DHCP';
+}
+
+function importCandidate(c: any) {
+  links.value.push({
+    name: c.name,
+    interface: c.interface,
+    gateway: c.gateway || '',
+    weight: 1,
+  });
+  ElMessage.success('已加入列表，记得点「提交」');
+}
+
+async function loadCandidates() {
+  try {
+    const res = await api.get('/api/v1/wan/links/candidates');
+    candidates.value = res.data?.candidates || [];
+  } catch { /* 候选拿不到不影响手动添加 */ }
+}
 const tcOutput = ref<string[]>([]);
 const submitting = ref(false);
 const health = ref<any[]>([]);
@@ -270,11 +334,39 @@ async function submit() {
   }
 }
 
+// 健康表 = 接口实时状态 + 链路检测结论。
+//
+// 原来这里调 /api/v1/wan/status，那个接口返回的是"临时 ping 三个包"的结果，
+// 而且它读的是老的 wan section——WAN 接入页配好的线路在这页永远是空的。
+// 现在拼两个真实数据源：谁能用（链路检测），和接口本身连没连上。
 async function loadHealth() {
   checking.value = true;
   try {
-    const res = await api.get('/api/v1/wan/status');
-    health.value = res.data?.status || [];
+    const [acc, lc] = await Promise.all([
+      api.get('/api/v1/wan/access/list'),
+      api.get('/api/v1/linkcheck/targets').catch(() => ({ data: { targets: [], states: {} } })),
+    ]);
+    const targets = lc.data?.targets || [];
+    const states = lc.data?.states || {};
+
+    health.value = (acc.data?.interfaces || []).map((r: any) => {
+      const mine = targets.filter((t: any) => t.iface === r.iface && t.enabled);
+      let up = 0, latest = 0;
+      for (const t of mine) {
+        const st = states[t.id];
+        if (!st) continue;
+        if (st.up) up++;
+        if (st.last_change > latest) latest = st.last_change;
+      }
+      return {
+        name: r.iface,
+        interface: r.iface,
+        alive: !!(r.status && r.status.running),
+        link_up: up,
+        link_total: mine.length,
+        checked_at: latest,
+      };
+    });
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
   } finally {
@@ -399,10 +491,17 @@ onMounted(() => {
   load();
   loadHealth();
   loadMultiWan();
+  loadCandidates();
 });
 </script>
 
 <style scoped>
+.ok-text { color: #67c23a; }
+.bad-text { color: #f56c6c; }
+.muted {
+  color: #b0b4bb;
+}
+
 .cmd-output {
   background: #1e1e1e;
   color: #d4d4d4;
