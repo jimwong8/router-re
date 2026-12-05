@@ -126,6 +126,10 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("/", s.handleConsole)
 	mux.HandleFunc("POST /cloud/v1/login", s.handleLogin)
 	mux.HandleFunc("POST /cloud/v1/change-password", s.authed(s.handleChangePassword))
+	// 退出设备代理：proxy_device 是 HttpOnly，前端 JS 删不掉，
+	// 只能由服务端下发过期 cookie。直接跳 "/" 会被这份 cookie 又代理回设备，
+	// 看起来就像按钮没反应。
+	mux.HandleFunc("GET /cloud/v1/exit-proxy", s.handleExitProxy)
 	mux.HandleFunc("GET /cloud/v1/overview", s.authed(s.handleOverview))
 	mux.HandleFunc("GET /cloud/v1/devices", s.authed(s.handleDevices))
 	mux.HandleFunc("DELETE /cloud/v1/devices/{id}", s.authed(s.handleDeleteDevice))
@@ -671,6 +675,48 @@ func (s *Service) handleExec(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleExitProxy 清掉设备代理 cookie 并回到中心首页。
+// 不做任何鉴权：它只清除一个 cookie，没有可保护的信息。
+func (s *Service) handleExitProxy(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "proxy_device",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+// injectUIBackLink 在设备页 HTML 里补一个"返回管理中心"的入口。
+// 单独成函数是为了能直接对它做断言，不必起一整条隧道。
+func injectUIBackLink(html, proxyBase string) string {
+	snippet := `<script>(function(){
+  var P="` + proxyBase + `";
+  function mountBack(){
+    if (document.getElementById("rr-cloud-back")) return;
+    if (!document.body) return;
+    var a=document.createElement("a");
+    a.id="rr-cloud-back";
+    a.textContent="返回管理中心";
+    a.setAttribute("data-proxy-base",P);
+    a.style.cssText="position:fixed;left:20px;bottom:20px;z-index:2000;display:inline-flex;align-items:center;gap:6px;padding:9px 16px;border-radius:999px;background:#2563eb;color:#fff;font-size:13px;font-weight:500;text-decoration:none;cursor:pointer;box-shadow:0 6px 18px rgba(37,99,235,.35)";
+    // 走服务端：proxy_device 是 HttpOnly，JS 写 document.cookie 不会删掉它，
+    // 直接跳 "/" 会被代理回这台设备，表现为"点了没反应"。
+    a.href="/cloud/v1/exit-proxy";
+    document.body.appendChild(a);
+  }
+  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded", mountBack);
+  else mountBack();
+  setInterval(mountBack, 2000);
+})();</script>`
+	if i := strings.LastIndex(html, "</body>"); i >= 0 {
+		return html[:i] + snippet + html[i:]
+	}
+	return html + snippet
+}
+
 func (s *Service) handleDeviceUI(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -759,6 +805,18 @@ func (s *Service) handleDeviceUI(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
+	// 令牌已经落进 HttpOnly cookie，就别再让它留在地址栏：
+	// URL 会进浏览器历史、Referer 和服务端访问日志，而这个令牌等于整台设备的控制权。
+	if r.URL.Query().Get("token") != "" {
+		q := r.URL.Query()
+		q.Del("token")
+		target := r.URL.Path
+		if enc := q.Encode(); enc != "" {
+			target += "?" + enc
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
 	// 通过隧道获取设备响应
 	res, err := s.hub.Call(id, Frame{Type: "exec", Method: r.Method, Path: devPath, Body: reqBody, Proxy: true}, s.cfg.ExecTimeout)
 	if err != nil {
@@ -807,6 +865,8 @@ func (s *Service) handleDeviceUI(w http.ResponseWriter, r *http.Request) {
 		// 重写 /assets/ 为代理路径
 		html = strings.ReplaceAll(html, `href="/assets/`, `href="`+proxyBase+`/assets/`)
 		html = strings.ReplaceAll(html, `src="/assets/`, `src="`+proxyBase+`/assets/`)
+		// 独立注入：即使将来 proxyScript 被改动或被移除，返回入口也还在
+		html = injectUIBackLink(html, proxyBase)
 		// 注入 <base> 标签和 fetch/XHR 拦截脚本
 		baseTag := `<base href="` + proxyBase + `/">`
 		proxyScript := `<script>
@@ -839,6 +899,7 @@ func (s *Service) handleDeviceUI(w http.ResponseWriter, r *http.Request) {
     if(typeof url==="string" && url.startsWith("/api/")){url=P+url; console.log("XHR rewritten:", url);}
     return origOpen.call(this,method,url,async,user,pass);
   }, writable: false, configurable: false});
+
 })();
 </script>`
 		if strings.Contains(html, "<head>") {
