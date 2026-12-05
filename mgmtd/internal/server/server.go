@@ -222,6 +222,15 @@ func newConfigStore() (config.Store, error) {
 }
 
 func New(cfg Config) *Server {
+	// 把管理端口告诉 firewall 校验层：它能据此挡住"默认拒绝一切入站"
+	// 这种会把网页管理界面一起挡掉的规则。cfg.Addr 形如 ":9090" 或
+	// "0.0.0.0:9090"，取最后一段数字。
+	if _, portStr, ok := strings.Cut(cfg.Addr, ":"); ok {
+		if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+			firewall.MgmtPort = p
+		}
+	}
+
 	taskStorePath := "/tmp/router-re-tasks.json"
 	if v := os.Getenv("MGM_TASK_STORE"); v != "" {
 		taskStorePath = v
@@ -973,8 +982,13 @@ func (s *Server) handleSetDHCPConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(10009, "dhcp validation failed", err.Error()))
 		return
 	}
-	// 真实执行：通过 Applier 写入 dnsmasq 配置并重载
-	if applyErr := s.dhcpApplier.Apply(cfg.DHCPConfig); applyErr != nil {
+	// 真实执行：走 ApplyServer 而不是 Apply。
+	//
+	// 差别不只是"多几个字段"：Apply(DHCPConfig) 只渲染内嵌的 DHCPConfig，
+	// 不含 domain 和 dhcp-host（静态租约），而两个入口写的是同一个文件
+	// /etc/dnsmasq.d/router-re.conf。用旧路径保存一次，/dhcp/server 里
+	// 配好的静态租约就被整份覆盖没了——用户看到"保存成功"，绑定却消失。
+	if applyErr := s.dhcpApplier.ApplyServer(cfg); applyErr != nil {
 		s.logAudit(r, "dhcp.config.set", cfg.Interface, "fail", "apply: "+applyErr.Error())
 		writeJSON(w, 500, errBody(10009, "dhcp apply failed", applyErr.Error()))
 		return
@@ -2583,7 +2597,7 @@ func (s *Server) handlePortalAuthorize(w http.ResponseWriter, r *http.Request) {
 	authorized := s.portalMgr.Authorized(time.Now())
 	port := s.portalPort()
 	nftText := portal.RenderNft(authorized, port)
-	if err := portal.Apply(execx.DefaultRunner{}, authorized, port); err != nil {
+	if err := s.applyPortalRules(authorized); err != nil {
 		// Apply failure still returns the client; the frontend shows the nft
 		// error via the returned applied=false flag.
 		writeJSON(w, 200, map[string]interface{}{
@@ -2622,7 +2636,7 @@ func (s *Server) handlePortalRevoke(w http.ResponseWriter, r *http.Request) {
 	// 授权表里删掉了、API 回 revoked:true，但如果 nft 没应用成功，
 	// 那个设备还能继续上网——用户以为踢掉了，其实没有。
 	if revoked {
-		if err := portal.Apply(execx.DefaultRunner{}, authorized, port); err != nil {
+		if err := s.applyPortalRules(authorized); err != nil {
 			writeJSON(w, 200, map[string]interface{}{
 				"revoked": true,
 				"applied": false,
@@ -4621,9 +4635,36 @@ func (s *Server) handleSetDHCPv6(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(10014, "invalid dhcp v6 config", err.Error()))
 		return
 	}
-	b, _ := json.Marshal(cfg)
+
+	// 只覆盖 v6 相关字段，其余保留当前值。
+	//
+	// 原来是把请求体整份 Marshal 进 store。DHCPv6 页面只会提交
+	// v6_range_start/v6_range_end/v6_prefix_len/enable_ra 四个字段，
+	// 整份覆盖会把 v4 的地址池、网关、静态租约全部清零并持久化——
+	// 用户在 v6 页点一次保存，v4 的 DHCP 就废了。
+	cur, _ := s.loadDHCPServerConfig()
+	cur.V6RangeStart = cfg.V6RangeStart
+	cur.V6RangeEnd = cfg.V6RangeEnd
+	cur.V6PrefixLen = cfg.V6PrefixLen
+	cur.EnableRA = cfg.EnableRA
+
+	// 真正下发。原来这里只有 store.Set + applied:true，从未调用 Apply——
+	// 界面显示"已应用"，而 RenderDnsmasq 的 enable-ra 和 v6 dhcp-range
+	// 一行都没写进文件，v6 客户端自然拿不到地址。
+	if applyErr := s.dhcpApplier.ApplyServer(cur); applyErr != nil {
+		s.logAudit(r, "dhcp.v6.set", "", "fail", "apply: "+applyErr.Error())
+		writeJSON(w, 500, map[string]interface{}{
+			"applied": false,
+			"error":   applyErr.Error(),
+			"config":  cur,
+		})
+		return
+	}
+
+	b, _ := json.Marshal(cur)
 	s.store.Set("dhcp", dhcpServerStoreKey, string(b))
-	writeJSON(w, 200, map[string]interface{}{"config": cfg, "applied": true})
+	s.logAudit(r, "dhcp.v6.set", "", "ok", "")
+	writeJSON(w, 200, map[string]interface{}{"config": cur, "applied": true})
 }
 
 // handleGetDHCPStatus 查询 dnsmasq 运行状态。

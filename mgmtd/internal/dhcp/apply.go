@@ -36,49 +36,71 @@ func NewApplier() *Applier {
 }
 
 // Apply 将 DHCPConfig 渲染为 dnsmasq 配置并写入 ConfPath，
-// 然后尝试重载 dnsmasq（逐步尝试：systemctl → init.d → kill -HUP 通过 PID 文件），
-// 任一成功即返回 nil，全部失败则返回带 stderr 的错误。
+// 然后尝试重载 dnsmasq。
+//
+// Deprecated: 用 ApplyServer。这个路径只渲染 DHCPConfig，不含 domain 和
+// 静态租约，而它写的正是 /etc/dnsmasq.d/router-re.conf——和 ApplyServer
+// 同一个文件。用它保存一次，另一个入口配好的静态租约就被整份覆盖没了。
+// 保留它只是为了不破坏已有调用方，内部已经转调 ApplyServer。
 func (a *Applier) Apply(cfg DHCPConfig) error {
-	content := RenderDnsmasq(Config{DHCPConfig: cfg})
+	return a.ApplyServer(ServerConfig{DHCPConfig: cfg, Enabled: true})
+}
+
+// ApplyServer 把完整的 ServerConfig（含 domain、静态租约、v6、RA）
+// 渲染成 dnsmasq 配置并重启服务。
+//
+// 用 restart 而不是 reload：dnsmasq 的 dhcp-range 变更在 SIGHUP 下不保证
+// 生效，只换文件不换运行态，会出现"保存成功但新地址池不生效"。iKuai 的
+// dhcp_server.sh 也是 restart。
+func (a *Applier) ApplyServer(cfg ServerConfig) error {
+	content := cfg.RenderDnsmasq()
 	dir := filepath.Dir(a.ConfPath)
 	if dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0755)
 	}
-	if err := os.WriteFile(a.ConfPath, []byte(content), 0644); err != nil {
-		return fmt.Errorf("write dnsmasq config %s: %w", a.ConfPath, err)
+
+	// 写之前先留一份旧的：重启失败要能退回去，否则坏配置留在磁盘上，
+	// 下次开机 dnsmasq 直接带着它起不来。
+	old, hadOld := []byte(nil), false
+	if b, err := os.ReadFile(a.ConfPath); err == nil {
+		old, hadOld = b, true
 	}
 
-	// 重载 dnsmasq：依次尝试三种方法。
-	errReload := a.reloadDnsmasq()
-	if errReload == nil {
-		return nil
+	if err := os.WriteFile(a.ConfPath, []byte(content), 0644); err != nil {
+		return fmt.Errorf("写 dnsmasq 配置 %s 失败: %w", a.ConfPath, err)
 	}
-	return fmt.Errorf("dnsmasq reload failed after 3 methods: %w", errReload)
+
+	if err := a.restartDnsmasq(); err != nil {
+		// 回滚：有旧内容就写回，没有就删掉这个新文件
+		if hadOld {
+			if werr := os.WriteFile(a.ConfPath, old, 0644); werr != nil {
+				return fmt.Errorf("dnsmasq 重启失败且回滚失败（配置可能已损坏）: 重启=%v 回滚=%v", err, werr)
+			}
+			return fmt.Errorf("dnsmasq 重启失败，已恢复上一版配置: %w", err)
+		}
+		_ = os.Remove(a.ConfPath)
+		return fmt.Errorf("dnsmasq 重启失败（该配置此前不存在，已删除）: %w", err)
+	}
+	return nil
 }
 
-func (a *Applier) reloadDnsmasq() error {
-	// 方法 1: systemctl reload dnsmasq
-	if _, e := a.R.Run("systemctl", "reload", "dnsmasq"); e == nil {
+// restartDnsmasq 重启 dnsmasq，并把两条路径的真实错误都带出来。
+//
+// 不用 reload：dhcp-range 的变更在 SIGHUP 下不保证生效。
+// 失败时不再"重跑一遍"——原实现把所有方法试完后又跑一遍 systemctl 和
+// init.d，返回的错误来自第二轮，第一轮的真实原因被覆盖，而且一次失败
+// 要等四次超时。
+func (a *Applier) restartDnsmasq() error {
+	sysOut, sysErr := a.R.Run("systemctl", "restart", "dnsmasq")
+	if sysErr == nil {
 		return nil
 	}
-	// 方法 2: /etc/init.d/dnsmasq reload
-	if _, e := a.R.Run("/etc/init.d/dnsmasq", "reload"); e == nil {
+	initOut, initErr := a.R.Run("/etc/init.d/dnsmasq", "restart")
+	if initErr == nil {
 		return nil
 	}
-	// 方法 3: 通过 /var/run/dnsmasq.pid 读 PID，用 kill -HUP 发信号（只用明确 PID，不匹配进程名）
-	pidData, e := os.ReadFile("/var/run/dnsmasq.pid")
-	if e == nil {
-		pidStr := strings.TrimSpace(string(pidData))
-		if pidStr != "" {
-			if _, e := a.R.Run("kill", "-HUP", pidStr); e == nil {
-				return nil
-			}
-		}
-	}
-	// 所有方法失败：合并错误信息
-	_, e1 := a.R.Run("systemctl", "reload", "dnsmasq")
-	_, e2 := a.R.Run("/etc/init.d/dnsmasq", "reload")
-	return fmt.Errorf("systemctl: %v; init.d: %v; kill -HUP pid: %v", e1, e2, e)
+	return fmt.Errorf("systemctl restart: %v (%s); init.d restart: %v (%s)",
+		sysErr, strings.TrimSpace(sysOut), initErr, strings.TrimSpace(initOut))
 }
 
 // parseLeases 解析 dnsmasq 租约文件内容（每行 5 字段：expiry mac ip hostname clientid）。

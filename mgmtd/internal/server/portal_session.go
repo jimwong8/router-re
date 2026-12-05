@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jimwong/router-re/mgmtd/internal/execx"
 	"github.com/jimwong/router-re/mgmtd/internal/portal"
 )
 
@@ -61,7 +60,7 @@ func (s *Server) handlePortalLogout(w http.ResponseWriter, r *http.Request) {
 		//
 		// 失败必须上报：这里原来是 `_ = portal.Apply(...)`，用户点了"下线"，
 		// 接口回 revoked:N 看着成功，但那个设备其实还在通。
-		if err := portal.Apply(execx.DefaultRunner{}, remaining, s.portalPort()); err != nil {
+		if err := s.applyPortalRules(remaining); err != nil {
 			applied = false
 			applyErr = err.Error()
 			log.Printf("portal: 撤销 %d 个客户端后应用 nft 失败: %v", revoked, err)

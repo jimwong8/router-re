@@ -83,8 +83,13 @@ func RenderTable(t []Trigger) string {
 	}
 
 	// 动态集合：按 (ip saddr, 触发端口) 记录，超时自动过期。
+	//
+	// 表名必须是 router_trigger，不能用 firewall 的 router：nft 的 table
+	// 声明是"追加"语义而不是"创建空表"，两个模块共用 inet router 的话，
+	// firewall 每次 apply 都会 `nft delete table inet router`，把这里的
+	// trigger 链顺手删掉——端口触发静默失效，而且没有任何报错。
 	var b strings.Builder
-	b.WriteString("table inet router {\n")
+	b.WriteString("table inet router_trigger {\n")
 	b.WriteString("  set @triggered {\n")
 	b.WriteString("    type ipv4_addr . inet_service\n")
 	b.WriteString("    timeout 60s\n")

@@ -47,37 +47,23 @@ type Config struct {
 //   - dhcp-range=<start>,<end>,<netmask>,<leasetime>：地址池
 //   - dhcp-option=3,<gateway>：网关
 //   - dhcp-option=6,<dns1>,<dns2>,...：DNS
+// RenderDnsmasq 是包级入口，等价于 Config 转 ServerConfig 后渲染。
+//
+// 保留它是因为 Config 和 ServerConfig 字段几乎相同，而历史调用方用 Config。
+// 但**必须只保留一条渲染路径**：两个渲染器分别写 /etc/dnsmasq.d/router-re.conf
+// 时，各自缺对方的字段，存一次就把对方配好的东西清掉（domain、dhcp-host）。
+// 所以这里直接转调 ServerConfig.RenderDnsmasq，不再维护第二份实现。
 func RenderDnsmasq(cfg Config) string {
-	var b strings.Builder
-
-	if cfg.Interface != "" {
-		b.WriteString("bind-interfaces\n")
-		b.WriteString("interface=" + cfg.Interface + "\n")
-	}
-
-	// dhcp-range 需要显式的起始与结束地址。
-	if cfg.RangeStart != "" && cfg.RangeEnd != "" {
-		b.WriteString("dhcp-range=" + cfg.RangeStart + "," + cfg.RangeEnd)
-		if cfg.Netmask != "" {
-			b.WriteString("," + cfg.Netmask)
-		}
-		if cfg.LeaseTime != "" {
-			b.WriteString("," + cfg.LeaseTime)
-		}
-		b.WriteString("\n")
-	}
-
-	// 网关,dhcp-option=3
-	if cfg.Gateway != "" {
-		b.WriteString(fmt.Sprintf("dhcp-option=3,%s\n", cfg.Gateway))
-	}
-
-	// DNS,dhcp-option=6。值用逗号分隔成一行;没有 DNS 时不输出。
-	if len(cfg.DNS) > 0 {
-		b.WriteString("dhcp-option=6," + strings.Join(cfg.DNS, ",") + "\n")
-	}
-
-	return b.String()
+	return ServerConfig{
+		DHCPConfig:   cfg.DHCPConfig,
+		Domain:       cfg.Domain,
+		StaticLeases: cfg.StaticLeases,
+		Enabled:      cfg.Enabled,
+		V6RangeStart: cfg.V6RangeStart,
+		V6RangeEnd:   cfg.V6RangeEnd,
+		V6PrefixLen:  cfg.V6PrefixLen,
+		EnableRA:     cfg.EnableRA,
+	}.RenderDnsmasq()
 }
 
 // leaseTimeRe 校验租约时间格式：纯数字 + 单位 (s/m/h/d)，如 12h、30m、1d。

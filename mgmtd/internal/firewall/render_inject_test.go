@@ -69,12 +69,54 @@ func TestValidateRejectsMalformedFields(t *testing.T) {
 func TestValidateFieldsAcceptsLegit(t *testing.T) {
 	ok := []Rule{
 		{Chain: "forward", Src: "192.168.0.0/16", Dst: "8.8.8.8", Proto: "tcp", DPort: "443", Action: "accept"},
+		// 带匹配条件的 input drop 是正常用法，只拒 ICMP
 		{Chain: "input", Proto: "icmp", Action: "drop"},
-		{Chain: "my_chain", Proto: "udp", DPort: "1-65535", Action: "return"},
+		// 先放行管理口、再默认拒绝，这是正确写法
+		{Chain: "input", Proto: "tcp", DPort: "22", Action: "accept"},
+		{Chain: "input", Action: "drop"},
+		// 空 chain 默认归 forward
 		{Proto: "tcp", DPort: "22", Action: "reject"},
 	}
 	if err := validateFields(ok); err != nil {
 		t.Fatalf("合法规则被误拒: %v", err)
+	}
+}
+
+// 自定义链目前没有 jump 支持，链里的规则永远匹配不到流量。
+// 与其静默失效（用户以为配上了），不如在校验时明确拒绝。
+func TestValidateFieldsRejectsCustomChain(t *testing.T) {
+	err := validateFields([]Rule{{Chain: "my_chain", Proto: "udp", DPort: "53", Action: "return"}})
+	if err == nil {
+		t.Fatal("自定义链应被拒绝")
+	}
+	if !strings.Contains(err.Error(), "未知链") {
+		t.Errorf("错误信息应说明是未知链: %v", err)
+	}
+}
+
+// 裸 drop（无任何匹配条件）会切断管理通道，必须要求先有 input accept。
+func TestValidateFieldsRejectsBareInputDrop(t *testing.T) {
+	// 没有前置 accept → 拒绝
+	err := validateFields([]Rule{{Chain: "input", Action: "drop"}})
+	if err == nil {
+		t.Fatal("无豁免的裸 input drop 应被拒绝")
+	}
+	if !strings.Contains(err.Error(), "管理通道") {
+		t.Errorf("错误信息应说明会切断管理通道: %v", err)
+	}
+
+	// accept 排在 drop 之后 → 仍然拒绝（nft 顺序匹配，来不及）
+	err = validateFields([]Rule{
+		{Chain: "input", Action: "drop"},
+		{Chain: "input", Proto: "tcp", DPort: "22", Action: "accept"},
+	})
+	if err == nil {
+		t.Fatal("accept 排在 drop 之后应仍然被拒绝")
+	}
+
+	// 带匹配条件的 drop 不受限制
+	if err := validateFields([]Rule{{Chain: "input", DPort: "23", Action: "drop"}}); err != nil {
+		t.Errorf("带 dport 条件的 drop 不该被拒: %v", err)
 	}
 }
 

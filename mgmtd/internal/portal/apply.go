@@ -100,3 +100,24 @@ func Apply(r execx.Runner, clients []Client, portalPort int) error {
 func renderNftTransaction(clients []Client, portalPort int) string {
 	return "table inet portal\ndelete table inet portal\n" + RenderNft(clients, portalPort)
 }
+
+// Remove 卸载认证页的 nft 表。
+//
+// 用途：portal 关闭时调用。RenderNft 的 forward 链末尾是无条件 drop，
+// 所以只要这张表还在，未列入白名单的 LAN 客户端就发不出任何包。关闭
+// portal 而不摘表，等于把整个局域网锁死——而且没有 portal 服务在跑，
+// 用户连认证页都打不开，只能进控制台救。
+//
+// 表不存在时不算错误：这正是"本来就没装"的正常状态。
+func Remove(r execx.Runner) error {
+	ip, err := execx.Lookup("nft")
+	if err != nil {
+		return fmt.Errorf("nft command not found: %w", err)
+	}
+	// 先声明再删除，避免表不存在时整条命令失败（与 apply 同理）。
+	_, err = r.RunWithInput("table inet portal\ndelete table inet portal\n", ip, "-f", "-")
+	if err != nil {
+		return fmt.Errorf("nft remove failed: %w", err)
+	}
+	return nil
+}
