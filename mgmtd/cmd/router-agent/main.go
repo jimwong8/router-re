@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,14 +25,26 @@ func main() {
 		local     = flag.String("local", "http://127.0.0.1:8080", "本机 mgmtd 地址")
 		user      = flag.String("local-user", envOr("MGM_ADMIN_USER", "admin"), "本机 mgmtd 账号")
 		name      = flag.String("name", "", "设备显示名（默认取 hostname）")
-		localPass = flag.String("local-pass", envOr("MGM_ADMIN_PASSWORD", "admin123"), "本机 mgmtd 密码")
+		// 不要在这里写默认口令：命令行参数会出现在 ps aux 里，
+		// 任何本机用户都能读到超管密码。密码只从环境变量或受限文件来。
+		localPass = flag.String("local-pass", os.Getenv("MGM_ADMIN_PASSWORD"), "本机 mgmtd 密码（优先用 MGM_ADMIN_PASSWORD）")
+		passFile  = flag.String("local-pass-file", "", "从文件读取 mgmtd 密码（权限应为 0600）")
 		model     = flag.String("model", "router-re", "设备型号")
 		version   = flag.String("version", "", "固件版本（可选）")
 	)
 	flag.Parse()
 
+	// 文件优先于环境变量：文件可以单独 chmod 600，而环境变量在
+	// /proc/<pid>/environ 里同用户可读，留一个更紧的口子。
+	if *passFile != "" {
+		if b, err := os.ReadFile(*passFile); err == nil {
+			*localPass = strings.TrimSpace(string(b))
+		} else {
+			log.Fatalf("读取密码文件失败: %v", err)
+		}
+	}
 	if *localPass == "" {
-		log.Fatal("必须设置 MGM_ADMIN_PASSWORD（本机 mgmtd 的密码，仅本地使用）")
+		log.Fatal("必须设置本机 mgmtd 密码：MGM_ADMIN_PASSWORD 环境变量或 --local-pass-file（仅本地使用，不会发给云端）")
 	}
 	if *name == "" {
 		h, err := os.Hostname()

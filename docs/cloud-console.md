@@ -107,7 +107,16 @@ python3 ~/.hermes/skills/devops/remote-execution/scripts/chunk_push.py \
 
 **进入管理提示 401**
 不是登录过期，是终端侧拒绝了 agent 的凭据——通常是有人在设备上改了管理员密码。
-去终端检查 `router-agent` 的 `-local-pass` 与当前密码是否一致。
+密码现在放在 `/etc/router-re/agent.env`（0600），由 systemd `EnvironmentFile`
+注入；**不要再写回 `-local-pass` 命令行**，那会让口令出现在 `ps aux` 里被任何
+本机用户读到。改完 mgmtd 密码后跑 `scripts/harden-mgmtd-password.sh` 会同步该文件。
+
+**设备出厂默认口令**
+mgmtd 的内置默认是 `admin/admin123`。部署新设备后立刻执行
+`scripts/harden-mgmtd-password.sh`：它生成 24 位随机口令写入
+`/root/.mgmtd-admin-password`（0600）、调 `/api/v1/auth/password` 换掉旧口令、
+再把新口令同步进 agent 的 env 并重启 agent。脚本幂等，重复跑不会把口令改乱。
+未设置 `MGM_ADMIN_PASSWORD` 时 mgmtd 启动日志会打一条 SECURITY NOTICE。
 
 **设备列表里版本是 dev**
 该终端是本地构建、没有注入版本号。构建时用

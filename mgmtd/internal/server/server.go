@@ -223,7 +223,15 @@ func New(cfg Config) *Server {
 	}
 	if cfg.AdminPassword == "" {
 		// Development default. Production must set MGM_ADMIN_PASSWORD.
+		//
+		// 这里只警告、不改值：升级后把口令换掉会把正在用的设备和管理脚本
+		// 一起锁在门外，而运维手上没有新口令。部署脚本负责主动改密
+		// （scripts/harden-mgmtd-password.sh），这里只保证默认值一旦被用上
+		// 就一定会出现在日志里，不会悄悄跑在生产上。
 		cfg.AdminPassword = "admin123"
+		log.Printf("SECURITY NOTICE: 未通过 MGM_ADMIN_PASSWORD 指定管理员口令，内置默认值为 admin123。" +
+			"若已通过界面或 scripts/harden-mgmtd-password.sh 改过密码，此提示可忽略；" +
+			"否则任何能读到 ps/unit 文件的人都能登录本机 mgmtd。")
 	}
 	store, storeErr := newConfigStore()
 	if store == nil {
