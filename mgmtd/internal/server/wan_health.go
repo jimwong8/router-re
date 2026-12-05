@@ -81,21 +81,33 @@ func (s *Server) tickLinkScheduler() {
 			continue
 		}
 
-		args, err := linkcheck.ProbeArgs(tgt)
-		if err != nil {
-			log.Printf("linkcheck: 目标 %s(%s) 参数不合法: %v", tgt.Name, tgt.ID, err)
-			s.health.mu.Lock()
-			s.health.nextDue[tgt.ID] = now.Add(time.Duration(tgt.Interval) * time.Second)
-			s.health.mu.Unlock()
-			continue
-		}
-		cmdName := probeCommand(tgt.Kind)
-		if cmdName == "" {
-			continue
-		}
+		// 把探测绑定到这条 WAN 自己的地址。
+		//
+		// 不绑的话，多 WAN 时所有探测都走默认路由，其它线路断了也测不出来
+		// ——探测打到默认线上当然通。单 WAN 时靠默认路由碰巧是对的，
+		// 这正是这个 bug 一直没暴露的原因。
+		//
+		// 源地址必须用拨号拿到的 IP，不能用配置里的接口名：PPPoE 场景
+		// `ping -I net1` 不通，包要从 ppp0 出去（实测 net1 3/3 失败）。
+		var ok bool
+		var reason string
 
-		out, runErr := (execx.DefaultRunner{}).Run(cmdName, args...)
-		ok, reason := linkcheck.ParseProbeOK(tgt, out, runErr)
+		st := wanaccess.StatusOf(tgt.Iface)
+		if !st.Running {
+			// 没拨上号就没有源地址，直接判失败。
+			// 不能退回默认路由——那会拿别的线的好结果给这条线背书。
+			ok, reason = false, "接口 "+tgt.Iface+" 未运行"
+		} else {
+			args, err := linkcheck.ProbeArgsOn(tgt, st.IP)
+			cmdName := probeCommand(tgt.Kind)
+			if err != nil || cmdName == "" {
+				log.Printf("linkcheck: 目标 %s(%s) 参数不合法: %v", tgt.Name, tgt.ID, err)
+				ok, reason = false, "参数不合法"
+			} else {
+				out, runErr := (execx.DefaultRunner{}).Run(cmdName, args...)
+				ok, reason = linkcheck.ParseProbeOK(tgt, out, runErr)
+			}
+		}
 
 		prev := states[tgt.ID]
 		newState, _ := s.applyLinkCheckProbe(tgt.ID, ok, now.Unix(), tgt)

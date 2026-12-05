@@ -115,6 +115,29 @@ func (s *Server) handleSetLinkCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, errBody(10456, "save failed", err.Error()))
 		return
 	}
+
+	// 全量替换时，被移除的 target 的状态也要一起清。
+	//
+	// DELETE 接口会清，但这条 POST 路径不会——结果是从列表里删掉的 target
+	// 还挂在 /linkcheck/status 里，界面上显示一个已经不存在的目标
+	// （比如删掉 t-probe 后它仍然 up=false fail=46 地待着）。
+	s.linkcheckMu.Lock()
+	states := s.loadLinkCheckStates()
+	alive := make(map[string]bool, len(body.Targets))
+	for _, t := range body.Targets {
+		alive[t.ID] = true
+	}
+	pruned := false
+	for id := range states {
+		if !alive[id] {
+			delete(states, id)
+			pruned = true
+		}
+	}
+	if pruned {
+		_ = s.saveLinkCheckStates(states)
+	}
+	s.linkcheckMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"count":   len(body.Targets),
 		"targets": body.Targets,

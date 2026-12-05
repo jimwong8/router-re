@@ -112,14 +112,41 @@ func Step(st State, ok bool, now int64, t Target) (State, bool) {
 }
 
 // ProbeArgs 返回参数（不含命令名）。
+//
+// 不带源地址：走默认路由。单 WAN 够用，多 WAN 会探到错误的线路上，
+// 后台巡检请用 ProbeArgsOn。
 func ProbeArgs(t Target) ([]string, error) {
+	return ProbeArgsOn(t, "")
+}
+
+// ProbeArgsOn 返回参数，并把探测绑定到指定源地址。
+//
+// srcIP 必须是该 WAN 自己的地址（PPPoE 拨号后拿到的那个），不能用配置里的
+// 接口名：PPPoE 场景下 `ping -I net1` 是不通的——包要从 ppp0 出去，
+// net1 只是承载 PPPoE 帧的物理口。实测 net1 3/3 失败、ppp0 和源 IP 都 3/3 成功。
+//
+// srcIP 为空时退回默认路由（和 ProbeArgs 一样）。
+func ProbeArgsOn(t Target, srcIP string) ([]string, error) {
+	src := []string{}
+	if srcIP != "" {
+		src = []string{"-I", srcIP}
+	}
 	switch t.Kind {
 	case "icmp":
-		return []string{"-c", "1", "-W", strconv.Itoa(t.Timeout), t.Host}, nil
+		// -c 1 是有意的：单包快，抖动靠 fail_threshold 兜。
+		// -I 放在 -c 之前，ping 的参数顺序不影响语义，但这样一眼能看出
+		// 这是"从哪个地址发"。
+		return append(append(src, "-c", "1", "-W", strconv.Itoa(t.Timeout)), t.Host), nil
 	case "dns":
+		// nslookup 绑源地址要写服务器形式，这里保持原样；绑源对 dns 探测意义也小
 		return []string{t.Host}, nil
 	case "http":
-		return []string{"-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", strconv.Itoa(t.Timeout), t.URL}, nil
+		arg := []string{"-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", strconv.Itoa(t.Timeout)}
+		if srcIP != "" {
+			// curl 绑源地址是 --interface <ip>
+			arg = append(arg, "--interface", srcIP)
+		}
+		return append(arg, t.URL), nil
 	default:
 		return nil, fmt.Errorf("unknown kind %q", t.Kind)
 	}
