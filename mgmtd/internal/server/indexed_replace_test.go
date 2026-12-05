@@ -98,8 +98,13 @@ func TestSetFirewallRulesDropsStaleIndices(t *testing.T) {
 }
 
 // NAT 用的是同一套索引式存储，同一个 bug，一起钉死。
+//
+// 这个测试跑在没 root 的环境里，nft -f - 一定会失败（cache init 被拒），
+// 而失败时规则不落 store。所以整段用 natOKRunner（见 nat_apply_test.go）：
+// 它模拟下发成功并按渲染结果回读，把被测对象限定在索引清理上。
 func TestSetNATRulesDropsStaleIndices(t *testing.T) {
 	s := New(Config{Addr: ":8080", SecretKey: []byte("0123456789abcdef0123456789abcdef")})
+	s.aclApplier = &natOKRunner{}
 	token := loginToken(t, s)
 
 	post := func(rulesJSON string) {
@@ -110,6 +115,13 @@ func TestSetNATRulesDropsStaleIndices(t *testing.T) {
 		s.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("set nat failed: %d %s", rr.Code, rr.Body.String())
+		}
+		var body struct {
+			Applied bool `json:"applied"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &body)
+		if !body.Applied {
+			t.Fatalf("200 必须带 applied:true，实际 %s", rr.Body.String())
 		}
 	}
 	count := func() int {
@@ -127,12 +139,12 @@ func TestSetNATRulesDropsStaleIndices(t *testing.T) {
 		return len(body.Rules)
 	}
 
-	post(`{"rules":[{"type":"snat","interface":"wan","proto":"tcp","srcport":"","dstaddr":"","dstport":"","toport":""},
-	               {"type":"dnat","interface":"wan","proto":"tcp","srcport":"8080","dstaddr":"10.0.0.5","dstport":"80","toport":"80"}]}`)
+	post(`{"rules":[{"type":"masquerade","interface":"wan","proto":"tcp","src_port":"","dst_addr":"","dst_port":"","to_port":""},
+	               {"type":"portforward","interface":"wan","proto":"tcp","src_port":"8080","dst_addr":"10.0.0.5","dst_port":"80","to_port":"80"}]}`)
 	if n := count(); n != 2 {
 		t.Fatalf("写入 2 条后应读回 2 条，实际 %d", n)
 	}
-	post(`{"rules":[{"type":"snat","interface":"wan","proto":"tcp","srcport":"","dstaddr":"","dstport":"","toport":""}]}`)
+	post(`{"rules":[{"type":"masquerade","interface":"wan","proto":"tcp","src_port":"","dst_addr":"","dst_port":"","to_port":""}]}`)
 	if n := count(); n != 1 {
 		t.Fatalf("收敛到 1 条后应读回 1 条，实际 %d（幽灵 NAT 规则未清除）", n)
 	}

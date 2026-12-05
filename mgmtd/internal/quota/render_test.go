@@ -97,8 +97,8 @@ func TestRenderReport(t *testing.T) {
 		{ID: "p3", Name: "old", Target: "8.8.8.8", TargetType: TargetIP, MaxConns: 10, Enabled: false},
 	}
 	rep := RenderReport(ps)
-	if !strings.Contains(rep, "限速 50.00 Mbit/s") {
-		t.Fatalf("report 应含限速信息, got: %s", rep)
+	if !strings.Contains(rep, "限速 50.00 Mbit/s") || !strings.Contains(rep, "包/s") {
+		t.Fatalf("report 应含限速信息与实际生效的包速率（不能只写 Mbit/s 让人误以为是精确带宽）, got: %s", rep)
 	}
 	if !strings.Contains(rep, "DPI") {
 		t.Fatalf("report 对 app 类应说明依赖 DPI, got: %s", rep)

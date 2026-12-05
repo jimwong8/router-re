@@ -16,10 +16,13 @@
       <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
         title="按 WAN 线路分别指定 DNS 上游。绑定源接口（@interface）才会真正从该线路发出查询，只写上游 IP 时内核仍可能走主路由。" />
 
+      <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
+        title="全局默认上游（所有未命中下面规则的域名走哪里）在「DNS 服务」页的「上游 DNS 服务器」里配置，只配一处。本页只负责按线路、按域名分流。" />
+
       <el-table :data="lines" size="small" empty-text="还没有线路">
         <el-table-column label="线路名" width="150">
           <template #default="{ row }">
-            <el-input v-model="row.line" size="small" placeholder="wan1 / telecom" />
+            <el-input v-model="row.line" size="small" placeholder="wan1 / telecom" maxlength="32" />
           </template>
         </el-table-column>
         <el-table-column label="源接口" width="170">
@@ -34,7 +37,7 @@
         </el-table-column>
         <el-table-column label="限定域名" min-width="220">
           <template #default="{ row }">
-            <el-input v-model="row.domainsText" size="small" placeholder="留空=全局默认；如 corp.example.com" />
+            <el-input v-model="row.domainsText" size="small" placeholder="如 corp.example.com；带源接口时可留空" />
           </template>
         </el-table-column>
         <el-table-column label="启用" width="70">
@@ -49,10 +52,11 @@
         </el-table-column>
       </el-table>
 
-      <el-divider content-position="left">默认线路</el-divider>
-      <el-select v-model="defaultLine" clearable placeholder="不指定（各线路按域名/全局规则生效）" size="small" style="width:320px">
-        <el-option v-for="l in lines.filter((x) => x.line)" :key="l.line" :label="l.line" :value="l.line" />
-      </el-select>
+      <div class="hint">
+        每条线路至少要有「限定域名」或「源接口」之一：只有域名 → 这些域名走该线路；
+        只有源接口 → 该线路成为兜底（其余域名从这条线路查询）；两者都有 → 只这些域名走该线路。
+        两者都没有会变成第二条全局上游，保存时会被拒绝。
+      </div>
     </el-card>
 
     <el-card v-if="rendered" shadow="never" style="margin-top:16px">
@@ -71,7 +75,6 @@ type LineRow = { line: string; interface: string; serversText: string; domainsTe
 
 const lines = ref<LineRow[]>([]);
 const enabled = ref(false);
-const defaultLine = ref('');
 const rendered = ref('');
 const saving = ref(false);
 const applying = ref(false);
@@ -81,7 +84,7 @@ const splitList = (s: string) => s.split(/[,，\s]+/).map((x) => x.trim()).filte
 function toPayload(): any {
   return {
     enabled: enabled.value,
-    default_line: defaultLine.value,
+    // 不再提交 default_line：后端已删除该字段，全局上游只在「DNS 服务」页配。
     lines: lines.value.map((l) => ({
       line: l.line.trim(),
       interface: l.interface.trim(),
@@ -101,7 +104,6 @@ async function load() {
     const res = await api.get('/api/v1/dns/multiline');
     const c = res.data?.config || {};
     enabled.value = !!c.enabled;
-    defaultLine.value = c.default_line || '';
     lines.value = (c.lines || []).map((l: any) => ({
       line: l.line || '',
       interface: l.interface || '',
@@ -143,5 +145,6 @@ onMounted(load);
 <style scoped>
 .hdr { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .tools { display: flex; gap: 8px; align-items: center; }
+.hint { margin-top: 12px; color: #909399; font-size: 12px; line-height: 1.8; }
 .code { background: #0f1117; color: #d5dae6; padding: 12px; border-radius: 6px; font-size: 12px; overflow: auto; max-height: 360px; }
 </style>

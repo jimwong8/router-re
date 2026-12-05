@@ -1142,8 +1142,12 @@ func (s *Server) handleGetNATRules(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleSetNATRules persists the submitted NAT rules in the store and returns
-// the rendered nftables text.
+// handleSetNATRules 真正把 NAT 规则下发到内核（table ip router_nat），
+// 下发成功后才持久化到 store，最后返回内核回读出来的 nft 文本。
+//
+// 顺序不能反：先写 store 再 Apply，一旦 Apply 失败，store 里就存着一份
+// 内核上没有的规则——GET 会照着它渲染出"看起来已生效"的配置，重启重放时
+// 又是一次静默失败。先 Apply 再写 store，失败时 store 仍是旧规则，和内核一致。
 func (s *Server) handleSetNATRules(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Rules []nat.NATRule `json:"rules"`
@@ -1152,22 +1156,61 @@ func (s *Server) handleSetNATRules(w http.ResponseWriter, r *http.Request) {
 		s.writeReplaceListError(w, r, "nat.rules.set", "rules", err)
 		return
 	}
+	// 规则非法时 nft 也不会接受，先在校验层挡住，给出明确的 422。
+	if err := nat.Validate(req.Rules); err != nil {
+		writeJSON(w, 422, errBody(10580, "nat rules invalid", err.Error()))
+		return
+	}
+	runner := s.aclApplier
+	if runner == nil {
+		runner = execx.DefaultRunner{}
+	}
+	applied, nftOut := nat.Apply(runner, req.Rules)
+	if !applied {
+		// 原子下发：nft -f - 失败时整份脚本都没提交，旧表原样在。
+		writeJSON(w, 500, errBody(10581, "nft apply failed, 原规则仍然生效", nftOut))
+		return
+	}
+
 	oldMax := s.maxIndexedIndex("nat", "type", 2048)
+	var storeErr error
 	for i, rule := range req.Rules {
+		if storeErr != nil {
+			break
+		}
 		key := itoa(i)
-		s.store.Set("nat", key+".type", rule.Type)
-		s.store.Set("nat", key+".interface", rule.Interface)
-		s.store.Set("nat", key+".proto", rule.Proto)
-		s.store.Set("nat", key+".srcport", rule.SrcPort)
-		s.store.Set("nat", key+".dstaddr", rule.DstAddr)
-		s.store.Set("nat", key+".dstport", rule.DstPort)
-		s.store.Set("nat", key+".toport", rule.ToPort)
+		vals := []struct{ opt, val string }{
+			{"type", rule.Type},
+			{"interface", rule.Interface},
+			{"proto", rule.Proto},
+			{"srcport", rule.SrcPort},
+			{"dstaddr", rule.DstAddr},
+			{"dstport", rule.DstPort},
+			{"toport", rule.ToPort},
+		}
+		for _, kv := range vals {
+			if err := s.store.Set("nat", key+"."+kv.opt, kv.val); err != nil {
+				storeErr = fmt.Errorf("写入 nat.%s.%s: %w", key, kv.opt, err)
+				break
+			}
+		}
+	}
+	if storeErr != nil {
+		// 内核已经换成新规则，store 没跟上——不能回 200（applied:true 会让
+		// 用户以为持久化成功，重启后规则就丢了）。如实报错并说明差异。
+		s.logAudit(r, "nat.rules.set", fmt.Sprintf("%d rules", len(req.Rules)), "error", storeErr.Error())
+		writeJSON(w, 500, errBody(10582,
+			"规则已下发到内核，但持久化失败：重启后会丢失，请重试保存",
+			storeErr.Error()))
+		return
 	}
 	s.unsetIndexedFrom("nat", len(req.Rules), oldMax,
 		"type", "interface", "proto", "srcport", "dstaddr", "dstport", "toport")
+	s.logAudit(r, "nat.rules.set", fmt.Sprintf("%d rules", len(req.Rules)), "ok", "")
 	writeJSON(w, 200, map[string]interface{}{
-		"rules": req.Rules,
-		"nft":   nat.RenderNftables(req.Rules),
+		"applied": true,
+		"rules":   req.Rules,
+		"nft":     nftOut,
 	})
 }
 

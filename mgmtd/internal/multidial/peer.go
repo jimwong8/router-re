@@ -7,10 +7,18 @@ import (
 
 // RenderPeer renders the /etc/ppp/peers/<name> file for a client session.
 // The peer file itself contains no password — that lives in chap-secrets.
+//
+// 三个必须带前缀的参数，写错了 pppd 直接起不来或连到错误的 BRAS：
+//
+//	nic-<网卡>        指定物理网卡（裸写网卡名 rp-pppoe.so 不认，会被当无关 token）
+//	rp_pppoe_service  指定服务名（裸写 service 是 pppd 自己的"服务名"语义，不同）
+//	rp_pppoe_ac       指定 AC 名称（不是网卡名——之前把 AC 写进 nic- 是错的）
 func RenderPeer(s Session) string {
 	var b strings.Builder
 	b.WriteString("plugin rp-pppoe.so\n")
-	b.WriteString(s.Iface + "\n")
+	if s.Iface != "" {
+		fmt.Fprintf(&b, "nic-%s\n", s.Iface)
+	}
 	b.WriteString(fmt.Sprintf("user \"%s\"\n", s.Username))
 	b.WriteString("noauth\n")
 	b.WriteString("noipdefault\n")
@@ -27,10 +35,10 @@ func RenderPeer(s Session) string {
 		b.WriteString("lcp-echo-failure 3\n")
 	}
 	if s.Service != "" {
-		fmt.Fprintf(&b, "service %s\n", s.Service)
+		fmt.Fprintf(&b, "rp_pppoe_service %s\n", s.Service)
 	}
 	if s.AC != "" {
-		fmt.Fprintf(&b, "nic-%s\n", s.AC)
+		fmt.Fprintf(&b, "rp_pppoe_ac %s\n", s.AC)
 	}
 	return b.String()
 }

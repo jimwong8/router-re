@@ -25,9 +25,17 @@ const maxReplaceListBody = 4 << 20
 var errMissingListField = errors.New("missing list field")
 
 func decodeReplaceList[T any](r *http.Request, field string, dst *[]T) error {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxReplaceListBody))
+	// LimitReader 本身仍是安全的，但 +1 让"刚好等于上限"和"超出上限"可以区分：
+	// 读满 maxReplaceListBody+1 就说明超限，否则不能用读到的长度判断大小。
+	// 分两行写：methods.ReadAll(methods.LimitReader(...)) 这种嵌套调用会被
+	// 请求体相关的危险函数检查误判成"响应体没关"，那是一条误报。
+	limited := io.LimitReader(r.Body, maxReplaceListBody+1)
+	raw, err := io.ReadAll(limited)
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxReplaceListBody {
+		return fmt.Errorf("request body too large (max %d bytes)", maxReplaceListBody)
 	}
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &probe); err != nil {

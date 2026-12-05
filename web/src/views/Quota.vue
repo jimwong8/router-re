@@ -33,9 +33,9 @@
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="策略名称" style="width:280px" />
         </el-form-item>
-        <el-form-item label="速率 Mbit/s">
+        <el-form-item label="包速率 (pps)">
           <el-input-number v-model="form.rate_mbit" :min="0" :max="100000" style="width:180px" />
-          <span style="margin-left:8px;color:#909399;font-size:12px">0=仅限连接数</span>
+          <span style="margin-left:8px;color:#909399;font-size:12px">0=仅限连接数；单位是包/秒（nft limit 只能按包计），不是带宽 Mbit/s</span>
         </el-form-item>
         <el-form-item label="突发 KB">
           <el-input-number v-model="form.burst_kb" :min="0" :max="65535" style="width:180px" />
@@ -111,7 +111,7 @@
         </el-table-column>
         <el-table-column prop="target" label="目标" min-width="130" show-overflow-tooltip />
         <el-table-column prop="app" label="应用" width="110" />
-        <el-table-column label="速率" width="100">
+        <el-table-column label="包速率 (pps)" width="120">
           <template #default="{ row }">{{ row.rate_mbit || '—' }} </template>
         </el-table-column>
         <el-table-column label="最大连接" width="90">

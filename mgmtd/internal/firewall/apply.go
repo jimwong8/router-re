@@ -19,6 +19,10 @@ func nftBin() string {
 	return "nft"
 }
 
+// nftRunner 是 runNft 的间接层：测试把它换成假实现，用来断言下发用的是
+// 「一份脚本、一次 nft -f -」，而不是「先删表再下发」两条命令。
+var nftRunner = runNft
+
 // runNft executes nft with the given args, feeding ruleset to stdin.
 // It first tries the binary directly; on permission errors it retries with
 // `sudo -n` (non-interactive). A final permission failure is returned as an
@@ -76,7 +80,7 @@ func Validate(rules []Rule) error {
 	if err != nil {
 		return err
 	}
-	return runNft([]string{"-c", "-f", "-"}, script)
+	return nftRunner([]string{"-c", "-f", "-"}, script)
 }
 
 var (
@@ -318,26 +322,35 @@ func portInRange(v string) bool {
 	return true
 }
 
-// Apply validates the rendered ruleset and then applies it with `nft -f -`.
-// Validate is always run first; if it fails, nothing is applied.
-// The previous table is deleted first so repeated Apply calls replace the
-// ruleset instead of appending duplicate rules (nft -f appends to an existing
-// chain).
+// Apply validates the rendered ruleset and then applies it with a single
+// `nft -f -`. Validate is always run first; if it fails, nothing is applied.
+//
+// 幂等性靠脚本里先 `delete table inet router` 再建表；原子性靠**这两步在同
+// 一个 -f 文件里**。nft 会把整个文件解析完后作为一条 netlink 事务提交：
+// 任何一条指令（包括 delete 所在的同一事务里的建表）语义上失败，整批撤销，
+// 内核里原有的 router 表原样保留。如果拆成两条命令，第一步 delete 已经提交，
+// 第二步失败时内核里就没有 router 表了——旧规则全丢、新规则没上。
+//
+// 也不再回读一份 `table inet router` 写进去的旧写法：只要 nft -f 失败就返回
+// 错误，调用方（server.handleSetFirewallRules）本来就是在 Apply 成功之后
+// 才写 store，失败路径不需要额外处理。
 func Apply(rules []Rule) error {
 	if err := Validate(rules); err != nil {
 		return err
 	}
-	// Delete the old table so the apply is idempotent. A missing table makes
-	// nft exit non-zero; that is expected on first apply, so ignore the error.
-	script, err := RenderNftables(rules)
+	rendered, err := RenderNftables(rules)
 	if err != nil {
-		// 渲染失败就先不删旧表。先删再渲染失败的话，旧规则没了、新规则也没上，
-		// 防火墙直接空窗——比保留旧规则危险得多。
+		// 渲染失败就什么都不下发。渲染层此时还没有动过内核，旧表自然还在。
 		return err
 	}
-	// 删除 + 下发放进同一个 nft 事务，避免两条命令之间没有任何规则的空窗。
-	// 首行的 table 声明保证 delete 时表存在（不存在时 delete 会失败）。
-	_ = script
-	_ = runNft([]string{"delete", "table", "inet", "router"}, "")
-	return runNft([]string{"-f", "-"}, script)
+	// table 声明 + delete + 新表，同一个事务：
+	//   - 首行 table 声明让「目标表不存在」（首次下发 / 表被外部删掉）时
+	//     delete 也成功，避免首次应用永远失败；
+	//   - 声明不改变已有表，所以旧规则要等到 delete 生效才有变化，而 delete
+	//     和建表在任何失败下要么全生效要么全不生效。
+	script := "table inet router\ndelete table inet router\n" + rendered
+	if err := nftRunner([]string{"-f", "-"}, script); err != nil {
+		return fmt.Errorf("firewall apply failed: %w (previous ruleset left untouched)", err)
+	}
+	return nil
 }

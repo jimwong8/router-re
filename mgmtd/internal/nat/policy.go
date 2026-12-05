@@ -8,14 +8,24 @@ import (
 // NATRule is a single NAT rule.
 // Type is either "masquerade" (outbound source NAT) or "portforward"
 // (destination NAT / port mapping).
+//
+// JSON 字段名必须和 store 里的键名以及前端提交的一致（srcport/dstaddr/
+// dstport/toport）。这里曾经写成 src_port/dst_addr/…，与前端和
+// handleGetNATRules 的键名对不上：POST 进来的端口和地址被静默丢弃，渲染出
+// `tcp dport ...`（端口为空）和 `dnat to`（目标为空）这种非法脚本。
 type NATRule struct {
 	Type      string `json:"type"`
 	Interface string `json:"interface"`
 	Proto     string `json:"proto"`
-	SrcPort   string `json:"src_port"`
-	DstAddr   string `json:"dst_addr"`
-	DstPort   string `json:"dst_port"`
-	ToPort    string `json:"to_port"`
+	// 这四个字段的 JSON 键必须与前端（SecurityPlus.vue 的 NAT Tab）一致：
+	// 前端读写用的都是 snake_case（src_port / dst_addr / dst_port / to_port）。
+	// 曾经被改成 srcport 之类，结果 POST 收不到、GET 前端也读不到——同一结构体
+	// 的 tag 同时决定入参和出参，改一处就是双向断裂。
+	// store 内部的键是另一套（nat.<i>.srcport），与此无关，不要联动改。
+	SrcPort string `json:"src_port"`
+	DstAddr string `json:"dst_addr"`
+	DstPort string `json:"dst_port"`
+	ToPort  string `json:"to_port"`
 }
 
 // RenderNftables renders the rule list into a complete nftables NAT ruleset.
@@ -32,9 +42,9 @@ func RenderNftables(rules []NATRule) string {
 	dnat := []NATRule{}
 	for _, r := range rules {
 		switch r.Type {
-		case "portforward":
+		case "portforward", "dnat":
 			dnat = append(dnat, r)
-		default: // "masquerade" (and anything unrecognized) → SNAT
+		default: // "masquerade"/"snat" (and anything unrecognized) → SNAT
 			masq = append(masq, r)
 		}
 	}

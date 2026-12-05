@@ -419,7 +419,7 @@ async function applySmart() {
   if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
   smartApplying.value = true;
   try {
-    await api.post('/api/v1/htb/smart-apply', { iface: smartIface.value, root_mbit: smartRoot.value });
+    await api.post('/api/v1/htb/smart-apply', { iface: smartIface.value, root_mbit: smartRoot.value, confirm: true });
     ElMessage.success('已下发');
     smartPlan.value = [];
   } catch (e: any) { showError(e); }

@@ -47,6 +47,14 @@ const DefaultConfPath = "/etc/dnsmasq.d/router-re-dnsproxy.conf"
 // `getent hosts` / `nslookup` from being a command-injection vector.
 var nameRe = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
 
+// multiLineInterfaceRe 是多线路 DNS 允许的源接口名：字母数字开头，只允许
+// 字母数字 . _ : @ -（vlan 点号、alias 冒号、bond/网桥的 . 与 -）。
+//
+// 必须在这里强制：Interface 会被原样拼进 dnsmasq 的 `server=<ip>@<iface>`。
+// 带空格时 dnsmasq 把后面的 token 当成更多上游（`@eth0 8.8.8.8` 等于额外
+// 加入一个未声明来源的上游），带换行则会写出任意新指令。
+var multiLineInterfaceRe = regexp.MustCompile(`^[a-zA-Z0-9-][a-zA-Z0-9._:@-]*$`)
+
 // UpstreamPort returns the effective port for an upstream: 53 when unset.
 func UpstreamPort(p int) int {
 	if p == 0 {

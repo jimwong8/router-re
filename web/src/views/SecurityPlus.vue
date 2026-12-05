@@ -388,23 +388,53 @@
           <el-form inline size="small" label-width="70px" style="margin-bottom:10px">
             <el-form-item>
               <el-button type="primary" size="small" :loading="portmapLoading" @click="loadPortmap">加载</el-button>
+              <el-button type="primary" size="small" :loading="portmapSaving" @click="savePortmap" style="margin-left:8px">保存</el-button>
             </el-form-item>
           </el-form>
           <el-table :data="portmapRules" size="small" border style="width:100%" empty-text="暂无端口映射规则">
-            <el-table-column prop="name" label="名称" min-width="120" />
-            <el-table-column prop="proto" label="协议" width="80" />
-            <el-table-column prop="ext_port" label="外部端口" width="100" />
-            <el-table-column prop="int_ip" label="内网 IP" min-width="140" />
-            <el-table-column prop="int_port" label="内网端口" width="100" />
-            <el-table-column label="启用" width="70">
-              <template #default="{ row }">{{ row.enabled ? '是' : '否' }}</template>
+            <el-table-column prop="name" label="名称" min-width="120">
+              <template #default="scope">
+                <el-input v-model="scope.row.name" size="small" placeholder="如 web" />
+              </template>
             </el-table-column>
-            <el-table-column label="操作" width="80">
-              <template #default="{ row }">
-                <el-button size="small" type="danger" @click="deletePortmapRule(row.id)">删除</el-button>
+            <el-table-column prop="proto" label="协议" width="90">
+              <template #default="scope">
+                <el-select v-model="scope.row.proto" size="small" style="width:100%">
+                  <el-option label="tcp" value="tcp" />
+                  <el-option label="udp" value="udp" />
+                </el-select>
+              </template>
+            </el-table-column>
+            <el-table-column prop="ext_port" label="外部端口" width="120">
+              <template #default="scope">
+                <PresetInput v-model="scope.row.ext_port" :presets="PORTS" size="small" placeholder="如 8080" style="width:100%" />
+              </template>
+            </el-table-column>
+            <el-table-column prop="int_ip" label="内网 IP" min-width="150">
+              <template #default="scope">
+                <PresetInput v-model="scope.row.int_ip" :presets="PRIVATE_IPS" size="small" placeholder="如 192.168.1.10" style="width:100%" />
+              </template>
+            </el-table-column>
+            <el-table-column prop="int_port" label="内网端口" width="120">
+              <template #default="scope">
+                <PresetInput v-model="scope.row.int_port" :presets="PORTS" size="small" placeholder="如 80" style="width:100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="启用" width="80">
+              <template #default="scope">
+                <el-switch v-model="scope.row.enabled" size="small" />
+              </template>
+            </el-table-column>
+            <!-- 保存是整份列表覆盖语义，未保存的新行没有 id，不能拿它去 DELETE；按索引删。 -->
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="scope">
+                <el-button size="small" type="danger" @click="removePortmapRule(scope.$index)">删除</el-button>
               </template>
             </el-table-column>
           </el-table>
+          <div style="display:flex; gap:8px; margin-top:10px">
+            <el-button type="primary" size="small" @click="addPortmapRule">新增规则</el-button>
+          </div>
         </el-tab-pane>
 
         <!-- ===== Tab 5: Webfilter ===== -->
@@ -1032,9 +1062,18 @@ async function deleteTimeSchedule(id: string) {
 }
 
 // ---------- Portmap ----------
+// 后端结构体 mgmtd/internal/portmap.Rule：id/name/proto(tcp|udp)/ext_port/int_ip/int_port/enabled。
+// 端口是 int，从输入框回来的是字符串，保存前统一转数字，否则后端 json 解码直接 400。
 const portmapLoading = ref(false);
+const portmapSaving = ref(false);
 const portmapDetail = ref('');
 const portmapRules = ref<any[]>([]);
+
+function toPortInt(v: any): number {
+  if (typeof v === 'number') return v;
+  const n = parseInt(String(v ?? '').trim(), 10);
+  return Number.isFinite(n) ? n : 0;
+}
 
 async function loadPortmap() {
   LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
@@ -1053,6 +1092,41 @@ async function loadPortmap() {
   }
 }
 
+function addPortmapRule() {
+  // 新行没有 id（后端只存规则内容，id 由调用方给，0 表示未分配）；proto 由后端校验，默认 tcp。
+  portmapRules.value.push({ id: 0, name: '', proto: 'tcp', ext_port: '', int_ip: '', int_port: '', enabled: true });
+}
+
+function removePortmapRule(index: number) {
+  portmapRules.value.splice(index, 1);
+}
+
+async function savePortmap() {
+  // 加载失败时表单是空的，此时保存会把真实配置覆盖成空。拦在入口。
+  if (LoadFailed.value) { ElMessage.error('配置加载失败，保存会用空数据覆盖现有设置；请刷新页面后重试'); return }
+  if (!portmapRules.value.length) { ElMessage.warning('至少需要一条端口映射规则：请先新增一行'); return }
+  portmapSaving.value = true;
+  portmapDetail.value = '';
+  try {
+    // 成功即代表已落盘并下发，不用再 GET 一遍：后端把 req.Rules 原样回填。
+    const rules = portmapRules.value.map((r) => ({
+      ...r,
+      ext_port: toPortInt(r.ext_port),
+      int_port: toPortInt(r.int_port),
+      enabled: !!r.enabled,
+    }));
+    const res = await api.post('/api/v1/portmap/rules', { rules });
+    const d = res.data || {};
+    portmapRules.value = d.rules || rules;
+    ElMessage.success(d.applied === false ? '已保存（未下发 nftables）' : '已保存');
+  } catch (e: any) {
+    portmapDetail.value = errDetail(e) || '保存端口映射规则失败';
+    showError(e, '保存端口映射规则失败');
+  } finally {
+    portmapSaving.value = false;
+  }
+}
+
 async function deletePortmapRule(id: number) {
   try {
     await ElMessageBox.confirm('确定删除该端口映射规则？', '提示', { type: 'warning' });
@@ -1061,6 +1135,7 @@ async function deletePortmapRule(id: number) {
   }
   try {
     const res = await api.delete('/api/v1/portmap/rules/' + encodeURIComponent(String(id)));
+    // 后端删到空列表时不再下发 nft，成功但不 applied；这里别再动 LoadFailed，重载由 loadPortmap 自己重置。
     if (res.data?.deleted) {
       ElMessage.success('已删除');
     } else {
@@ -1068,7 +1143,6 @@ async function deletePortmapRule(id: number) {
     }
     await loadPortmap();
   } catch (e: any) {
-    LoadFailed.value = true;
     portmapDetail.value = errDetail(e) || '删除失败';
     showError(e, '删除失败');
   }
