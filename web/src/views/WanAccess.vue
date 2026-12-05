@@ -141,6 +141,39 @@
             <el-input-number v-model="form.mtu" :min="576" :max="1500" :step="4" />
             <span class="hint">默认 1492（1500 减 8 字节 PPPoE 头）</span>
           </el-form-item>
+
+          <!-- 错误 IP 检测：pppd 认为拿到地址就是成功，但运营商可能分一个
+               出不去网的段。这种状态 pppd 自己发现不了，只能按地址判定。 -->
+          <el-collapse v-model="advPanels" style="margin-bottom:16px">
+            <el-collapse-item name="errip">
+              <template #title>
+                <span style="font-size:13px">
+                  错误 IP 自动重拨
+                  <span v-if="form.errorIpRanges.length" class="default-tag" style="margin-left:6px">
+                    已启用
+                  </span>
+                </span>
+              </template>
+              <div class="hint" style="margin:0 0 10px; line-height:1.6">
+                拨到这些网段就断开重拨。留空 = 不检测。<br />
+                注意：部分地区运营商给 10.x / 100.64.x 仍能正常上网（NAT 后是公网），
+                配错会让线路反复掉线，请先确认当地情况。
+              </div>
+              <div v-for="(r, i) in form.errorIpRanges" :key="i" class="fwd-row" style="display:flex; gap:8px; margin-bottom:8px; align-items:center">
+                <el-input
+                  v-model="form.errorIpRanges[i]"
+                  placeholder="100.64.0.0/10 或 10.248.0.0/16"
+                  style="width:260px"
+                />
+                <el-button size="small" type="danger" text @click="form.errorIpRanges.splice(i, 1)">删除</el-button>
+              </div>
+              <el-button size="small" @click="form.errorIpRanges.push('')">+ 添加网段</el-button>
+              <el-form-item label="重拨上限" style="margin-top:12px">
+                <el-input-number v-model="form.errorIpMaxRetry" :min="0" :max="100" />
+                <span class="hint">0 = 默认 5 次；到上限后停止自动重拨，避免线路振荡</span>
+              </el-form-item>
+            </el-collapse-item>
+          </el-collapse>
         </template>
 
         <template v-else-if="form.type === 'static'">
@@ -245,6 +278,8 @@ const form = reactive({
   password: '',
   service: '',
   mtu: 1492,
+  errorIpRanges: [] as string[],
+  errorIpMaxRetry: 0,
   address: '',
   netmask: '',
   gateway: '',
@@ -259,6 +294,7 @@ const preview = ref<any>(null);
 const logText = ref('');
 const logSource = ref('');
 const openPanels = ref<string[]>([]);
+const advPanels = ref<string[]>([]);
 const notice = reactive<{ text: string; type: 'success' | 'error' | 'info' | 'warning' }>({
   text: '',
   type: 'info',
@@ -334,6 +370,10 @@ function openDrawer(row: Row) {
   form.password = '';
   form.service = (sp.pppoe && sp.pppoe.service) || '';
   form.mtu = sp.mtu || 1492;
+  form.errorIpRanges = Array.isArray(sp.error_ip_ranges) ? [...sp.error_ip_ranges] : [];
+  form.errorIpMaxRetry = sp.error_ip_max_retry || 0;
+  // 配了网段就默认展开，否则用户不知道有这个开关
+  advPanels.value = form.errorIpRanges.length ? ['errip'] : [];
   form.address = (sp.static && sp.static.address) || '';
   form.netmask = (sp.static && sp.static.netmask) || '';
   form.gateway = (sp.static && sp.static.gateway) || '';
@@ -371,6 +411,12 @@ function buildSpec() {
       password: form.password || '***',
       service: form.service,
     };
+    // 空网段一律不发，避免存下一堆空字符串让后端逐条校验
+    const ranges = form.errorIpRanges.map((x) => x.trim()).filter(Boolean);
+    if (ranges.length) {
+      spec.error_ip_ranges = ranges;
+      spec.error_ip_max_retry = form.errorIpMaxRetry || 0;
+    }
   } else if (form.type === 'static') {
     spec.static = {
       address: form.address,

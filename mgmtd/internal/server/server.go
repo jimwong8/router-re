@@ -134,6 +134,8 @@ type Server struct {
 	rbacMgr *rbac.Manager
 	// trafficState 保存上一次 /proc/net/dev 采样，用于算实时速率（P4-4 流量统计）。
 	trafficState trafficSampler
+	// errip 是错误 IP 检测的计数器（连续重拨次数、冷却时间）。
+	errip *erripState
 	// threatList 是内存封禁表（P7-4 威胁情报与 IP 封禁）。
 	threatList *threat.List
 	// linkcheckMu 串行化链路检测的「读整份 states → 改一条 → 写整份」序列。
@@ -278,6 +280,8 @@ func New(cfg Config) *Server {
 	// 接口速率需要秒级采样。以前只在有人请求时才采，"速率"实际是
 	// "距上次查看这段时间的平均"，十分钟没打开页面就显示十分钟均值。
 	go s.trafficSamplerLoop()
+	// 错误 IP 检测：拨到用户标记为无效的网段就重拨。默认没配网段不动作。
+	go s.wanErrorIPLoop()
 	// Audit logger: MGM_AUDIT_LOG env or default; degrade to ./audit.jsonl
 	// if the default dir cannot be created (never fail startup for logging).
 	auditPath := os.Getenv("MGM_AUDIT_LOG")
@@ -3249,7 +3253,28 @@ func (s *Server) handleGetACLRules(w http.ResponseWriter, r *http.Request) {
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &rules)
 	}
-	writeJSON(w, 200, map[string]interface{}{"rules": rules, "count": len(rules)})
+	// 顺手报一次内核里实际的规则条数：配置保存成功不等于已经下发成功
+	// （nft 报错会被吞在上一次 apply 里）。两个数字对不上时用户才知道要重放。
+	nftCount := -1
+	if out, err := s.aclApplier.Run("nft", "-j", "list", "table", "inet", "router_acl"); err == nil {
+		var payload struct {
+			Nftables []map[string]json.RawMessage `json:"nftables"`
+		}
+		if json.Unmarshal([]byte(out), &payload) == nil {
+			n := 0
+			for _, item := range payload.Nftables {
+				if _, ok := item["rule"]; ok {
+					n++
+				}
+			}
+			nftCount = n
+		}
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"rules":     rules,
+		"count":     len(rules),
+		"nft_count": nftCount, // -1 表示表不存在或读不出来
+	})
 }
 
 // handleSetACLRules validates, stores and live-applies an ACL rule set via nft.

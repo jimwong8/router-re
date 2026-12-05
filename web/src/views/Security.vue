@@ -5,7 +5,18 @@
       <template #header>
         <div style="display:flex; justify-content:space-between; align-items:center">
           <span>访问控制列表 (ACL)</span>
-          <el-button type="primary" size="small" :loading="saving" @click="saveRules">保存下发</el-button>
+          <div style="display:flex; align-items:center; gap:10px">
+            <!-- 配置保存成功≠已经生效：nft 报错会被 apply 吞掉，用户只看得到"已保存" -->
+            <el-tag v-if="nftCount < 0" size="small" type="info">内核中尚无 ACL 表</el-tag>
+            <el-tag v-else-if="nftCount === enabledCount + 1" size="small" type="success">
+              已生效 {{ enabledCount }} 条{{ enabledCount !== rules.length ? `（另有 ${rules.length - enabledCount} 条未启用）` : '' }}
+            </el-tag>
+            <el-tag v-else size="small" type="warning">
+              已配 {{ enabledCount }} 条，内核 {{ nftCount }} 条 — 可能需重新下发
+            </el-tag>
+            <el-button size="small" @click="loadRules">刷新</el-button>
+            <el-button type="primary" size="small" :loading="saving" @click="saveRules">保存下发</el-button>
+          </div>
         </div>
       </template>
 
@@ -145,7 +156,7 @@
 <script setup lang="ts">
 import PresetInput from '../components/PresetInput.vue';
 import { CIDRS } from '../utils/presets';
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, computed } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
@@ -228,10 +239,16 @@ const arpLoading = ref(false);
 const neighbors = ref<any[]>([]);
 const ifaces = ref<Array<{ name: string }>>([]);
 
+const nftCount = ref(-1); // 内核里 router_acl 的实际规则数，-1 表示表不存在
+// 渲染时只下发 Enabled 的规则，并且末尾固定追加一条 accept 兜底。
+// 所以内核里的条数 = 启用条数 + 1，拿 rules.length 比会误报。
+const enabledCount = computed(() => rules.value.filter((r: any) => r.enabled !== false).length);
+
 async function loadRules() {
   try {
     const res = await api.get('/api/v1/acl/rules');
     rules.value = res.data?.rules || [];
+    nftCount.value = typeof res.data?.nft_count === 'number' ? res.data.nft_count : -1;
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
   }

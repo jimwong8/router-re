@@ -38,6 +38,19 @@ type Spec struct {
 	Static *Static `json:"static,omitempty"`
 	// MTU 仅对 PPPoE 生效，0 表示用默认 1492。
 	MTU int `json:"mtu,omitempty"`
+
+	// ErrorIPRanges 是"错误 IP"网段。拨号拿到的地址落在这些网段里就认为
+	// 这次拨号无效，断开重拨。
+	//
+	// 为什么由用户填而不是内置：同样是 10.0.0.0/8，中国移动的 CGN 拨号
+	// 拿到 10.248.x.x 仍然能正常上网（运营商 NAT 后是公网），而有些地区
+	// 拿到私网就真的不通、或者端口映射全废。判断标准是地域和套餐相关的，
+	// 只能让用户自己定。默认空 = 不检测。
+	ErrorIPRanges []string `json:"error_ip_ranges,omitempty"`
+	// ErrorIPMaxRetry 是连续重拨上限，0 表示用默认 5 次。
+	// 没有上限的话，只要运营商持续分配同一个网段，就会无限重拨，
+	// 把线路打成反复掉线的状态，比一直连着更糟。
+	ErrorIPMaxRetry int `json:"error_ip_max_retry,omitempty"`
 }
 
 // PPPoE 是运营商拨号凭据。
@@ -98,6 +111,24 @@ func Validate(s Spec) error {
 		}
 		if s.MTU != 0 && (s.MTU < 576 || s.MTU > 1500) {
 			return fmt.Errorf("MTU 超出范围（576-1500）")
+		}
+		// 错误网段写错会在每次拨号后静默不生效（MatchErrorIP 解析失败
+		// 当作不匹配），用户会以为功能坏了。这里直接拒收。
+		for _, r := range s.ErrorIPRanges {
+			r = strings.TrimSpace(r)
+			if r == "" {
+				continue
+			}
+			if strings.Contains(r, "/") {
+				if _, _, err := net.ParseCIDR(r); err != nil {
+					return fmt.Errorf("错误 IP 网段 %q 不是合法 CIDR（如 100.64.0.0/10）", r)
+				}
+			} else if net.ParseIP(r) == nil {
+				return fmt.Errorf("错误 IP %q 不是合法地址", r)
+			}
+		}
+		if s.ErrorIPMaxRetry < 0 || s.ErrorIPMaxRetry > 100 {
+			return fmt.Errorf("错误 IP 重拨上限超出范围（0-100，0 表示默认 5）")
 		}
 	case TypeDHCP:
 		// 无需额外字段
@@ -241,4 +272,31 @@ func EnsureUnit() (changed bool, err error) {
 		return true, fmt.Errorf("daemon-reload 失败: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return true, nil
+}
+
+// MatchErrorIP 判断 addr 是否落在用户配置的错误网段里。
+// 只做字面网段匹配；解析失败一律当作不匹配（宁可多连一会儿，
+// 也不要把用户写错的网段当成"全部命中"导致无限掉线）。
+func MatchErrorIP(addr string, ranges []string) (string, bool) {
+	ip := net.ParseIP(strings.TrimSpace(addr))
+	if ip == nil || len(ranges) == 0 {
+		return "", false
+	}
+	for _, r := range ranges {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		// 允许写成裸 IP（等价于 /32）
+		if !strings.Contains(r, "/") {
+			if single := net.ParseIP(r); single != nil && single.Equal(ip) {
+				return r, true
+			}
+			continue
+		}
+		if _, cidr, err := net.ParseCIDR(r); err == nil && cidr.Contains(ip) {
+			return r, true
+		}
+	}
+	return "", false
 }
