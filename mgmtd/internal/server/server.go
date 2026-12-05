@@ -1138,7 +1138,7 @@ func (s *Server) handleGetNATRules(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]interface{}{
 		"rules": rules,
-		"nft":   nat.RenderNftables(rules),
+		"nft":   nat.RenderPreview(rules),
 	})
 }
 

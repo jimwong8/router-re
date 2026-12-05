@@ -72,6 +72,14 @@ func Validate(rules []NATRule) error {
 			if net.ParseIP(r.DstAddr) == nil {
 				return fmt.Errorf("rule %d: portforward 的 dst_addr %q 不是合法 IP（dnat 目标必须是单个地址）", i, r.DstAddr)
 			}
+			// 外部端口必填：没有 dport 匹配条件的 dnat 会把**所有**进站流量
+			// 转发到内网那台机器（比语法错更危险，且 nft 会接受）。
+			if r.DstPort == "" && r.SrcPort == "" {
+				return fmt.Errorf("rule %d: portforward 必须指定 dst_port（外部访问端口），否则会把所有进站流量都转发到 %s", i, r.DstAddr)
+			}
+			if r.Proto == "" {
+				return fmt.Errorf("rule %d: portforward 必须指定 proto（tcp/udp）", i)
+			}
 		} else if r.DstAddr != "" {
 			return fmt.Errorf("rule %d: type=%s 是 SNAT 规则，不应带 dst_addr（%q）", i, r.Type, r.DstAddr)
 		}
@@ -136,7 +144,7 @@ func Apply(r execx.Runner, rules []NATRule) (bool, string) {
 	// 首行 `table ip router_nat` 的作用是让 delete 有东西可删：表不存在时
 	// 裸 delete 会报错并让整个文件失败，那样首次应用永远失败。先声明（已存在
 	// 时是无害的重复声明）再删除，两种状态都能过。
-	script := "table ip " + NftTable + "\ndelete table ip " + NftTable + "\n" + renderForTable(rules)
+	script := "table ip " + NftTable + "\ndelete table ip " + NftTable + "\n" + RenderPreview(rules)
 	if _, err := r.RunWithInput(script, "nft", "-f", "-"); err != nil {
 		return false, "nft -f - 下发失败（内核未改动，原规则仍然生效）: " + err.Error()
 	}
@@ -169,7 +177,10 @@ func Cleanup(r execx.Runner) error {
 
 // renderForTable 生成 Apply 用的规则文本：只把表名换成 NftTable，规则体完全
 // 沿用 RenderNftables，保证 GET 返回的预览和真正下发的脚本是同一份逻辑。
-func renderForTable(rules []NATRule) string {
+// RenderPreview 返回与真正下发完全一致的表名（NftTable），供 GET 预览用。
+// 直接用 RenderNftables 会让预览显示 `table ip nat`——那是 iptables-nft 的表名，
+// 和实际下发的 router_nat 不是一个表，排查时会找错地方。
+func RenderPreview(rules []NATRule) string {
 	return strings.Replace(RenderNftables(rules), "table ip nat {", "table ip "+NftTable+" {", 1)
 }
 

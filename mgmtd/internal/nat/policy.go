@@ -76,15 +76,24 @@ func RenderNftables(rules []NATRule) string {
 		if r.Proto != "" {
 			parts = append(parts, r.Proto)
 		}
-		if r.SrcPort != "" {
-			parts = append(parts, fmt.Sprintf("dport %s", r.SrcPort))
+		// dport 取"外部访问的目的端口"。字段语义：SrcPort=源端口（SNAT 用），
+		// DstPort=目的端口（DNAT 的匹配端口），ToPort=转发到内网的哪个端口。
+		// 曾经错用 SrcPort 生成 dport：前端把外部端口填在 dst_port 里时匹配不到，
+		// 渲染成裸 `tcp dnat to`（nft 语法错），而 SrcPort 为空就整条失效。
+		// SrcPort 仅在 DstPort 为空时兼容旧数据。
+		matchPort := r.DstPort
+		if matchPort == "" {
+			matchPort = r.SrcPort
+		}
+		if matchPort != "" {
+			parts = append(parts, fmt.Sprintf("dport %s", matchPort))
 		}
 		cond := ""
 		if len(parts) > 0 {
 			cond = strings.Join(parts, " ") + " "
 		}
 		dnatTo := fmt.Sprintf("dnat to %s", r.DstAddr)
-		if r.ToPort != "" && r.ToPort != r.SrcPort {
+		if r.ToPort != "" && r.ToPort != matchPort {
 			dnatTo += fmt.Sprintf(":%s", r.ToPort)
 		}
 		b.WriteString("    " + cond + dnatTo + "\n")
