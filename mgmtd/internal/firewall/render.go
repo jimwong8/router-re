@@ -36,11 +36,31 @@ func RenderNftables(rules []Rule) (string, error) {
 		}
 	}
 
+	// 渲染顺序要求：base chains 先声明 → 自定义 chains 声明 → 规则。
+	// nft 要求在使用前定义 chain（或至少在同一事务里声明），所以先把三个
+	// base chain 全部声明出来，再声明自定义链，最后才渲染各链里的规则。
+	baseOrder := []string{"input", "forward", "output"}
+	var customOrder []string
 	for _, ch := range order {
+		isBase := false
+		for _, b := range baseOrder {
+			if ch == b {
+				isBase = true
+				break
+			}
+		}
+		if !isBase {
+			customOrder = append(customOrder, ch)
+		}
+	}
+	renderOrder := append(append([]string{}, baseOrder...), customOrder...)
+
+	for _, ch := range renderOrder {
 		// 链名同样只允许标识符：换行会把 chain 声明拆成两行，后面那段
-		// 就成了自由指令（例如 "forward\nflush ruleset"）。
+		// 就成了自由指令（例如 "forward\\nflush ruleset"）。非法链名绝
+		// 不能被"跳过继续渲染"，否则会静默丢掉整条链的规则。
 		if !chainRe.MatchString(ch) {
-			continue
+			return "", fmt.Errorf("非法链名 %q", ch)
 		}
 		hook := ""
 		switch ch {
@@ -52,7 +72,7 @@ func RenderNftables(rules []Rule) (string, error) {
 			hook = "type filter hook output priority 0; policy accept;"
 		}
 		if hook == "" {
-			// Custom chain: no hook, just a rule list.
+			// Custom chain: no hook, just a rule list. 不带 hook 的普通 chain。
 			b.WriteString(fmt.Sprintf("  chain %s {\n", ch))
 		} else {
 			b.WriteString(fmt.Sprintf("  chain %s {\n    %s\n", ch, hook))
@@ -65,10 +85,22 @@ func RenderNftables(rules []Rule) (string, error) {
 				// 规则没消失，反而变宽了，而且面板上看不出差别。
 				return "", err
 			}
-			// 动作必须是白名单里的终结符。否则 "accept\nflush ruleset" 这类值
+			// jump 规则：渲染成 `jump <target>`，不走 actionAllow 白名单。
+			if r.Jump != "" {
+				if r.Action != "" && r.Action != "jump" {
+					return "", fmt.Errorf("chain %q: action %q 与 jump 字段 %q 冲突（jump 规则的动作应为 jump 或为空）", ch, r.Action, r.Jump)
+				}
+				cond := ""
+				if len(parts) > 0 {
+					cond = strings.Join(parts, " ") + " "
+				}
+				b.WriteString("    " + cond + "jump " + r.Jump + "\n")
+				continue
+			}
+			// 动作必须是白名单里的终结符。否则 "accept\\nflush ruleset" 这类值
 			// 会直接写成两行——渲染层不能假设调用方一定先跑过 Validate。
 			if !actionAllow[r.Action] {
-				return "", fmt.Errorf("不支持的动作 %q（只允许 accept/drop/reject/return）", r.Action)
+				return "", fmt.Errorf("不支持的动作 %q（只允许 accept/drop/reject/return/jump）", r.Action)
 			}
 			cond := ""
 			if len(parts) > 0 {

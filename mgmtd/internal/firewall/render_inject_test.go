@@ -82,15 +82,85 @@ func TestValidateFieldsAcceptsLegit(t *testing.T) {
 	}
 }
 
-// 自定义链目前没有 jump 支持，链里的规则永远匹配不到流量。
-// 与其静默失效（用户以为配上了），不如在校验时明确拒绝。
-func TestValidateFieldsRejectsCustomChain(t *testing.T) {
-	err := validateFields([]Rule{{Chain: "my_chain", Proto: "udp", DPort: "53", Action: "return"}})
-	if err == nil {
-		t.Fatal("自定义链应被拒绝")
+// 自定义链现在合法：只要出现在某条规则的 Chain 字段里，就会被声明为
+// 不带 hook 的普通 chain。不再在校验时拒绝“未知链”。
+func TestValidateFieldsAcceptsCustomChain(t *testing.T) {
+	if err := validateFields([]Rule{
+		{Chain: "lan", Proto: "udp", DPort: "53", Action: "accept"},
+	}); err != nil {
+		t.Fatalf("自定义链应被接受: %v", err)
 	}
-	if !strings.Contains(err.Error(), "未知链") {
-		t.Errorf("错误信息应说明是未知链: %v", err)
+}
+
+// jump 到已声明的自定义链应当通过校验。
+func TestValidateFieldsAcceptsJump(t *testing.T) {
+	rules := []Rule{
+		{Chain: "input", Proto: "tcp", DPort: "22", Action: "accept"},
+		{Chain: "input", Jump: "lan", Action: "jump"},
+		{Chain: "lan", Proto: "udp", DPort: "53", Action: "accept"},
+		{Chain: "lan", Action: "drop"},
+	}
+	if err := validateFields(rules); err != nil {
+		t.Fatalf("合法 jump 应该通过: %v", err)
+	}
+}
+
+// jump 目标链必须已声明（至少有一条规则把它当作自己的 chain）。
+func TestValidateFieldsRejectsJumpToUndeclared(t *testing.T) {
+	err := validateFields([]Rule{
+		{Chain: "input", Jump: "nonexistent", Action: "jump"},
+	})
+	if err == nil {
+		t.Fatal("jump 到未声明的链应被拒绝")
+	}
+	if !strings.Contains(err.Error(), "未声明") {
+		t.Errorf("错误信息应说明目标链未声明: %v", err)
+	}
+}
+
+// jump 路径不能有环：A→B→A 应被拒绝。
+func TestValidateFieldsRejectsJumpLoop(t *testing.T) {
+	err := validateFields([]Rule{
+		{Chain: "a", Jump: "b", Action: "jump"},
+		{Chain: "b", Jump: "a", Action: "jump"},
+	})
+	if err == nil {
+		t.Fatal("jump 环路应被拒绝")
+	}
+	if !strings.Contains(err.Error(), "环路") {
+		t.Errorf("错误信息应说明存在环路: %v", err)
+	}
+}
+
+// 自链环 A→A 也应被拒绝。
+func TestValidateFieldsRejectsSelfJumpLoop(t *testing.T) {
+	err := validateFields([]Rule{
+		{Chain: "a", Jump: "a", Action: "jump"},
+	})
+	if err == nil {
+		t.Fatal("自环 jump 应被拒绝")
+	}
+}
+
+// 多层跳转无环应当通过：input→lan→dmz。
+func TestValidateFieldsAcceptsMultiHopJump(t *testing.T) {
+	rules := []Rule{
+		{Chain: "input", Jump: "lan", Action: "jump"},
+		{Chain: "lan", Jump: "dmz", Action: "jump"},
+		{Chain: "dmz", Proto: "tcp", DPort: "80", Action: "accept"},
+	}
+	if err := validateFields(rules); err != nil {
+		t.Fatalf("无环的多层 jump 应该通过: %v", err)
+	}
+}
+
+// jump 规则的动作必须是 jump 或为空，不能和其它动作冲突。
+func TestValidateFieldsRejectsJumpWithConflictingAction(t *testing.T) {
+	err := validateFields([]Rule{
+		{Chain: "input", Jump: "lan", Action: "drop"},
+	})
+	if err == nil {
+		t.Fatal("jump 字段和 drop 动作冲突应被拒绝")
 	}
 }
 

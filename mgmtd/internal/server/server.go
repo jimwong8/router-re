@@ -46,8 +46,8 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/htb"
 	"github.com/jimwong/router-re/mgmtd/internal/iface"
 	"github.com/jimwong/router-re/mgmtd/internal/iperf"
-	"github.com/jimwong/router-re/mgmtd/internal/iptv"
 	"github.com/jimwong/router-re/mgmtd/internal/ips"
+	"github.com/jimwong/router-re/mgmtd/internal/iptv"
 	"github.com/jimwong/router-re/mgmtd/internal/l2"
 	"github.com/jimwong/router-re/mgmtd/internal/logcenter"
 	"github.com/jimwong/router-re/mgmtd/internal/nat"
@@ -936,24 +936,15 @@ func (s *Server) handleInterfaces(w http.ResponseWriter, r *http.Request) {
 }
 
 // dhcpConfigFromStore 从 config.Store 读出一个 DHCPConfig。
+// dhcpConfigFromStore 返回 DHCP 配置中属于 v4 地址分配的那部分。
+//
+// 唯一的真源是 store 里的 "dhcp/server"（整份 ServerConfig JSON）。
+// 以前 GET /dhcp/config 读散装键（dhcp/interface、dhcp/range_start…），
+// POST /dhcp/server 写整份 JSON——两套存储，两个 GET 返回互相矛盾的"当前
+// 配置"，也是两个写入口互相覆盖的根因。现在统一成一个键，这里只做投影。
 func (s *Server) dhcpConfigFromStore() dhcp.DHCPConfig {
-	get := func(opt string) string {
-		v, _ := s.store.Get("dhcp", opt)
-		return v
-	}
-	cfg := dhcp.DHCPConfig{
-		Interface:  get("interface"),
-		RangeStart: get("range_start"),
-		RangeEnd:   get("range_end"),
-		Netmask:    get("netmask"),
-		Gateway:    get("gateway"),
-		LeaseTime:  get("lease_time"),
-	}
-	// DNS 存为逗号分隔（store 只存字符串）
-	if dns, _ := s.store.Get("dhcp", "dns"); dns != "" {
-		cfg.DNS = strings.Split(dns, ",")
-	}
-	return cfg
+	cfg, _ := s.loadDHCPServerConfig()
+	return cfg.DHCPConfig
 }
 
 // handleGetDHCPConfig returns the stored DHCP config plus its rendered dnsmasq text.
@@ -993,19 +984,14 @@ func (s *Server) handleSetDHCPConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, errBody(10009, "dhcp apply failed", applyErr.Error()))
 		return
 	}
-	set := func(opt, val string) {
-		if val != "" {
-			s.store.Set("dhcp", opt, val)
-		}
-	}
-	set("interface", cfg.Interface)
-	set("range_start", cfg.RangeStart)
-	set("range_end", cfg.RangeEnd)
-	set("netmask", cfg.Netmask)
-	set("gateway", cfg.Gateway)
-	set("lease_time", cfg.LeaseTime)
-	if len(cfg.DNS) > 0 {
-		s.store.Set("dhcp", "dns", strings.Join(cfg.DNS, ","))
+	// 持久化到和 /dhcp/server 相同的键，避免两套存储互相看不见。
+	// 注意这里是**整份** cfg（含 domain、static_leases），不是散装字段：
+	// 只写一部分会让另一个入口读到的配置缺字段。
+	b, _ := json.Marshal(cfg)
+	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
+		s.logAudit(r, "dhcp.config.set", cfg.Interface, "fail", "persist: "+err.Error())
+		writeJSON(w, 500, errBody(10016, "persist failed", err.Error()))
+		return
 	}
 	if cfg.Domain != "" {
 		s.store.Set("dhcp", "domain", cfg.Domain)
@@ -1058,8 +1044,12 @@ func (s *Server) handleGetFirewallRules(w http.ResponseWriter, r *http.Request) 
 		action, _ := s.store.Get("firewall", itoa(i)+".action")
 		src, _ := s.store.Get("firewall", itoa(i)+".src")
 		dst, _ := s.store.Get("firewall", itoa(i)+".dst")
+		// jump 必须一起读回来，否则 GET 返回的规则看着像普通规则，
+		// 用户编辑后保存会把这个字段抹掉——跳转链静默失效。
+		jump, _ := s.store.Get("firewall", itoa(i)+".jump")
 		rules = append(rules, firewall.Rule{
 			Chain: chain, Src: src, Dst: dst, Proto: proto, DPort: dport, Action: action,
+			Jump: jump,
 		})
 	}
 	// 渲染失败（存量数据里有非法字段）不能 500 掉整个读取——那样用户连
@@ -1107,9 +1097,12 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 		s.store.Set("firewall", key+".proto", rule.Proto)
 		s.store.Set("firewall", key+".dport", rule.DPort)
 		s.store.Set("firewall", key+".action", rule.Action)
+		s.store.Set("firewall", key+".jump", rule.Jump)
 	}
+	// jump 也要列进清理列表：否则删掉一条 jump 规则后，同一索引上如果
+	// 新规则不是 jump，旧的 jump 值会留成幽灵，让渲染多出一条跳转。
 	s.unsetIndexedFrom("firewall", len(req.Rules), oldMax,
-		"chain", "src", "dst", "proto", "dport", "action")
+		"chain", "src", "dst", "proto", "dport", "action", "jump")
 	s.logAudit(r, "firewall.rules.set", fmt.Sprintf("%d rules", len(req.Rules)), "ok", "")
 	nftText, rerr := firewall.RenderNftables(req.Rules)
 	if rerr != nil {
@@ -2348,13 +2341,13 @@ func (s *Server) handleWANStatus(w http.ResponseWriter, r *http.Request) {
 			st.IP = it.IP
 		}
 		out = append(out, map[string]interface{}{
-			"name":      it.Name,
-			"interface": it.Name,
-			"gateway":   st.Peer,
-			"alive":     st.Running,
-			"type":      string(spec.Type),
-			"ip":        st.IP,
-			"uptime_sec": st.UptimeSec,
+			"name":          it.Name,
+			"interface":     it.Name,
+			"gateway":       st.Peer,
+			"alive":         st.Running,
+			"type":          string(spec.Type),
+			"ip":            st.IP,
+			"uptime_sec":    st.UptimeSec,
 			"default_route": st.DefaultRoute,
 		})
 	}
@@ -2415,10 +2408,37 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 校验 selector 格式
+	const maxKbps = 10_000_000 // 10 Gbit/s = 10,000,000 kbit/s
 	for _, lim := range req.Limits {
 		if _, _, err := qos.ParseSelector(lim.Selector); err != nil {
 			s.logAudit(r, "qos.client_limits.set", "", "fail", "validate: "+err.Error())
 			writeJSON(w, 422, errBody(10021, "invalid client selector", err.Error()))
+			return
+		}
+		// UploadKbps/DownloadKbps 必须在合法范围内，否则直接拼进
+		// `tc ... rate %dkbit` 会生成畸形参数。
+		//
+		// 0 是合法值：qos 包约定 <=0 表示"该方向不限制"，前端 el-input-number
+		// 的 min 就是 0、默认值也是 0，"只限下载不限上传"是最常见的用法。
+		// 这里先前把它一并拒掉，会把这种正常配置卡死，所以只拒绝负数
+		// （无意义）和超过上限的值。
+		for name, kbps := range map[string]int{"upload_kbps": lim.UploadKbps, "download_kbps": lim.DownloadKbps} {
+			if kbps < 0 || kbps > maxKbps {
+				s.logAudit(r, "qos.client_limits.set", "", "fail",
+					fmt.Sprintf("invalid %s %d", name, kbps))
+				writeJSON(w, 422, errBody(10023, "invalid client limit rate",
+					fmt.Sprintf("%s must be between 0 and %d kbit/s (0 = 不限制, got %d)", name, maxKbps, kbps)))
+				return
+			}
+		}
+		// 上传限速在 tc 层没有实现（需要 ifb 虚拟网卡接住 ingress 流量，
+		// 多 WAN 时 ifb 只有一个重定向点，做法不可靠）。以前是接口接受、
+		// 持久化、界面回显"已设置"，实际一个字节都没限——这比明确报错危险。
+		// 现在在入口就说清楚，用户不会以为设上了。
+		if lim.UploadKbps > 0 {
+			s.logAudit(r, "qos.client_limits.set", "", "fail", "upload limit not implemented")
+			writeJSON(w, 422, errBody(10024, "upload limit not implemented",
+				"上传限速暂未实现（tc 层需要 ifb 才能接住 ingress 流量）。请把 upload_kbps 设为 0，只配置 download_kbps"))
 			return
 		}
 	}
@@ -4602,18 +4622,36 @@ func (s *Server) handleSetDHCPServer(w http.ResponseWriter, r *http.Request) {
 	}
 
 	confPath := dhcp.DefaultConfPath
-	// store 先持久化 JSON 原文。
+	// 先记下旧配置：应用失败时要能恢复，否则会留下"返回 500 但配置已改"
+	// 的不一致状态——用户以为没保存，重启后却生效了新配置。
+	prevRaw, _ := s.store.Get("dhcp", dhcpServerStoreKey)
+
+	// store 先持久化 JSON 原文，失败必须报出来（只读文件系统/磁盘满时
+	// 以前会静默通过，重启后配置回退到旧值也没人知道）。
 	b, _ := json.Marshal(cfg)
-	s.store.Set("dhcp", dhcpServerStoreKey, string(b))
+	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
+		s.logAudit(r, "dhcp.server.set", cfg.Interface, "fail", "persist: "+err.Error())
+		writeJSON(w, 500, errBody(10015, "persist failed", err.Error()))
+		return
+	}
 
 	detail := ""
 	applyErr := dhcp.Apply(s.dhcpApplier.R, cfg, confPath)
 	if applyErr != nil {
 		detail = applyErr.Error()
+		// 回滚持久化：把 store 恢复成应用前的值（没有旧值时清空）。
+		if prevRaw != "" {
+			_ = s.store.Set("dhcp", dhcpServerStoreKey, prevRaw)
+		} else {
+			_ = s.store.Set("dhcp", dhcpServerStoreKey, "")
+		}
+		s.logAudit(r, "dhcp.server.set", cfg.Interface, "fail", "apply: "+detail)
+		writeJSON(w, 500, errBody(10011, "dhcp apply failed", detail+"（配置已回滚到上一版）"))
+		return
 	}
 	dnsmasq := cfg.RenderDnsmasq()
 	writeJSON(w, 200, map[string]interface{}{
-		"applied": applyErr == nil,
+		"applied": true,
 		"config":  cfg,
 		"dnsmasq": dnsmasq,
 		"detail":  detail,
@@ -5729,7 +5767,10 @@ func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Confirm bool `json:"confirm"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, errBody(11017, "invalid body", err.Error()))
+		return
+	}
 	raw, _ := s.store.Get("htb", "smart-plan")
 	if raw == "" {
 		writeJSON(w, 422, errBody(11018, "no smart plan", "run smart plan first"))
@@ -5744,6 +5785,12 @@ func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(11018, "bad plan", err.Error()))
 		return
 	}
+	// smart apply 是破坏性下发（del + 重建整棵树），必须与
+	// handleSetHTBConfig 的全量写串行化，否则两个 del+add 交错会拉长
+	// 限速空窗甚至把 qdisc 树弄乱。htbMu 已在 handleHTBApply / handleSetHTBConfig
+	// 中持有，这里也持同一把锁。
+	s.htbMu.Lock()
+	defer s.htbMu.Unlock()
 	ok, msg := htb.Apply(execx.DefaultRunner{}, cfg)
 	writeJSON(w, 200, map[string]interface{}{"applied": ok, "detail": msg})
 }

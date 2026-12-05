@@ -131,49 +131,83 @@ func acceptCoversMgmtPort(r Rule) bool {
 	return false
 }
 
+// baseChains 是三个带 hook 的内建链，只有它们才能出现在规则的 Chain 字段里
+// 作为入口；其它链名都是用户自定义链（不带 hook 的普通 chain）。
+var baseChains = []string{"input", "forward", "output"}
+
+// validateFields 先做字段级白名单校验，再处理自定义链 + jump 的跨规则约束：
+//
+// 1. 链名只允许标识符形态；input/forward/output 是 base chain，其它匹配
+//    chainRe 的名字都视为用户自定义链（chain lan { ... }，不带 hook）。
+// 2. base chain 里的规则可用 Jump 字段跳到自定义链；目标链必须已声明
+//   （即至少有一条规则的 Chain 等于那个名字），否则报「jump 到不存在的链」。
+// 3. DFS 检测跳转图里的环（A→B→A），有环直接报错。
+// 4. input 链上的裸 drop 仍然要求管理端口豁免（MgmtPort 联动，保留上一轮行为）。
+//
+// 自定义链内部如果含裸 drop 且最终会 jump 回 input，这条裸 drop 会绕过
+// input 链的管理端口豁免检查。这种跨链联动目前暂不校验（见 remaining_unknowns），
+// 不假装做了。
 func validateFields(rules []Rule) error {
 	if len(rules) > 1000 {
 		return fmt.Errorf("too many rules: %d (max 1000)", len(rules))
 	}
 
-	// 链名只能是三个内建 hook。渲染层对未知链名只声明 `chain xxx { }`
-	// 而不带 hook 类型，那种链里的规则永远匹配不到任何流量——用户存了
-	// 一条规则、界面显示成功、实际什么也没做。宁可在校验时拒绝。
-	validChains := map[string]bool{"input": true, "forward": true, "output": true}
+	// 声明的链名集合：base chains 永远算已声明；自定义链只要出现在某条规则的
+	// Chain 字段里就算声明了（渲染层会把它声明为不带 hook 的 chain）。
+	declared := map[string]bool{}
+	for _, b := range baseChains {
+		declared[b] = true
+	}
+	for i, r := range rules {
+		ch := r.Chain
+		if ch == "" {
+			ch = "forward" // 空 chain 默认归 forward
+		}
+		if !chainRe.MatchString(ch) {
+			return fmt.Errorf("rule %d: 非法链名 %q（只允许字母数字下划线，且不能以数字或连字符开头）", i, ch)
+		}
+		declared[ch] = true
+	}
 
-	// 往下扫的过程中记着"前面有没有 input accept"。
-	//
-	// 判据要精确：`input` 链上带匹配条件的 drop 是正常用法
-	// （比如 `icmp drop`、`dport 23 drop`），只拒那一类流量。真正会
-	// 把管理员锁在门外的是**不带任何匹配条件的裸 drop**——那条会拒掉
-	// 所有入站包，包括 SSH/HTTPS 管理通道。nft 顺序匹配，所以只有在它
-	// 之前出现过 input accept 才有救。
-	//
-	// 光有"任意一条 accept"还不够。实际撞过一次：测试里放了
-	// `tcp dport 22 accept` + `drop`，SSH 保住了，但管理 API 的 9090
-	// 被 drop 挡住，页面再也打不开，只能进控制台 nft delete 才救回来。
-	// 所以要检查的是：豁免里必须包含管理端口。
+	// 跳转图：源链 -> 跳转目标链。只统计 Jump 非空的规则。
+	jumpTargets := map[string][]string{} // chain -> []target
+
+	// input 链裸 drop 检查用的状态。
+	// 判据要精确：只有「不带任何匹配条件的裸 drop/reject」才会把管理员
+	// 锁在门外；带 proto/dport/src/dst 的 drop 是正常用法，不受限。
+	// 只有在裸 drop 之前出现过覆盖管理端口的 input accept 才放行。
 	seenInputAccept := false
 	coversMgmt := false
 
 	for i, r := range rules {
-		if r.Chain != "" && !chainRe.MatchString(r.Chain) {
-			return fmt.Errorf("rule %d: invalid chain %q", i, r.Chain)
-		}
-		if r.Chain != "" && !validChains[r.Chain] {
-			return fmt.Errorf("rule %d: 未知链 %q（只支持 input/forward/output）。"+
-				"自定义链里的规则不带 hook，永远不会被匹配", i, r.Chain)
+		ch := r.Chain
+		if ch == "" {
+			ch = "forward"
 		}
 
-		// 先记录 accept，再判断 drop，保证同一行里的 accept 能算作自己的豁免前提
-		if r.Chain == "input" && r.Action == "accept" {
+		// 链名形态已在上面统一校验；这里不再做「未知链」拒绝——自定义链
+		// 现在是合法的，渲染层会把它声明为不带 hook 的 chain。
+
+		// jump 字段处理：目标链必须已声明，否则拒绝（防悬空目标）。
+		if r.Jump != "" {
+			if !declared[r.Jump] {
+				return fmt.Errorf("rule %d: jump 目标链 %q 未声明（没有任何规则把 %q 声明为 chain），跳转目标不存在", i, r.Jump, r.Jump)
+			}
+			if r.Action != "" && r.Action != "jump" {
+				return fmt.Errorf("rule %d: action %q 与 jump 字段 %q 冲突（jump 规则的动作应为 jump 或为空）", i, r.Action, r.Jump)
+			}
+			jumpTargets[ch] = append(jumpTargets[ch], r.Jump)
+		}
+
+		// 先记录 accept，再判断 drop，保证同一行里的 accept 能算作自己的豁免前提。
+		if ch == "input" && r.Action == "accept" {
 			seenInputAccept = true
 			if acceptCoversMgmtPort(r) {
 				coversMgmt = true
 			}
 		}
 		bareDrop := r.Proto == "" && r.Src == "" && r.Dst == "" && r.DPort == ""
-		if r.Chain == "input" && bareDrop && (r.Action == "drop" || r.Action == "reject") {
+		if ch == "input" && bareDrop && (r.Action == "drop" || r.Action == "reject") {
 			if !seenInputAccept {
 				return fmt.Errorf("rule %d: 这条 input 规则没有任何匹配条件，会拒掉所有入站流量，"+
 					"包括你自己的 SSH/HTTPS 管理通道，而且再也没法从网页上改回来。"+
@@ -212,11 +246,54 @@ func validateFields(rules []Rule) error {
 				return fmt.Errorf("rule %d: dport out of range %q", i, r.DPort)
 			}
 		}
-		if !actionAllow[r.Action] {
+		// jump 规则的动作由 jump 字段决定，不再走 actionAllow 白名单；
+		// 非 jump 规则的动作必须在白名单里。
+		if r.Jump == "" && !actionAllow[r.Action] {
 			return fmt.Errorf("rule %d: unsupported action %q", i, r.Action)
 		}
 	}
+
+	// 防环：DFS 三色标记，0=未访问，1=在栈中，2=已完成。遇到在栈中的节点
+	// 说明有回边，即存在 jump 环（A→B→A）。
+	if hasJumpLoop(jumpTargets) {
+		return fmt.Errorf("jump 路径存在环路（A→B→A），会导致包无限跳转，请检查各链的 jump 目标")
+	}
+
 	return nil
+}
+
+// hasJumpLoop 用 DFS 检测跳转图里是否有环。state: 0=未访问, 1=在递归栈中,
+// 2=已完全访问。遇到状态为 1 的节点说明找到回边，即存在环。
+// 这里使用显式递归实现真正的 DFS 环检测，不靠递归深度限制糊弄。
+func hasJumpLoop(jumpTargets map[string][]string) bool {
+	state := map[string]int{} // 0/1/2，默认 0 = 未访问
+
+	var dfs func(node string) bool
+	dfs = func(node string) bool {
+		if state[node] == 1 {
+			return true // 回边 → 成环
+		}
+		if state[node] == 2 {
+			return false // 已处理过，无环
+		}
+		state[node] = 1 // 入栈
+		for _, nb := range jumpTargets[node] {
+			if dfs(nb) {
+				return true
+			}
+		}
+		state[node] = 2 // 出栈，标记完成
+		return false
+	}
+
+	for node := range jumpTargets {
+		if state[node] == 0 {
+			if dfs(node) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // normalizeCIDR 把裸 IP 补成 /32 或 /128，供 ParseCIDR 校验。

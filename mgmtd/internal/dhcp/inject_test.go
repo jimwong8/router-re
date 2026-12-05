@@ -72,6 +72,9 @@ func TestRenderDnsmasqNoInjection(t *testing.T) {
 }
 
 // 禁用状态下 prefix("# ") 只保护整段的第一行 —— 字段里的换行会逃出注释。
+// no-dhcp-interface=<iface> 是例外：禁用时它必须是激活行，才能让 dnsmasq 停止
+// 在该接口上提供 DHCP。因此该测试只断言：除了 no-dhcp-interface= 之外，
+// 其余所有行都必须以 # 开头。
 func TestRenderDnsmasqDisabledFullyCommented(t *testing.T) {
 	c := baseServer()
 	c.Enabled = false
@@ -79,7 +82,7 @@ func TestRenderDnsmasqDisabledFullyCommented(t *testing.T) {
 	c.Domain = "lan\nno-resolv"
 	out := c.RenderDnsmasq()
 	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-		if line == "" {
+		if line == "" || strings.HasPrefix(line, "no-dhcp-interface=") {
 			continue
 		}
 		if !strings.HasPrefix(line, "#") {

@@ -60,7 +60,10 @@
           <el-input v-model="newClient.selector" placeholder="ip:192.168.1.100 或 mac:aa:bb:cc:dd:ee:ff" style="width: 260px" />
         </el-form-item>
         <el-form-item label="上行 (kbps)">
-          <el-input-number v-model="newClient.upload_kbps" :min="0" :max="1000000" />
+          <!-- 上传限速在 tc 层没有实现（要 ifb 接住 ingress 流量，多 WAN 不可靠），
+               后端会拒绝 upload_kbps>0。这里直接禁用输入，免得用户填了才发现不管用。 -->
+          <el-input-number v-model="newClient.upload_kbps" :min="0" :max="0" disabled />
+          <span class="hint-text" style="margin-left:8px;color:#909399;font-size:12px">暂不支持</span>
         </el-form-item>
         <el-form-item label="下行 (kbps)">
           <el-input-number v-model="newClient.download_kbps" :min="0" :max="1000000" />

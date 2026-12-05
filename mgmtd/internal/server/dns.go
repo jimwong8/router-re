@@ -33,10 +33,9 @@ func (s *Server) handleGetDNSConfig(w http.ResponseWriter, r *http.Request) {
 
 // handleSetDNSConfig validates, persists, then applies the config.
 //
-// Persist-before-apply: the operator's edit must survive even when the live
-// apply fails (no CAP_NET_ADMIN in a dev box, dnsmasq not installed, a
-// transient error). `applied` is reported separately so the UI can say
-// "saved but not active" instead of silently losing the change.
+// 持久化优先且失败即返回 500：_ = s.store.Set 的错误不能再被吞掉，否则“运行态是
+// 新配置、持久化是旧配置”，下一轮 restore/reboot 会静默回滚。Set 失败时
+// 不再继续 Apply，避免把运行态带到不一致的状态。
 func (s *Server) handleSetDNSConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg dnsproxy.Config
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
@@ -48,7 +47,10 @@ func (s *Server) handleSetDNSConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, _ := json.Marshal(cfg)
-	_ = s.store.Set("dns", "proxy", string(b))
+	if err := s.store.Set("dns", "proxy", string(b)); err != nil {
+		writeJSON(w, 500, errBody(10134, "store fail", err.Error()))
+		return
+	}
 
 	applied := false
 	detail := ""

@@ -162,7 +162,15 @@ func (s *Server) handleSetDPIEngine(w http.ResponseWriter, r *http.Request) {
 		}
 		detail := ""
 		if stopErr != nil {
+			// 停止失败不能报 applied:true。队列可能没关掉、数据面还在收包，
+			// 界面却说"已停止"，等于把运行中的引擎藏起来。
 			detail = stopErr.Error()
+			s.logAudit(r, "dpi.engine.set", "", "fail", "stop: "+detail)
+			writeJSON(w, 500, map[string]interface{}{
+				"enabled": false, "applied": false, "error": detail,
+				"config": cfg, "status": s.dpiEngine.Status(),
+			})
+			return
 		}
 		writeJSON(w, 200, map[string]interface{}{
 			"enabled": false, "applied": true, "detail": detail,

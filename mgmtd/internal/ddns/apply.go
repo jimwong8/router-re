@@ -56,7 +56,10 @@ func RenderTimesyncd(cfg NTPConfig) string {
 	}
 	s := fmt.Sprintf("[Time]\nNTP=%s\n", stringsJoin(valid, " "))
 	if !cfg.Enabled {
-		s += "# Enabled=false commented out; keep above line for manual toggle.\n"
+		// 禁用时 NTP= 行保留，供人工恢复时直接取消注释；真正的“停”靠
+		// ApplyTimesyncd 中的 systemctl stop systemd-timesyncd，配置里的
+		// NTP= 行本身不会生效（服务已停）。
+		s += "# NTP= 保留（禁用态，人工恢复时取消注释）；停用靠 systemctl stop systemd-timesyncd\n"
 	}
 	return s
 }

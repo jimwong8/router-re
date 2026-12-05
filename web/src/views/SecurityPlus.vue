@@ -272,6 +272,13 @@
                 <PresetInput v-model="scope.row.DPort" :presets="PORTS" size="small" placeholder="如 80 或 8000-9000" style="width:100%" />
               </template>
             </el-table-column>
+            <el-table-column prop="Jump" label="跳转目标" width="130">
+              <template #default="scope">
+                <!-- 填了目标链等于 "jump <target>"：把包交给这条自定义链继续匹配。
+                     留空就是普通规则。后端会校验目标链必须已在别的规则里声明过。 -->
+                <el-input v-model="scope.row.Jump" size="small" placeholder="如 lan（留空不跳转）" />
+              </template>
+            </el-table-column>
             <el-table-column prop="Action" label="动作" width="120">
               <template #default="scope">
                 <el-select v-model="scope.row.Action" size="small" style="width:100%">
@@ -721,7 +728,7 @@ async function applyTimeSchedule() {
 const fwLoading = ref(false);
 const fwSaving = ref(false);
 const fwDetail = ref('');
-const fwRules = ref<{Chain: string; Src: string; Dst: string; Proto: string; DPort: string; Action: string}[]>([]);
+const fwRules = ref<{Chain: string; Src: string; Dst: string; Proto: string; DPort: string; Action: string; Jump: string}[]>([]);
 const fwNft = ref('');
 
 async function loadFirewall() {
@@ -742,7 +749,7 @@ async function loadFirewall() {
 }
 
 function addFirewallRule() {
-  fwRules.value.push({ Chain: 'input', Src: '', Dst: '', Proto: '', DPort: '', Action: 'accept' });
+  fwRules.value.push({ Chain: 'input', Src: '', Dst: '', Proto: '', DPort: '', Action: 'accept', Jump: '' });
 }
 
 function removeFirewallRule(index: number) {
@@ -754,7 +761,10 @@ async function saveFirewall() {
   fwDetail.value = '';
   fwNft.value = '';
   try {
-    const res = await api.post('/api/v1/firewall/rules', { rules: fwRules.value });
+    // 填了 Jump 的规则，后端要求 Action 为空或 "jump"；这里统一成 "jump"，
+    // 免得用户填了目标链却因为 Action 还是 accept 被校验拒掉。
+    const payload = fwRules.value.map((r) => (r.Jump ? { ...r, Action: 'jump' } : r));
+    const res = await api.post('/api/v1/firewall/rules', { rules: payload });
     const d = res.data || {};
     fwRules.value = d.rules || [];
     if (d.nft) fwNft.value = d.nft;

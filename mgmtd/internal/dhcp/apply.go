@@ -90,17 +90,23 @@ func (a *Applier) ApplyServer(cfg ServerConfig) error {
 // 失败时不再"重跑一遍"——原实现把所有方法试完后又跑一遍 systemctl 和
 // init.d，返回的错误来自第二轮，第一轮的真实原因被覆盖，而且一次失败
 // 要等四次超时。
-func (a *Applier) restartDnsmasq() error {
-	sysOut, sysErr := a.R.Run("systemctl", "restart", "dnsmasq")
+func restartDnsmasq(r execx.Runner) error {
+	sysOut, sysErr := r.Run("systemctl", "restart", "dnsmasq")
 	if sysErr == nil {
 		return nil
 	}
-	initOut, initErr := a.R.Run("/etc/init.d/dnsmasq", "restart")
+	initOut, initErr := r.Run("/etc/init.d/dnsmasq", "restart")
 	if initErr == nil {
 		return nil
 	}
 	return fmt.Errorf("systemctl restart: %v (%s); init.d restart: %v (%s)",
 		sysErr, strings.TrimSpace(sysOut), initErr, strings.TrimSpace(initOut))
+}
+
+// restartDnsmasq 是 Applier 方法的薄封装，供外部调用方（如 server_config.go
+// 的包级 Apply）复用同一套重启逻辑，避免两处实现分叉。
+func (a *Applier) restartDnsmasq() error {
+	return restartDnsmasq(a.R)
 }
 
 // parseLeases 解析 dnsmasq 租约文件内容（每行 5 字段：expiry mac ip hostname clientid）。

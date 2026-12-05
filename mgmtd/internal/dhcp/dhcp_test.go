@@ -144,9 +144,20 @@ func TestRenderServerConfigDisabledPrefix(t *testing.T) {
 		"# dhcp-option=6",
 		"# domain=router.local",
 		"# dhcp-host=aa:bb:cc:dd:ee:01,192.168.1.50,box",
+		// no-dhcp-interface 是激活行（不能加 #），让 dnsmasq 停在该接口上提供 DHCP
+		"no-dhcp-interface=lan",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("disabled render missing %q:\n%s", want, out)
+		}
+	}
+	// 其余所有行必须仍被注释掉
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "no-dhcp-interface=") {
+			continue
+		}
+		if !strings.HasPrefix(line, "#") {
+			t.Fatalf("禁用状态下有成活行 %q:\n%s", line, out)
 		}
 	}
 }

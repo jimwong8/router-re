@@ -38,19 +38,20 @@ func TestApplyWritesConfigAndReloads(t *testing.T) {
 		t.Fatalf("config missing gateway option:\n%s", s)
 	}
 
-	// 断言 reload 被调用过（通过 FakeRunner 记录：systemctl reload dnsmasq 或 init.d reload）
+	// 断言 restart 被调用过（通过 FakeRunner 记录：systemctl restart dnsmasq 或 init.d restart）
+	// dnsmasq 的 dhcp-range 变更在 SIGHUP（reload）下不保证生效，必须用 restart。
 	calls := r.getCalls()
-	foundReload := false
+	foundRestart := false
 	for _, c := range calls {
 		argsStr := strings.Join(c.args, " ")
-		if (c.name == "systemctl" && argsStr == "reload dnsmasq") ||
-			(c.name == "/etc/init.d/dnsmasq" && argsStr == "reload") {
-			foundReload = true
+		if (c.name == "systemctl" && argsStr == "restart dnsmasq") ||
+			(c.name == "/etc/init.d/dnsmasq" && argsStr == "restart") {
+			foundRestart = true
 			break
 		}
 	}
-	if !foundReload {
-		t.Logf("calls: %v (reload may have been attempted via kill -HUP on stub path)", calls)
+	if !foundRestart {
+		t.Fatalf("expected dnsmasq restart call, got: %v", calls)
 	}
 }
 

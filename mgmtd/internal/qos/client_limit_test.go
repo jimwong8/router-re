@@ -1,6 +1,7 @@
 package qos
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -52,8 +53,8 @@ func TestParseSelectorInvalid(t *testing.T) {
 
 func TestRenderClientMarkNft(t *testing.T) {
 	limits := []ClientLimit{
-		{Selector: "ip:192.168.1.100", DownloadKbps: 5000, UploadKbps: 1000},
-		{Selector: "mac:aa:bb:cc:dd:ee:ff", DownloadKbps: 3000, UploadKbps: 0},
+		{Selector: "ip:192.168.1.100", DownloadKbps: 5000},
+		{Selector: "mac:aa:bb:cc:dd:ee:ff", DownloadKbps: 3000},
 	}
 	out, err := RenderClientMarkNft(limits)
 	if err != nil {
@@ -66,8 +67,9 @@ func TestRenderClientMarkNft(t *testing.T) {
 	if !strings.Contains(out, "chain mark_prerouting") {
 		t.Fatalf("missing prerouting chain:\n%s", out)
 	}
-	if !strings.Contains(out, "chain mark_postrouting") {
-		t.Fatalf("missing postrouting chain:\n%s", out)
+	// postrouting chain 已移除：没有 tc 类消费上传 mark，留着只会误导。
+	if strings.Contains(out, "mark_postrouting") {
+		t.Fatalf("不应再出现上传 mark chain:\n%s", out)
 	}
 	// IP 选择的下载方向（prerouting saddr）
 	if !strings.Contains(out, "ip saddr 192.168.1.100") {
@@ -77,9 +79,9 @@ func TestRenderClientMarkNft(t *testing.T) {
 	if !strings.Contains(out, "ether saddr aa:bb:cc:dd:ee:ff") {
 		t.Fatalf("missing ether saddr rule:\n%s", out)
 	}
-	// 上传方向（postrouting daddr）—只有第一条有 UploadKbps>0
-	if !strings.Contains(out, "ip daddr 192.168.1.100") {
-		t.Fatalf("missing postrouting ip daddr rule:\n%s", out)
+	// 上传 mark 已移除：未实现的 upload_kbps 不应再产生 postrouting 规则。
+	if strings.Contains(out, "mark_postrouting") || strings.Contains(out, "ip daddr") {
+		t.Fatalf("不应再出现上传 mark 规则:\n%s", out)
 	}
 	// mark 值 = ClientMarkBase + 0 = 0x100
 	if !strings.Contains(out, "meta mark set 0x100") {
@@ -102,8 +104,8 @@ func TestRenderClientMarkNftBadSelector(t *testing.T) {
 
 func TestRenderClientTcCommands(t *testing.T) {
 	limits := []ClientLimit{
-		{Selector: "ip:192.168.1.100", DownloadKbps: 5000, UploadKbps: 1000, Comment: "laptop"},
-		{Selector: "mac:aa:bb:cc:dd:ee:ff", DownloadKbps: 3000, UploadKbps: 0},
+		{Selector: "ip:192.168.1.100", DownloadKbps: 5000, Comment: "laptop"},
+		{Selector: "mac:aa:bb:cc:dd:ee:ff", DownloadKbps: 3000},
 	}
 	cmds, err := RenderClientTcCommands(limits, "eth0")
 	if err != nil {
@@ -203,6 +205,38 @@ func TestApplyClientLimitsEmpty(t *testing.T) {
 	r := &recordingRunner{}
 	if err := ApplyClientLimits(r, nil, "eth0"); err == nil {
 		t.Fatal("expected error for empty limits")
+	}
+}
+
+// nft delete table 的"表不存在"可忽略，其它错误必须上报，不能静默吞掉。
+type errRunner struct{ deleteErr error }
+
+func (r *errRunner) Run(name string, args ...string) (string, error) {
+	return "", r.deleteErr
+}
+func (r *errRunner) RunWithInput(input, name string, args ...string) (string, error) {
+	return "", r.deleteErr
+}
+
+func TestApplyClientLimitsDeleteTableErrors(t *testing.T) {
+	limits := []ClientLimit{{Selector: "ip:192.168.1.100", DownloadKbps: 1000}}
+	for _, tc := range []struct {
+		err    error
+		wantOK bool
+	}{
+		{fmt.Errorf("line 1: no such file or directory"), true},
+		{fmt.Errorf("permission denied"), false},
+	} {
+		r := &errRunner{deleteErr: tc.err}
+		err := ApplyClientLimits(r, limits, "eth0")
+		if tc.wantOK {
+			// "表不存在"可忽略：不应因此中断，后续 nft/tc 调用照常进行。
+			if err != nil && strings.Contains(err.Error(), "nft delete table") {
+				t.Errorf("表不存在不应中断 Apply: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "nft delete table") {
+			t.Errorf("%v: 真实错误必须上报，得到 %v", tc.err, err)
+		}
 	}
 }
 

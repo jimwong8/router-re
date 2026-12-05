@@ -55,6 +55,14 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 	if len(limits) == 0 {
 		return "", fmt.Errorf("no client limits")
 	}
+	// 上传限速尚未实现：RenderClientTcCommands 只对 download class 下发
+	// tc 规则，这里若继续给上传流量打 mark，只会让运维以为限速已生效。
+	// 拒绝在渲染入口，保证 API 不会拿到"看起来成功"的配置。
+	for _, lim := range limits {
+		if lim.UploadKbps > 0 {
+			return "", fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
+		}
+	}
 	var b strings.Builder
 	b.WriteString("table inet router_client_qos {\n")
 
@@ -78,26 +86,6 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 	}
 	b.WriteString("  }\n")
 
-	// postrouting chain：匹配上行（upload），按 IP 目的地址或 MAC 目的地址
-	b.WriteString("  chain mark_postrouting {\n")
-	b.WriteString("    type filter hook postrouting priority mangle; policy accept;\n")
-	for i, lim := range limits {
-		kind, val, err := ParseSelector(lim.Selector)
-		if err != nil {
-			return "", err
-		}
-		if lim.UploadKbps <= 0 {
-			continue
-		}
-		mark := ClientMarkBase + i
-		if kind == "mac" {
-			b.WriteString(fmt.Sprintf("    ether daddr %s meta mark set %#x\n", val, mark))
-		} else {
-			b.WriteString(fmt.Sprintf("    ip daddr %s meta mark set %#x\n", val, mark))
-		}
-	}
-	b.WriteString("  }\n")
-
 	b.WriteString("}\n")
 	return b.String(), nil
 }
@@ -110,7 +98,8 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 //  3. tc filter replace dev <dev> parent 1: protocol ip handle <mark> fw classid 1:<i+1>（按 mark 分流）
 //
 // 注意：本实现只做 download 方向（htb 挂在 root，match fw mark 到下行类）。
-// Upload 方向需要 ifb（Intermediate Functional Block）镜像到虚拟接口——简化版用注释说明。
+// Upload 方向需要 ifb 把 wan ingress 镜像到虚拟接口；多 WAN 下 ifb 只有一个
+// 重定向点，无法可靠分流，所以当前明确拒绝 UploadKbps>0，而不是静默忽略。
 func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) {
 	if dev == "" {
 		dev = "eth0"
@@ -123,6 +112,13 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 	}
 	if len(limits) == 0 {
 		return nil, fmt.Errorf("no client limits")
+	}
+	// 上传限速没有 tc class 消费 mark：接受它等于"界面显示已设置但完全无效"。
+	// 必须在下发任何命令之前拒绝，避免半下发。
+	for _, lim := range limits {
+		if lim.UploadKbps > 0 {
+			return nil, fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
+		}
 	}
 	cmds := make([]string, 0, len(limits)*3+2)
 	// 根 qdisc：先 del 再 add。`tc qdisc replace` 在 root 已是 htb 时会报
@@ -159,13 +155,47 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 //  3. 逐条执行 tc 命令
 //
 // 使用传入的 execx.Runner（测试可注入 FakeRunner 断言命令序列）。
+// isNoSuchQdiscErr 判断 tc 报的错是不是"根 qdisc 不存在"。
+// 只认这几种措辞，其它（Operation not permitted / Device or resource busy）
+// 必须上抛。
+func isNoSuchQdiscErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{
+		"cannot find qdisc",
+		"no such file or directory",
+		"cannot delete qdisc with handle of zero",
+		"rtnetlink answers: invalid argument",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func ApplyClientLimits(r execx.Runner, limits []ClientLimit, dev string) error {
 	if len(limits) == 0 {
 		return fmt.Errorf("no client limits")
 	}
-	// 1. 幂等删除旧 table（首次不存在报错，忽略——nft delete 不存在的表返回非零）
+	// 上传限速没有实际生效路径：在下发任何 nft/tc 命令前拒绝，
+	// 避免"API 返回成功但上传完全不限速"的假象。
+	for _, lim := range limits {
+		if lim.UploadKbps > 0 {
+			return fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
+		}
+	}
+	// 1. 幂等删除旧 table（首次不存在时 tc/nft 会返回非零，仅这种情况可忽略）。
+	// 不用 `_ = err` 吞掉：其它错误必须显式判定，避免真实故障被静默掩盖。
 	if _, err := r.Run("nft", "delete", "table", "inet", "router_client_qos"); err != nil {
-		_ = err // 表不存在或删除失败都继续：管理面会被重复调用，幂等靠"先删再建"
+		msg := strings.ToLower(err.Error())
+		if !strings.Contains(msg, "no such file") &&
+			!strings.Contains(msg, "does not exist") &&
+			!strings.Contains(msg, "no such table") {
+			return fmt.Errorf("nft delete table: %w", err)
+		}
 	}
 	// 2. 下发 mark 规则
 	markNft, err := RenderClientMarkNft(limits)
@@ -190,12 +220,13 @@ func ApplyClientLimits(r execx.Runner, limits []ClientLimit, dev string) error {
 			return fmt.Errorf("refusing to execute unexpected line %q", cmd)
 		}
 		if _, err := r.Run(fields[0], fields[1:]...); err != nil {
-			// `tc qdisc del` fails when no qdisc exists — expected on a fresh
-			// interface, must not abort the rest of the apply.
-			if strings.Contains(cmd, "qdisc del") {
+			// `tc qdisc del` 在根 qdisc 不存在时返回非零，这是新接口上的
+			// 正常情况，不该中断后续命令。但只有这一种情况能忽略：
+			// 权限不足、设备忙必须报出来，否则会失败在后面更难懂的地方。
+			if strings.Contains(cmd, "qdisc del") && isNoSuchQdiscErr(err) {
 				continue
 			}
-			return fmt.Errorf("tc command %q: %w", cmd, err)
+			return fmt.Errorf("tc 命令 %q 失败: %w", cmd, err)
 		}
 	}
 	return nil

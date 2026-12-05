@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/attackguard"
 	"github.com/jimwong/router-re/mgmtd/internal/webfilter"
@@ -92,6 +93,33 @@ func (s *Server) handleSetAttackGuard(w http.ResponseWriter, r *http.Request) {
 	detail := ""
 	nftOut := attackguard.RenderNft(cfg)
 	if s.aclApplier != nil {
+		// 已禁用：删除内核里的 router_guard 表（忽略“不存在”），不再建空壳表。
+		// 否则 Enabled=false 仍会 delete+create 一张全注释的表，base chain
+		// 仍是 type filter hook input priority filter; policy accept;，
+		// 运维会误以为关掉了，实际还有一个空壳表挂在内核里。
+		if !cfg.Enabled {
+			if _, err := s.aclApplier.Run("nft", "delete", "table", "inet", "router_guard"); err != nil {
+				// 表本身不存在也算“已清理”，只把真正的意外错误报上去。
+				if !strings.Contains(err.Error(), "No such file or directory") &&
+					!strings.Contains(err.Error(), "does not exist") &&
+					!strings.Contains(err.Error(), "No such table") {
+					detail = err.Error()
+				} else {
+					applied = true
+					detail = "nft table router_guard removed (attackguard disabled)"
+				}
+			} else {
+				applied = true
+				detail = "nft table router_guard removed (attackguard disabled)"
+			}
+			writeJSON(w, 200, map[string]interface{}{
+				"applied": applied,
+				"config":  cfg,
+				"nft":     nftOut,
+				"detail":  detail,
+			})
+			return
+		}
 		if err := attackguard.Apply(s.aclApplier, cfg); err != nil {
 			detail = err.Error()
 		} else {

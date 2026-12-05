@@ -320,15 +320,24 @@ func (c ServerConfig) RenderDnsmasq() string {
 		if c.V6PrefixLen > 0 {
 			v6line += "," + fmt.Sprintf("%d", c.V6PrefixLen)
 		}
-		v6line += ",12h"
+		// v6 租期沿用 c.LeaseTime，空则回落 12h，避免写死导致入参失效
+		v6lease := c.LeaseTime
+		if v6lease == "" {
+			v6lease = "12h"
+		}
+		v6line += "," + v6lease
 		b.WriteString(prefix(v6line + "\n"))
 	}
 	if c.EnableRA {
 		b.WriteString(prefix("enable-ra\n"))
 	}
-	if !c.Enabled {
-		// 最后补一条兜底，让禁用状态下文件内容仍完整可读
-		return b.String()
+	// 禁用 DHCP 时，如果绑定了接口，额外输出 no-dhcp-interface=<iface>：
+	// 单纯把整份配置注释掉不足以真正关掉该接口上的 DHCP——LXC 自带的 lbr0
+	// 或其它 dnsmasq 片段可能仍在该接口上提供 dhcp-range。no-dhcp-interface
+	// 必须是激活行（不能加 # 前缀），才能让 dnsmasq 停止在该接口上提供 DHCP。
+	// oneLine 已把接口名压成单行，注入换行无效。
+	if !c.Enabled && c.Interface != "" {
+		b.WriteString("no-dhcp-interface=" + oneLine(c.Interface) + "\n")
 	}
 	return b.String()
 }

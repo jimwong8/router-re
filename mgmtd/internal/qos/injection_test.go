@@ -20,7 +20,7 @@ func sampleLimits() []ClientLimit {
 	return []ClientLimit{{
 		Selector:     "ip:192.168.1.10",
 		DownloadKbps: 1000,
-		UploadKbps:   500,
+		// UploadKbps 不设置：上传限速未实现，渲染/执行层会明确拒绝。
 	}}
 }
 

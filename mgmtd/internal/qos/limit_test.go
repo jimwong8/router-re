@@ -37,8 +37,14 @@ func TestRenderNftLimit(t *testing.T) {
 	if !strings.Contains(out, "limit rate") {
 		t.Fatalf("expected 'limit rate' in nft output; got:\n%s", out)
 	}
-	if !strings.Contains(out, "mbytes/second") {
-		t.Fatalf("expected 'mbytes/second' in nft output; got:\n%s", out)
+	if !strings.Contains(out, "limit rate over 50 mbit/second drop") {
+		t.Fatalf("expected corrected mbit/second limit in nft output; got:\n%s", out)
+	}
+	if strings.Contains(out, "mbytes/second") {
+		t.Fatalf("must not use mbytes/second (8x wrong); got:\n%s", out)
+	}
+	if !strings.Contains(out, "type filter hook output priority 0; policy accept;") {
+		t.Fatalf("chain output 缺 hook/policy 声明:\n%s", out)
 	}
 }
 

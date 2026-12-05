@@ -43,18 +43,13 @@ func Apply(r execx.Runner, c ServerConfig, confPath string) error {
 		return fmt.Errorf("write dnsmasq config %s: %w", confPath, err)
 	}
 
-	// 方法 1：systemctl restart dnsmasq
-	if _, err := r.Run("systemctl", "restart", "dnsmasq"); err == nil {
-		return nil
+	// 方法 1：systemctl restart dnsmasq，失败则回退 /etc/init.d/dnsmasq restart；
+	// 两个都失败时返回合并错误。复用 restartDnsmasq，与 Applier.ApplyServer
+	// 保持同一套重启策略，避免两处实现分叉。
+	if err := restartDnsmasq(r); err != nil {
+		return fmt.Errorf("dnsmasq restart failed: %w", err)
 	}
-	// 方法 2：/etc/init.d/dnsmasq restart
-	if _, err := r.Run("/etc/init.d/dnsmasq", "restart"); err == nil {
-		return nil
-	}
-	// 两个方法都失败：抓取两个真实错误一起返回
-	_, e1 := r.Run("systemctl", "restart", "dnsmasq")
-	_, e2 := r.Run("/etc/init.d/dnsmasq", "restart")
-	return fmt.Errorf("dnsmasq restart failed (systemctl: %v; init.d: %v)", e1, e2)
+	return nil
 }
 
 // Status 检测 dnsmasq 运行状态与默认配置文件是否存在。

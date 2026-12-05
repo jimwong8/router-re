@@ -81,6 +81,10 @@ func Apply(limits []RateLimit) error {
 		if l.RateMbps <= 0 {
 			return fmt.Errorf("invalid rate: %d", l.RateMbps)
 		}
+		// 与 Validate 保持一致：burst 0 会被 tc 判为 Illegal burst。
+		if l.BurstKB <= 0 {
+			return fmt.Errorf("invalid burst: %d (must be > 0)", l.BurstKB)
+		}
 	}
 	for _, cmd := range RenderTcCommands(limits) {
 		fields := strings.Fields(cmd)
