@@ -76,6 +76,7 @@ export const navGroups: NavGroup[] = [
     title: '网络配置',
     ik: 'network_config',
     items: [
+      { path: '/wan-access', label: 'WAN 接入 / 拨号', ik: 'wan' },
       { path: '/interfaces', label: '接口与区域', ik: 'iface_check' },
       { path: '/multi-wan', label: '多线路设置', ik: 'multiwan' },
       { path: '/static-route', label: '静态路由', ik: 'route_static' },

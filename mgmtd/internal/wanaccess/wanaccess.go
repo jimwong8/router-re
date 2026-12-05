@@ -1,0 +1,244 @@
+// Package wanaccess 管理 WAN 口的接入方式：PPPoE 拨号、DHCP、
+// 或静态地址。
+//
+// 和前端的「PPPoE 服务」不是一回事——那是本机给下游当 AC 用的，
+// 这里管的是本机自己怎么上联到运营商。
+//
+// 设计上沿用 vpnclient 的约定：
+//   - 只生成配置文本，不在这里执行 pppd，方便单测；
+//   - 凭据写 /etc/ppp/chap-secrets，不写进 peers 文件（peers 常被
+//     cat 出来贴工单，chap-secrets 是 0600）；
+//   - 用户名/密码严禁含空格换行，否则会改写 chap-secrets 的字段结构。
+package wanaccess
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+)
+
+// Type 是 WAN 口的接入方式。
+type Type string
+
+const (
+	TypePPPoE  Type = "pppoe"
+	TypeDHCP   Type = "dhcp"
+	TypeStatic Type = "static"
+)
+
+// Spec 是一条 WAN 接入配置。Iface 是物理接口名，PPPoE 拨通后会多出
+// 一个 pppN 逻辑接口。
+type Spec struct {
+	Iface  string  `json:"iface"`
+	Type   Type    `json:"type"`
+	PPPoE  *PPPoE  `json:"pppoe,omitempty"`
+	Static *Static `json:"static,omitempty"`
+	// MTU 仅对 PPPoE 生效，0 表示用默认 1492。
+	MTU int `json:"mtu,omitempty"`
+}
+
+// PPPoE 是运营商拨号凭据。
+type PPPoE struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// Service 是 AC 的服务名，留空表示接受任意 AC。
+	Service string `json:"service,omitempty"`
+}
+
+// Static 是静态地址接入。
+type Static struct {
+	Address string   `json:"address"`
+	Netmask string   `json:"netmask"`
+	Gateway string   `json:"gateway"`
+	DNS     []string `json:"dns,omitempty"`
+}
+
+// ifaceRe 限制接口名：它会进 peers 文件的 nic-<iface> 参数和文件名。
+var ifaceRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,14}$`)
+
+// noFieldBreak 拒绝会破坏 chap-secrets 字段结构的字符。
+// chap-secrets 每行是 "client server secret IP"，空格/引号/换行都会
+// 改变字段数量，等于让用户输入改写配置文件。
+func noFieldBreak(s, what string) error {
+	if strings.ContainsAny(s, " \t\r\n\"") {
+		return fmt.Errorf("%s 不能包含空格、引号或换行", what)
+	}
+	return nil
+}
+
+// Validate 校验一条接入配置。
+func Validate(s Spec) error {
+	if !ifaceRe.MatchString(s.Iface) {
+		return fmt.Errorf("接口名 %q 不合法：字母开头，只含字母数字和 . _ -，最长 15", s.Iface)
+	}
+	switch s.Type {
+	case TypePPPoE:
+		if s.PPPoE == nil {
+			return fmt.Errorf("type 为 pppoe 时必须提供 pppoe 段")
+		}
+		if s.PPPoE.Username == "" {
+			return fmt.Errorf("PPPoE 账号不能为空")
+		}
+		if err := noFieldBreak(s.PPPoE.Username, "PPPoE 账号"); err != nil {
+			return err
+		}
+		if s.PPPoE.Password == "" {
+			return fmt.Errorf("PPPoE 密码不能为空")
+		}
+		if err := noFieldBreak(s.PPPoE.Password, "PPPoE 密码"); err != nil {
+			return err
+		}
+		if s.PPPoE.Service != "" {
+			if err := noFieldBreak(s.PPPoE.Service, "服务名"); err != nil {
+				return err
+			}
+		}
+		if s.MTU != 0 && (s.MTU < 576 || s.MTU > 1500) {
+			return fmt.Errorf("MTU 超出范围（576-1500）")
+		}
+	case TypeDHCP:
+		// 无需额外字段
+	case TypeStatic:
+		if s.Static == nil {
+			return fmt.Errorf("type 为 static 时必须提供 static 段")
+		}
+		if net.ParseIP(s.Static.Address) == nil {
+			return fmt.Errorf("静态地址 %q 不是合法 IPv4", s.Static.Address)
+		}
+		if net.ParseIP(s.Static.Netmask) == nil {
+			return fmt.Errorf("子网掩码 %q 不是合法 IPv4", s.Static.Netmask)
+		}
+		if s.Static.Gateway != "" && net.ParseIP(s.Static.Gateway) == nil {
+			return fmt.Errorf("网关 %q 不是合法 IPv4", s.Static.Gateway)
+		}
+		for _, d := range s.Static.DNS {
+			if net.ParseIP(d) == nil {
+				return fmt.Errorf("DNS %q 不是合法 IPv4", d)
+			}
+		}
+	default:
+		return fmt.Errorf("type 只能是 pppoe、dhcp 或 static")
+	}
+	return nil
+}
+
+// PeerName 是该接口对应的 pppd peers 名字。
+// 加 router-re- 前缀，避免和手工创建的 peers 撞名。
+func PeerName(iface string) string {
+	return "router-re-" + iface
+}
+
+// RenderPeers 生成 /etc/ppp/peers/<PeerName> 的内容，不含密码。
+//
+// 几个选项的理由：
+//   - persist + maxfail 0：运营商侧短暂闪断后自己重连，不需要人去点；
+//   - replacedefaultroute：这条线是上联，默认路由就该指向它；
+//   - holdoff 10：失败后等 10 秒再试，避免认证失败时空转刷日志；
+//   - lcp-echo：对端掉线（常见于移动宽带空闲回收）能及时发现。
+func RenderPeers(s Spec) (string, error) {
+	if err := Validate(s); err != nil {
+		return "", err
+	}
+	if s.Type != TypePPPoE {
+		return "", fmt.Errorf("只有 pppoe 类型才有 peers 配置")
+	}
+	mtu := s.MTU
+	if mtu == 0 {
+		mtu = 1492
+	}
+	var b strings.Builder
+	b.WriteString("# 由 router-re 生成，请勿手工修改：界面保存会整体覆盖\n")
+	b.WriteString("plugin rp-pppoe.so\n")
+	fmt.Fprintf(&b, "nic-%s\n", s.Iface)
+	fmt.Fprintf(&b, "user \"%s\"\n", s.PPPoE.Username)
+	if s.PPPoE.Service != "" {
+		fmt.Fprintf(&b, "rp_pppoe_service \"%s\"\n", s.PPPoE.Service)
+	}
+	b.WriteString("noauth\n")
+	b.WriteString("hide-password\n")
+	b.WriteString("noipdefault\n")
+	b.WriteString("defaultroute\n")
+	b.WriteString("replacedefaultroute\n")
+	b.WriteString("persist\n")
+	b.WriteString("maxfail 0\n")
+	b.WriteString("holdoff 10\n")
+	fmt.Fprintf(&b, "mtu %d\n", mtu)
+	fmt.Fprintf(&b, "mru %d\n", mtu)
+	b.WriteString("lcp-echo-interval 20\n")
+	b.WriteString("lcp-echo-failure 3\n")
+	// 让 pppd 把运营商下发的 DNS 写出来，界面才能如实显示。
+	b.WriteString("usepeerdns\n")
+	fmt.Fprintf(&b, "ipparam %s\n", PeerName(s.Iface))
+	// linkname 决定 pidfile 名（/run/ppp-<linkname>.pid），有了它才能
+	// 精确判断"这条连接"在不在跑，而不是"本机有没有随便哪个 pppd"。
+	fmt.Fprintf(&b, "linkname %s\n", PeerName(s.Iface))
+	return b.String(), nil
+}
+
+// ChapLine 是写进 chap-secrets 的那一行。
+// server 字段用 * ：PPPoE 对端的名字由 AC 决定，事先并不知道。
+func ChapLine(s Spec) (string, error) {
+	if err := Validate(s); err != nil {
+		return "", err
+	}
+	if s.Type != TypePPPoE {
+		return "", fmt.Errorf("只有 pppoe 类型才需要凭据")
+	}
+	return fmt.Sprintf("\"%s\" * \"%s\"\n", s.PPPoE.Username, s.PPPoE.Password), nil
+}
+
+// PeersPath / ChapPath 是落盘位置，单独暴露便于测试和日志。
+func PeersPath(iface string) string {
+	return "/etc/ppp/peers/" + PeerName(iface)
+}
+
+// ChapPath 指向 chap-secrets。Debian 上 pap-secrets 通常是它的符号
+// 链接，写一份两个协议都生效。
+const ChapPath = "/etc/ppp/chap-secrets"
+
+// IfaceOK 判断接口名是否合法。用在处理请求前，避免把用户输入
+// 直接拼进文件路径。
+func IfaceOK(iface string) bool {
+	return ifaceRe.MatchString(iface)
+}
+
+// UnitPath 是 PPPoE 连接的 systemd 模板单元。
+const UnitPath = "/etc/systemd/system/pppoe-wan@.service"
+
+// unitTemplate 由 mgmtd 自己维护：保存配置时确保它存在，
+// 免得多一步"还要手工装个 unit"才能拨号。
+const unitTemplate = `[Unit]
+Description=PPPoE WAN connection (%i)
+Documentation=man:pppd(8)
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=forking
+PIDFile=/run/ppp-%i.pid
+ExecStart=/usr/sbin/pppd call %i
+ExecStop=/usr/bin/poff %i
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+`
+
+// EnsureUnit 确保 systemd 模板单元存在且是最新的，并在内容变化后
+// 让 systemd 重新加载。返回是否发生了改动。
+func EnsureUnit() (changed bool, err error) {
+	cur, readErr := os.ReadFile(UnitPath)
+	if readErr == nil && string(cur) == unitTemplate {
+		return false, nil
+	}
+	if err := os.WriteFile(UnitPath, []byte(unitTemplate), 0o644); err != nil {
+		return false, fmt.Errorf("写入 %s 失败: %w", UnitPath, err)
+	}
+	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
+		return true, fmt.Errorf("daemon-reload 失败: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return true, nil
+}

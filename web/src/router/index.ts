@@ -72,9 +72,11 @@ import VMs from '../views/VMs.vue';
 import L3Apps from '../views/L3Apps.vue';
 import Groups from '../views/Groups.vue';
 import AppIdent from '../views/AppIdent.vue';
+import WanAccess from '../views/WanAccess.vue';
 
 const routes = [
   { path: '/', component: Dashboard, meta: { requiresAuth: true } },
+  { path: '/wan-access', component: WanAccess, meta: { requiresAuth: true } },
   { path: '/multi-wan', component: MultiWan, meta: { requiresAuth: true } },
   { path: '/vpn', component: Vpn, meta: { requiresAuth: true } },
   { path: '/multi-site', component: MultiSite, meta: { requiresAuth: true } },

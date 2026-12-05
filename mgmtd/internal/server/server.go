@@ -730,6 +730,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/mirror", s.auth(s.auditWrap("mirror.set", s.handleSetMirror)))
 	// 注意：/api/v1/pppoe/sessions 已经是「服务端」（别人拨进来）的会话列表，
 	// 这里是「客户端多拨」（本机拨出去），语义不同必须用不同路径。
+	// WAN 口接入（运营商侧上联）。与 /api/v1/pppoe/* 不同：那组是给下游
+	// 拨入当 AC 用的，这里管本机自己怎么上网。
+	s.mux.HandleFunc("GET /api/v1/wan/access", s.auth(s.handleGetWANAccess))
+	s.mux.HandleFunc("GET /api/v1/wan/access/log", s.auth(s.handleWANAccessLog))
+	s.mux.HandleFunc("POST /api/v1/wan/access/preview", s.auth(s.handlePreviewWANAccess))
+	s.mux.HandleFunc("POST /api/v1/wan/access", s.auth(s.auditWrap("wan.access.set", s.handleSetWANAccess)))
+	s.mux.HandleFunc("POST /api/v1/wan/dial", s.auth(s.auditWrap("wan.dial", s.handleWANDial)))
+
 	s.mux.HandleFunc("GET /api/v1/pppoe/multidial", s.auth(s.handleGetMultiDial))
 	s.mux.HandleFunc("POST /api/v1/pppoe/multidial", s.auth(s.auditWrap("pppoe.multidial.set", s.handleSetMultiDial)))
 	s.mux.HandleFunc("GET /api/v1/accounting/status", s.auth(s.handleAccountingStatus))

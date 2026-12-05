@@ -1,0 +1,24 @@
+[Unit]
+Description=PPPoE WAN connection (%i)
+Documentation=man:pppd(8)
+# pppd 要在物理链路起来之后、默认路由可能被切换之前启动
+After=network-pre.target
+Before=network.target
+# 停止时先摘掉默认路由，避免上网流量掉进已断的出口
+Conflicts=shutdown.target
+
+[Service]
+# pppd 默认 fork 到后台，用 pidfile 跟踪。
+# linkname 在 peers 文件里设成同一个名字，pidfile 路径才对得上。
+Type=forking
+PIDFile=/run/ppp-%i.pid
+ExecStart=/usr/sbin/pppd call %i
+ExecStop=/usr/bin/poff %i
+# pppd 自己带 persist，闪断会自愈；这里重启反而会和 persist 打架
+Restart=no
+# 拨号要读 /etc/ppp/chap-secrets，且要配地址和路由
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target
