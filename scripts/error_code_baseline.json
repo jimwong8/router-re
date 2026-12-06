@@ -30,7 +30,6 @@
   ],
   "10020": [
     "config unmarshal error",
-    "invalid client limits",
     "invalid pppoe config",
     "invalid qos rule"
   ],

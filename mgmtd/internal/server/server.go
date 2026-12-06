@@ -2626,8 +2626,36 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Limits) == 0 {
-		s.logAudit(r, "qos.client_limits.set", "", "fail", "empty limits")
-		writeJSON(w, 422, errBody(10020, "invalid client limits", "limits must not be empty"))
+		// 空数组 = 清空终端限速。
+		//
+		// 以前这里直接 422（"limits must not be empty"），意味着用户在界面上
+		// 配了终端限速就**撤销不了** —— 只能去设备上手工 `tc class del`。
+		// 同一个问题在 /dpi/rules 和 /htb 上已经修过，这里一并收口。
+		//
+		// 清空只动本区间（1:2-1:127）的类与自己的 nft 表；根 qdisc 若还被
+		// 应用限速/应用端口用着（1:128-1:255 有类）就保留，不连坐。
+		s.logAudit(r, "qos.client_limits.set", "0 limits (clear)", "ok", "")
+		resp := map[string]interface{}{"cleared": true, "limits": []qos.ClientLimit{}}
+		// 复合字面量在 if 头部必须加括号，否则 Go 解析器把 `{` 当成 if 块。
+		if _, err := (execx.DefaultRunner{}).Run("nft", "delete", "table", "inet", "router_client_qos"); err != nil {
+			msg := strings.ToLower(err.Error())
+			if !strings.Contains(msg, "no such file") && !strings.Contains(msg, "does not exist") &&
+				!strings.Contains(msg, "no such table") {
+				writeJSON(w, 500, errBody(10598, "client limits clear failed", "nft delete table: "+err.Error()))
+				return
+			}
+			resp["nft"] = "absent"
+		} else {
+			resp["nft"] = "deleted"
+		}
+		if err := qos.RemoveClientClasses(execx.DefaultRunner{}, req.Device); err != nil {
+			writeJSON(w, 500, errBody(10598, "client limits clear failed", "tc: "+err.Error()))
+			return
+		}
+		// store 必须一起清，否则重启后 reconcile 又把规则装回来。
+		s.clearClientLimitsStore()
+		resp["tc"] = "removed"
+		writeJSON(w, 200, resp)
 		return
 	}
 	// 校验 selector 格式
