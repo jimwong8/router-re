@@ -482,6 +482,62 @@ func RemoveClientClasses(r execx.Runner, dev string) error {
 	return nil
 }
 
+// RemoveClientClassesAndMaybeRoot 是清空终端限速用的完整撤销：删本区间的类，
+// 并在根 qdisc 上**再无任何叶子类**时把根也拆掉。
+//
+// 只删类不拆根会留下 `htb 1: default N`：该接口的排队行为从内核默认的
+// fq_codel 变成 HTB，用户"清空所有限速"后期望的是完全恢复原状，而不是
+// 换一种队列算法。根上还有别人的类（应用限速 1:128-1:255）就保留根。
+//
+// 返回 rootRemoved 供接口层如实回报，而不是笼统一个 "removed"。
+func RemoveClientClassesAndMaybeRoot(r execx.Runner, dev string) (rootRemoved bool, err error) {
+	if err := RemoveClientClasses(r, dev); err != nil {
+		return false, err
+	}
+	out, e := r.Run("tc", "class", "show", "dev", dev)
+	if e != nil {
+		if isNoSuchQdiscErr(e) || strings.Contains(strings.ToLower(e.Error()), "device") {
+			return false, nil
+		}
+		return false, fmt.Errorf("tc class show dev %s: %w", dev, e)
+	}
+	for _, id := range parseAnyClassIDs(out) {
+		if id > 1 {
+			// 还有别人的类（应用限速 1:128-1:255、应用端口 1:128-1:199）—— 保留根。
+			return false, nil
+		}
+	}
+	if _, err := r.Run("tc", "qdisc", "del", "dev", dev, "root"); err != nil {
+		if isNoSuchQdiscErr(err) || strings.Contains(strings.ToLower(err.Error()), "no such file") {
+			return false, nil
+		}
+		return false, fmt.Errorf("tc qdisc del dev %s root: %w", dev, err)
+	}
+	return true, nil
+}
+
+// parseAnyClassIDs 从 `tc class show` 里取出所有 `class htb 1:<n> ...` 的 n
+// （含根类 1:1 与 1:128-1:255 这类别的框架的类）。
+func parseAnyClassIDs(out string) []int {
+	var ids []int
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[0] != "class" {
+			continue
+		}
+		for _, tok := range f[2:] {
+			if !strings.HasPrefix(tok, "1:") {
+				continue
+			}
+			if n, err := strconv.Atoi(strings.TrimPrefix(tok, "1:")); err == nil {
+				ids = append(ids, n)
+				break
+			}
+		}
+	}
+	return ids
+}
+
 // removeClientFilters 删掉父 1: 上指向 1:2-1:127 的过滤器。
 //
 // 逐条精确删除（pref + handle + flowid）。不能只按 pref 删：真机实测同一

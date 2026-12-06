@@ -2660,13 +2660,20 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		} else {
 			resp["nft"] = "deleted"
 		}
-		if err := qos.RemoveClientClasses(execx.DefaultRunner{}, req.Device); err != nil {
+		rootRemoved, err := qos.RemoveClientClassesAndMaybeRoot(execx.DefaultRunner{}, req.Device)
+		if err != nil {
 			writeJSON(w, 500, errBody(10598, "client limits clear failed", "tc: "+err.Error()))
 			return
 		}
 		// store 必须一起清，否则重启后 reconcile 又把规则装回来。
 		s.clearClientLimitsStore()
-		resp["tc"] = "removed"
+		if rootRemoved {
+			resp["tc"] = "root removed"
+		} else {
+			// 根上还有别人的类（应用限速/应用端口），只删了本区间的——
+			// 如实说清楚，不要让用户以为接口已完全恢复原状。
+			resp["tc"] = "classes removed, root kept (still used by other limiters)"
+		}
 		writeJSON(w, 200, resp)
 		return
 	}
