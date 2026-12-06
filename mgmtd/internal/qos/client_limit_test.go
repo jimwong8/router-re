@@ -115,27 +115,45 @@ func TestRenderClientTcCommands(t *testing.T) {
 		t.Fatal("empty commands")
 	}
 	joined := strings.Join(cmds, "\n")
-	// 根 qdisc
-	if !strings.Contains(joined, "tc qdisc add dev eth0 root handle 1: htb default 9999") {
-		t.Errorf("missing htb root qdisc add; got:\n%s", joined)
+	// 绝不出现根 qdisc 的 del/add：根 qdisc 与应用限速共用，由 EnsureRootQdisc 负责。
+	// 曾经这里是 `tc qdisc del root` + `add ... default 9999`，后配的一套会把
+	// 先配的那套的类全部清空。
+	if strings.Contains(joined, "qdisc del") || strings.Contains(joined, "qdisc add") || strings.Contains(joined, "qdisc replace") {
+		t.Fatalf("client tc commands must not touch the root qdisc; got:\n%s", joined)
 	}
-	// del+add is required: `replace` fails on an existing htb root qdisc and
-	// `add` fails when it already exists, so only del+add is idempotent.
-	if !strings.Contains(joined, "tc qdisc del dev eth0 root") {
-		t.Errorf("missing qdisc del before add; got:\n%s", joined)
+	// 类挂根类 1:1 下，叶类从 1:2 起（1:1 是共用的根类）
+	if !strings.Contains(joined, "tc class replace dev eth0 parent 1:1 classid 1:2 htb rate 5000kbit") {
+		t.Fatalf("missing leaf class 1:2 under root class 1:1:\n%s", joined)
 	}
-	// htb class（第一条 download=5000）
-	if !strings.Contains(joined, "tc class replace dev eth0 parent 1: classid 1:1 htb rate 5000kbit") {
-		t.Fatalf("missing class 1:1:\n%s", joined)
-	}
-	// fw filter 必须带掩码：缺 /0x100 时内核按全 32 位比较，DPI 位域一位
+	// fw filter 必须带掩码：缺 /0x200ff 时内核按全 32 位比较，DPI 位域一位
 	// 不同就永远匹配不上，配了不限速。
-	if !strings.Contains(joined, "handle 0x20001/0x200ff fw classid 1:1") {
+	if !strings.Contains(joined, "handle 0x20001/0x200ff fw flowid 1:2") {
 		t.Fatalf("missing fw filter 0x20001/0x200ff:\n%s", joined)
 	}
-	// 第二条 classid 1:2
-	if !strings.Contains(joined, "classid 1:2 htb rate 3000kbit") {
-		t.Fatalf("missing class 1:2:\n%s", joined)
+	// 第二条 classid 1:3
+	if !strings.Contains(joined, "classid 1:3 htb rate 3000kbit") {
+		t.Fatalf("missing class 1:3:\n%s", joined)
+	}
+}
+
+// 终端限速的类号必须落在 1:2-1:127，绝不占用 1:1（根类）与 1:128+ 的其它区间。
+func TestRenderClientTcCommandsClassRange(t *testing.T) {
+	const maxIdx = ClassIDHi - ClassIDLo // 0..125 → 1:2..1:127
+	for i := 0; i <= maxIdx; i++ {
+		id, err := ClassID(i)
+		if err != nil {
+			t.Fatalf("ClassID(%d) unexpected error: %v", i, err)
+		}
+		if id < ClassIDLo || id > ClassIDHi {
+			t.Fatalf("ClassID(%d) = 1:%d outside client range 1:%d-1:%d", i, id, ClassIDLo, ClassIDHi)
+		}
+	}
+	if _, err := ClassID(maxIdx + 1); err == nil {
+		t.Fatalf("ClassID(%d) must exceed the client range and error", maxIdx+1)
+	}
+	// 第一条叶类绝不能是 1:1：那是根类，覆盖它等于把整棵树改相。
+	if id, _ := ClassID(0); id == 1 {
+		t.Fatal("ClassID(0) must not be 1:1 (reserved for the root class)")
 	}
 }
 

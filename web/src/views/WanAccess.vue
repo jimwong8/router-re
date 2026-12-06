@@ -345,6 +345,15 @@
         style="margin-top:12px"
       />
 
+      <!-- 保存即拨号：逐条展示拨号结果。保存本身成功了不代表拨号成功，
+           失败原因必须原样显示（systemctl 的输出），不能让用户看到绿色就以为连上了。 -->
+      <div v-if="dialResults.length" class="dial-results">
+        <div v-for="d in dialResults" :key="d.iface" class="dial-row" :class="dialClass(d.dial)">
+          <span class="dial-iface">{{ d.iface }}</span>
+          <span class="dial-text">{{ dialText(d.dial) }}</span>
+        </div>
+      </div>
+
       <el-collapse v-model="openPanels" style="margin-top:14px">
         <el-collapse-item title="将要写入的配置" name="preview">
           <div v-if="preview" class="pre-block">
@@ -417,6 +426,19 @@ const saving = ref(false);
 const toggling = ref('');
 const dialing = ref(false);
 const loadingLog = ref(false);
+// 上次保存触发的拨号结果。保存成功 ≠ 拨号成功，所以要单独列出每条线的结果：
+// ok（绿）/ fail: 原因（红）/ skip（灰，本来就在拨，没动它）。
+const dialResults = ref<{ iface: string; dial: string }[]>([]);
+function dialClass(v: string) {
+  if (v === 'ok') return 'is-ok';
+  if (v.startsWith('skip')) return 'is-skip';
+  return 'is-fail';
+}
+function dialText(v: string) {
+  if (v === 'ok') return '已发起拨号，pppd 会自动重连';
+  if (v.startsWith('skip')) return '已在拨号，未重启连接';
+  return '拨号失败：' + v.replace(/^fail:\s*/, '');
+}
 const preview = ref<any>(null);
 const logText = ref('');
 const logSource = ref('');
@@ -509,6 +531,7 @@ function rowClass({ row }: { row: Row }) {
 
 function clearNotice() {
   notice.text = '';
+  dialResults.value = [];
 }
 
 async function loadList() {
@@ -657,11 +680,16 @@ async function doSave() {
   try {
     const { data } = await api.post('/api/v1/wan/access', buildSpec());
     notice.text = data.detail || '已保存';
+    // 拨号结果单列：保存成功但拨号失败必须红色，不能只显示"已保存"。
+    dialResults.value = Array.isArray(data.dial_results) ? data.dial_results : [];
+    const dialFailed = dialResults.value.some((d: any) => String(d.dial || '').startsWith('fail'));
     // 挂断失败时后端仍然 200（配置已落盘），但线路可能还在拨——必须报错色，
     // 不能让用户以为停用成功了。
-    notice.type = data.hangup_error ? 'error' : 'success';
+    notice.type = data.hangup_error || dialFailed ? 'error' : 'success';
     preview.value = null;
     await loadList();
+    // 拨号下发成功后 pppd 还要协商几秒才有地址，稍后刷一次让列表跟上
+    if (dialResults.value.some((d: any) => d.dial === 'ok')) setTimeout(loadList, 3000);
   } catch (e: any) {
     notice.text = e?.response?.data?.message || e.message;
     notice.type = 'error';
@@ -748,10 +776,15 @@ async function toggleEnabled(row: Row, on: boolean) {
   toggling.value = row.iface;
   try {
     const { data } = await api.post('/api/v1/wan/access', { ...(row.spec || {}), iface: row.iface, enabled: on });
+    const dr = Array.isArray(data?.dial_results) ? data.dial_results : [];
+    const fail = dr.find((d: any) => String(d.dial || '').startsWith('fail'));
     if (data && data.hangup_error) {
       ElMessage.error('已保存为停用，但断开失败：' + data.hangup_error);
+    } else if (fail) {
+      // 开关打开的语义就是"现在拨"，失败要说清原因，不能报"已启用"了事
+      ElMessage.error(row.iface + ' 已启用，但拨号失败：' + String(fail.dial).replace(/^fail:\s*/, ''));
     } else {
-      ElMessage.success(on ? '已启用：点「拨号」即可连上' : '已停用，不会拨号（配置已保留）');
+      ElMessage.success(on ? '已启用并下发拨号，几秒后看列表状态' : '已停用，不会拨号（配置已保留）');
     }
     await loadList();
   } catch (e: any) {
@@ -1001,5 +1034,37 @@ onMounted(loadList);
   max-height: 380px;
   overflow: auto;
   margin: 0;
+}
+/* 保存后的拨号结果：绿=已下发，红=失败带原因，灰=本来就在拨未动 */
+.dial-results {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dial-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  word-break: break-all;
+}
+.dial-iface {
+  font-weight: 600;
+  flex: none;
+}
+.dial-row.is-ok {
+  background: #f0f9eb;
+  color: #529b2e;
+}
+.dial-row.is-fail {
+  background: #fef0f0;
+  color: #c45656;
+}
+.dial-row.is-skip {
+  background: #f4f4f5;
+  color: #909399;
 }
 </style>

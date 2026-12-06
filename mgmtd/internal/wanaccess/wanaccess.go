@@ -305,14 +305,31 @@ func ChapLine(s Spec) (string, error) {
 	return fmt.Sprintf("\"%s\" * \"%s\"\n", s.PPPoE.Username, s.PPPoE.Password), nil
 }
 
+// pppDir 是 ppp 配置根目录。
+//
+// 测试要把 peers/chap-secrets 指到临时目录：真机上 chap-secrets 是
+// root 的 0600，普通用户跑 `go test` 永远写不进去，保存链路（写 peers →
+// 更新凭据 → 拨号）就一条都验证不到。生产不受影响——不设变量就是 /etc/ppp。
+func pppDir() string {
+	if d := os.Getenv("ROUTERRE_PPP_DIR"); d != "" {
+		return d
+	}
+	return "/etc/ppp"
+}
+
 // PeersPath / ChapPath 是落盘位置，单独暴露便于测试和日志。
 func PeersPath(iface string) string {
-	return "/etc/ppp/peers/" + PeerName(iface)
+	return pppDir() + "/peers/" + PeerName(iface)
 }
 
 // ChapPath 指向 chap-secrets。Debian 上 pap-secrets 通常是它的符号
 // 链接，写一份两个协议都生效。
-const ChapPath = "/etc/ppp/chap-secrets"
+//
+// 是函数不是常量：pppDir() 读环境变量，包级变量会在 init 时把测试设的
+// ROUTERRE_PPP_DIR 钉死，后面设的同包测试反而写到 /etc/ppp。
+func ChapPath() string {
+	return pppDir() + "/chap-secrets"
+}
 
 // IfaceOK 判断接口名是否合法。用在处理请求前，避免把用户输入
 // 直接拼进文件路径。

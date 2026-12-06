@@ -63,7 +63,6 @@
     "invalid ip"
   ],
   "10043": [
-    "dpi mark apply failed",
     "invalid dpi mark rule",
     "ips must not be empty"
   ],

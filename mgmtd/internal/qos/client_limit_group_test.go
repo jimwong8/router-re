@@ -151,7 +151,7 @@ func TestExpandedLimitsRender(t *testing.T) {
 		t.Fatalf("RenderClientTcCommands: %v", err)
 	}
 	joined := strings.Join(cmds, "\n")
-	if !strings.Contains(joined, "classid 1:1 htb rate 2000kbit") || !strings.Contains(joined, "classid 1:2 htb rate 2000kbit") {
+	if !strings.Contains(joined, "classid 1:2 htb rate 2000kbit") || !strings.Contains(joined, "classid 1:3 htb rate 2000kbit") {
 		t.Fatalf("tc missing per-member classes:\n%s", joined)
 	}
 }

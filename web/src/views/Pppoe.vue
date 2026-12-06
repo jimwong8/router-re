@@ -56,11 +56,25 @@
     </el-card>
 
     <el-card shadow="never" style="margin-top: 16px">
-      <template #header>活跃会话</template>
-      <el-table :data="sessions" border style="width: 100%">
+      <template #header>
+        在线会话
+        <span style="color: #909399; font-size: 12px; margin-left: 8px">
+          来自本机 ppp 接口（ip addr / /proc）。用户名为 CHAP 协商所得，pppd 不落盘，故为空。
+        </span>
+      </template>
+      <el-table :data="sessions" border style="width: 100%" empty-text="当前没有在线 PPP 会话">
+        <el-table-column prop="iface" label="接口" width="90" />
+        <el-table-column prop="ip" label="本端 IP" width="140" />
+        <el-table-column prop="peer" label="对端 IP" width="140" />
+        <el-table-column prop="user" label="用户" min-width="100">
+          <template #default="{ row }">{{ row.user || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="uptime_sec" label="时长" width="110">
+          <template #default="{ row }">{{ formatUptime(row.uptime_sec) }}</template>
+        </el-table-column>
+        <el-table-column prop="start_time" label="建立时间" width="180" />
+        <el-table-column prop="note" label="备注" min-width="200" show-overflow-tooltip />
         <el-table-column prop="pid" label="PID" width="80" />
-        <el-table-column prop="user" label="用户" />
-        <el-table-column prop="ip" label="IP" />
       </el-table>
       <el-button type="primary" style="margin-top: 12px" @click="loadSessions">刷新</el-button>
     </el-card>
@@ -249,6 +263,17 @@ async function loadSessions() {
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
   }
+}
+
+// formatUptime 把秒数渲染成 "2天 03:04:05"；0 表示拿不到（显示 — 而不是 0s）。
+function formatUptime(sec: number | undefined) {
+  if (!sec || sec <= 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const hms = [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  return d > 0 ? `${d}天 ${hms}` : hms;
 }
 
 async function loadStatus() {

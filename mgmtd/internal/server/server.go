@@ -789,6 +789,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/htb/smart-apply", s.auth(s.auditWrap("htb.smart-apply", s.handleHTBSmartApply)))
 	s.mux.HandleFunc("GET /api/v1/htb/smart-plan", s.auth(s.handleGetHTBSmartPlan))
 	s.mux.HandleFunc("POST /api/v1/htb/cleanup", s.auth(s.auditWrap("htb.cleanup", s.handleHTBCleanup)))
+	// 面板简写端点：classes=[] = 删除本系统的根 qdisc 并清存档。
+	//
+	// 四条显式注册而不是一条无方法 pattern：静态兜底是 `GET /`（无方法），
+	// 无方法 pattern 与之冲突（"matches more methods than" panic）；
+	// 也不能先注册 "POST /api/v1/htb" 再无方法版同路径（ServeMux 判重复）。
+	s.mux.HandleFunc("POST /api/v1/htb", s.auth(s.auditWrap("htb.apply", s.handleHTBAlias)))
+	s.mux.HandleFunc("GET /api/v1/htb", s.auth(s.handleHTBAliasMethod))
+	s.mux.HandleFunc("PUT /api/v1/htb", s.auth(s.handleHTBAliasMethod))
+	s.mux.HandleFunc("DELETE /api/v1/htb", s.auth(s.handleHTBAliasMethod))
 	s.mux.HandleFunc("GET /api/v1/htb/limit-rules", s.auth(s.handleHTBLimitRules))
 	s.mux.HandleFunc("GET /api/v1/htb/show", s.auth(s.handleHTBShow))
 	s.mux.HandleFunc("GET /api/v1/htb/report", s.auth(s.handleHTBReport))
@@ -1546,6 +1555,9 @@ func (s *Server) handleGetDPIRules(w http.ResponseWriter, r *http.Request) {
 // nftables marks; `applied` reports whether that succeeded so the UI can
 // never show a green state for a rule that was not installed.
 func (s *Server) handleSetDPIMarks(w http.ResponseWriter, r *http.Request) {
+	// 应用限速与终端限速共用根 qdisc 1:，htb.Apply 全程持 htbMu。
+	s.htbMu.Lock()
+	defer s.htbMu.Unlock()
 	var req struct {
 		Rules    []dpi.MarkRule `json:"rules"`
 		Iface    string         `json:"iface"`
@@ -1556,7 +1568,7 @@ func (s *Server) handleSetDPIMarks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Rules) == 0 {
-		writeJSON(w, 422, errBody(10043, "dpi mark apply failed", "rules must contain at least one entry (expected {\"rules\":[...]})"))
+		s.clearDPIRules(w, r, req.Iface)
 		return
 	}
 	nftText, err := dpi.RenderMarkNft(req.Rules)
@@ -1612,6 +1624,116 @@ func (s *Server) handleSetDPIMarks(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// clearDPIRules 撤销全部 DPI 打标与限速：nft 表、htb 根 qdisc（本系统的）、存档。
+//
+// 顺序：先删 nft 表（停止打标），再处理 tc（停止限速），最后清存档
+// （否则重启后 reconcile 会把规则重新下发回来）。
+//
+// 幂等：nft 表不存在、tc 根 qdisc 不存在、存档本来就没有，都不算错误。
+// 只删本系统（handle 1: htb）的 qdisc；别人的 fq_codel/cake 不动且如实报告。
+//
+// iface 为空时按历史上限速下发用过的默认值 eth0（handleSetDPIRules 里
+// `iface == ""` → eth0）。lo 绝不能进来：htb 层有两道拦截，这里再拦一次
+// 只为了给出清楚的 422，而不是 200 里夹一条「被拒绝」。
+func (s *Server) clearDPIRules(w http.ResponseWriter, r *http.Request, iface string) {
+	if iface == "" {
+		iface = "eth0"
+	}
+	if iface == "lo" {
+		writeJSON(w, 422, errBody(10187, "invalid iface",
+			"refusing to clear tc on loopback interface \"lo\""))
+		return
+	}
+	runner := s.aclApplier
+	if runner == nil {
+		runner = execx.DefaultRunner{}
+	}
+
+	// 1) nft 表：不存在时 nft 报 "No such file or directory"，忽略。
+	nftDetail := "deleted table inet router_dpi"
+	if out, err := runner.Run("nft", "delete", "table", "inet", "router_dpi"); err != nil {
+		msg := strings.ToLower(err.Error() + " " + out)
+		switch {
+		case strings.Contains(msg, "no such file"), strings.Contains(msg, "does not exist"),
+			strings.Contains(msg, "no such table"):
+			nftDetail = "table inet router_dpi absent"
+		default:
+			// 权限等真实故障必须让用户看见：返回后界面不能显示绿色。
+			s.logAudit(r, "dpi.rules.set", "clear", "fail", "nft: "+err.Error())
+			writeJSON(w, 500, errBody(10596, "dpi clear failed", "nft delete table: "+err.Error()))
+			return
+		}
+	}
+
+	// 2) htb 根 qdisc：只删本系统的 1: htb。
+	//
+	// 根 qdisc 是共用的：应用限速类 1:200-1:255、终端限速（qos）类 1:1-1:127
+	// 都挂在 handle 1: 下。如果终端限速还活着（根类 1:1 之外还有 1:1-1:127 的类），
+	// 删根会把它的类一起清掉。此时不删根 —— 没有清空就如实报告，
+	// 让用户先撤销终端限速，而不是悄悄把别人的配置删掉。
+	tcAction, tcDetail := "none", ""
+	qdiscRemoved := false
+	if busy, busyDetail := s.htbBusyWithClientLimits(iface); busy {
+		tcAction = "kept"
+		tcDetail = busyDetail
+	} else {
+		changed, detail, err := htb.ClearOwnRootQdisc(runner, iface)
+		if err != nil {
+			s.logAudit(r, "dpi.rules.set", "clear", "fail", "tc: "+err.Error())
+			writeJSON(w, 500, errBody(10596, "dpi clear failed", "tc: "+err.Error()))
+			return
+		}
+		qdiscRemoved = changed
+		tcDetail = detail
+		if changed {
+			tcAction = "removed"
+		}
+	}
+
+	// 3) 存档：必须清掉，否则重启后 reconcile 会用旧规则把限速和打标都装回来。
+	if err := s.store.Unset("dpi", "marks"); err != nil {
+		writeJSON(w, 500, errBody(10596, "dpi clear failed", "store unset: "+err.Error()))
+		return
+	}
+	s.logAudit(r, "dpi.rules.set", "clear", "ok", nftDetail+"; "+tcDetail)
+	writeJSON(w, 200, map[string]interface{}{
+		"applied":       true,
+		"cleared":       true,
+		"rules":         []dpi.MarkRule{},
+		"iface":         iface,
+		"nft":           nftDetail,
+		"tc":            tcAction,
+		"tc_detail":     tcDetail,
+		"qdisc_removed": qdiscRemoved,
+	})
+}
+
+// htbBusyWithClientLimits 判断接口的 1: 根 qdisc 上是否有终端限速（qos）的类 ——
+// 除根类 1:1 之外，minor 落在 2-127 的类。
+//
+// qos.RenderClientTcCommands 把第 i 个客户端建成 1:<i+1>，即 1:1 既是根类
+// （htb.Apply 建）又是第一个客户端的类。所以「只有 1:1」不能证明 qos 没在用；
+// 先看是否还有 1:2-1:127 的类。
+//
+// 读不到类列表（没有根 qdisc / 接口不存在）→ 不忙。
+func (s *Server) htbBusyWithClientLimits(iface string) (bool, string) {
+	runner := s.aclApplier
+	if runner == nil {
+		runner = execx.DefaultRunner{}
+	}
+	out, err := runner.Run("tc", "class", "show", "dev", iface)
+	if err != nil {
+		return false, ""
+	}
+	for _, id := range htb.ParseClassIDs(out) {
+		if id >= 2 && id <= 127 {
+			return true, fmt.Sprintf("%s: 根 qdisc 上仍有终端限速的类（1:%d），不删除根 qdisc；"+
+				"请先在终端限速里撤销，再清空应用限速", iface, id)
+		}
+	}
+	return false, ""
+}
+
 // handleGetDPIMarks returns the last DPI mark rules that were submitted.
 func (s *Server) handleGetDPIMarks(w http.ResponseWriter, r *http.Request) {
 	var rules []dpi.MarkRule
@@ -1625,7 +1747,11 @@ func (s *Server) handleGetDPIMarks(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSetDPIRules applies DPI mark rules to the data plane (real execution).
+// 空数组 = 撤销：删 nft 表、清 htb 根 qdisc、清存储。见 clearDPIRules。
 func (s *Server) handleSetDPIRules(w http.ResponseWriter, r *http.Request) {
+	// 应用限速与终端限速共用根 qdisc 1:，htb.Apply 全程持 htbMu。
+	s.htbMu.Lock()
+	defer s.htbMu.Unlock()
 	var req struct {
 		Rules    []dpi.MarkRule `json:"rules"`
 		Iface    string         `json:"iface"`
@@ -1636,7 +1762,9 @@ func (s *Server) handleSetDPIRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Rules) == 0 {
-		writeJSON(w, 422, errBody(10043, "dpi mark apply failed", "rules must contain at least one entry (expected {\"rules\":[...]}"))
+		// 空数组 = 清空（与 /nat/rules、/firewall/rules 一致）。此前这里返回
+		// 10043，用户配了应用限速就再也撤不掉。
+		s.clearDPIRules(w, r, req.Iface)
 		return
 	}
 	nftText, err := dpi.RenderMarkNft(req.Rules)
@@ -2485,6 +2613,9 @@ func (s *Server) handleGetClientLimits(w http.ResponseWriter, r *http.Request) {
 
 // handleSetClientLimits validates, applies (real nft/tc), persists per-client limits.
 func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
+	// 终端限速与应用限速共用根 qdisc 1:，下发全程持 htbMu（见下发处注释）。
+	s.htbMu.Lock()
+	defer s.htbMu.Unlock()
 	var req struct {
 		Limits []qos.ClientLimit `json:"limits"`
 		Device string            `json:"device"`
@@ -2557,6 +2688,9 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 真实下发（nft mark + tc）。下发的是展开后的逐成员规则；落盘的是原规则。
+	// htbMu 在本 handler 入口已持有（覆盖校验 → 下发 → 落盘）：
+	// 终端限速与应用限速（htb.Apply）共用同一个根 qdisc 1:，两边都是
+	// 「读现状 → 建自己的类」，不串行会在同一个根下交错建类。
 	if err := qos.ApplyClientLimits(execx.DefaultRunner{}, expanded, req.Device); err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "permission") || strings.Contains(strings.ToLower(msg), "operation not permitted") {

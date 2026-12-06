@@ -174,12 +174,28 @@ func TestValidateAcceptsValidConfig(t *testing.T) {
 
 // --- RenderScript ---
 
-func TestRenderScriptDeletesOldQdiscFirst(t *testing.T) {
+// 根 qdisc 的建立/拆除已收口到 EnsureRootQdisc（见 coexistence_test.go）：
+// RenderScript 只渲染界面预览文本，Apply 执行时会跳过其中的 qdisc 行。
+func TestRenderScriptShowsRootQdiscPreview(t *testing.T) {
 	out := RenderScript(validConfig())
-	lines := strings.Split(out, "\n")
-	// 找到第一条真正执行的命令（跳过空行和注释）
+	// 预览必须与 Apply 的真实序列一致：Apply 从不 `tc qdisc del root`
+	// （根 qdisc 由 EnsureRootQdisc 收口，存在就复用）。预览里出现 del root
+	// 会让排查的人去找一个生产上根本不存在的步骤。
+	if strings.Contains(out, "tc qdisc del") {
+		t.Fatalf("preview must not contain `tc qdisc del root`（Apply 不会删别人的/共用的根）:\n%s", out)
+	}
+	// 建根这一步是条件性的，必须以注释形式说明 + 带 RootQdiscDefault 的 default 号。
+	wantRoot := fmt.Sprintf("tc qdisc add dev eth0 root handle 1: htb default %d", RootQdiscDefault(nil))
+	if !strings.Contains(out, wantRoot) {
+		t.Fatalf("preview must mention %q:\n%s", wantRoot, out)
+	}
+	// 必须提示"根不是本系统的会被拒绝"，否则用户以为可以随便重建。
+	if !strings.Contains(out, "会被拒绝") {
+		t.Fatalf("preview must warn about foreign root qdisc:\n%s", out)
+	}
+	// 第一条真正执行的命令应当是根类 replace（根存在时唯一必做的动作）。
 	firstCmd := ""
-	for _, l := range lines {
+	for _, l := range strings.Split(out, "\n") {
 		tr := strings.TrimSpace(l)
 		if tr == "" || strings.HasPrefix(tr, "#") {
 			continue
@@ -187,51 +203,50 @@ func TestRenderScriptDeletesOldQdiscFirst(t *testing.T) {
 		firstCmd = tr
 		break
 	}
-	if !strings.Contains(firstCmd, "tc qdisc del") {
-		t.Fatalf("first command must be 'tc qdisc del' (idempotency: delete old root qdisc before add); got %q", firstCmd)
+	if !strings.Contains(firstCmd, "tc class replace") {
+		t.Fatalf("preview's first executable line must be the root class replace; got %q", firstCmd)
 	}
 }
 
-func TestRenderScriptRootQdiscDefault10(t *testing.T) {
+func TestRenderScriptRootClassIsReplace(t *testing.T) {
 	out := RenderScript(validConfig())
-	if !strings.Contains(out, "tc qdisc add dev eth0 root handle 1: htb default 10") {
-		t.Fatalf("missing root qdisc add with default 10:\n%s", out)
-	}
-	if !strings.Contains(out, "tc class add dev eth0 parent 1: classid 1:1 htb rate 100mbit") {
-		t.Fatalf("missing root class 1:1:\n%s", out)
+	// 根类必须 replace：Apply 复用已有的根 qdisc，add 会报 Exclusivity flag on。
+	if !strings.Contains(out, "tc class replace dev eth0 parent 1: classid 1:1 htb rate 100mbit") {
+		t.Fatalf("root class must be rendered with replace:\n%s", out)
 	}
 }
 
-func TestRenderScriptClassIDsStartAt10(t *testing.T) {
+func TestRenderScriptClassIDsInAppRange(t *testing.T) {
 	out := RenderScript(validConfig())
-	// 第一个叶子类必须是 classid 1:10
-	if !strings.Contains(out, "classid 1:10 htb rate 10mbit ceil 20mbit prio 1") {
-		t.Fatalf("first leaf class must be classid 1:10 with expected params:\n%s", out)
+	// 应用限速的类必须落在 1:200-1:255，绝不占用终端限速的 1:1-1:127
+	if !strings.Contains(out, "classid 1:200 htb rate 10mbit ceil 20mbit prio 1") {
+		t.Fatalf("first leaf class must be classid 1:200 with expected params:\n%s", out)
 	}
-	if !strings.Contains(out, "classid 1:11 htb rate 40mbit ceil 100mbit prio 2") {
-		t.Fatalf("second leaf class must be classid 1:11:\n%s", out)
+	if !strings.Contains(out, "classid 1:201 htb rate 40mbit ceil 100mbit prio 2") {
+		t.Fatalf("second leaf class must be classid 1:201:\n%s", out)
+	}
+	for _, bad := range []string{"classid 1:10 ", "classid 1:11 ", "classid 1:2 "} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("leaf class %q collides with terminal-limit range 1:1-1:127:\n%s", bad, out)
+		}
 	}
 }
 
-func TestRenderScriptNoRootConflictsWith101(t *testing.T) {
+func TestRenderScriptRootClassAppearsOnce(t *testing.T) {
 	out := RenderScript(validConfig())
-	// 根类 1:1 只出现一次（class add），叶子类从 1:10 开始，绝不冲突
+	// 根类 1:1 只出现一次（replace），叶子类从 1:200 起，绝不冲突
 	if strings.Count(out, "classid 1:1 ") != 1 {
 		t.Fatalf("root class 1:1 must appear exactly once:\n%s", out)
-	}
-	if strings.Contains(out, "classid 1:2 ") {
-		t.Fatalf("leaf classes must start at 1:10, never 1:2:\n%s", out)
 	}
 }
 
 func TestRenderScriptFilters(t *testing.T) {
 	out := RenderScript(validConfig())
-	if !strings.Contains(out, "match ip dport 5060 0xffff flowid 1:10") {
+	if !strings.Contains(out, "match ip dport 5060 0xffff flowid 1:200") {
 		t.Fatalf("missing dport filter for voip port 5060:\n%s", out)
 	}
-	// 默认类 10 的 classid 是 1:10；当配置里给第一个类设置了 MatchDstIPs 时也要分流
-	if !strings.Contains(out, "flowid 1:10") || !strings.Contains(out, "flowid 1:11") {
-		t.Fatalf("filters must reference leaf classids 1:10 and 1:11:\n%s", out)
+	if !strings.Contains(out, "flowid 1:200") || !strings.Contains(out, "flowid 1:201") {
+		t.Fatalf("filters must reference leaf classids 1:200 and 1:201:\n%s", out)
 	}
 }
 
@@ -239,10 +254,10 @@ func TestRenderScriptDstIPMask(t *testing.T) {
 	c := validConfig()
 	c.Classes[0].MatchDstIPs = []string{"10.0.0.0/24", "192.168.1.5"}
 	out := RenderScript(c)
-	if !strings.Contains(out, "match ip dst 10.0.0.0/24 flowid 1:10") {
+	if !strings.Contains(out, "match ip dst 10.0.0.0/24 flowid 1:200") {
 		t.Fatalf("CIDR dst must be rendered unchanged:\n%s", out)
 	}
-	if !strings.Contains(out, "match ip dst 192.168.1.5/32 flowid 1:10") {
+	if !strings.Contains(out, "match ip dst 192.168.1.5/32 flowid 1:200") {
 		t.Fatalf("bare IP dst must be masked /32:\n%s", out)
 	}
 }
@@ -289,53 +304,53 @@ func TestApplyRejectsLoopbackEvenIfEnabled(t *testing.T) {
 
 func TestApplySuccess(t *testing.T) {
 	r := &stubRunner{}
-	r.tcOut = "class htb 1:1 root\nclass htb 1:10 leaf\nclass htb 1:11 leaf\n"
+	r.tcOut = "class htb 1:1 root\nclass htb 1:200 leaf\nclass htb 1:201 leaf\n"
 	applied, detail := Apply(r, validConfig())
 	if !applied {
 		t.Fatalf("valid apply should succeed, got detail=%q", detail)
 	}
-	// 断言命令序列包含 del → add → class 1:1 → class 1:10
-	sawDel, sawAdd, sawReadback, sawClass10 := false, false, false, false
+	// 断言：绝不 del root；执行了 class 1:200 / 1:201；最后有回读。
+	sawDelRoot, sawReadback, sawClass200, sawClass201 := false, false, false, false
 	for _, c := range r.calls {
-		if c[0] == "tc" && len(c) > 1 && c[1] == "qdisc" && len(c) > 2 && c[2] == "del" {
-			sawDel = true
+		if c[0] == "tc" && len(c) > 2 && c[1] == "qdisc" && c[2] == "del" {
+			sawDelRoot = true
 		}
-		if c[0] == "tc" && len(c) > 1 && c[1] == "qdisc" && len(c) > 2 && c[2] == "add" {
-			sawAdd = true
-		}
-		if c[0] == "tc" && len(c) > 1 && c[1] == "class" && len(c) > 2 && c[2] == "show" {
+		if c[0] == "tc" && len(c) > 2 && c[1] == "class" && c[2] == "show" {
 			sawReadback = true
 		}
-		if c[0] == "tc" && len(c) > 1 && c[1] == "class" && len(c) > 2 && c[2] == "add" {
+		if c[0] == "tc" && len(c) > 2 {
 			for _, a := range c {
-				if a == "1:10" {
-					sawClass10 = true
+				if a == "1:200" {
+					sawClass200 = true
+				}
+				if a == "1:201" {
+					sawClass201 = true
 				}
 			}
 		}
 	}
-	if !sawDel || !sawAdd || !sawReadback || !sawClass10 {
-		t.Fatalf("expected del+add+readback + class 1:10, got del=%v add=%v readback=%v class10=%v", sawDel, sawAdd, sawReadback, sawClass10)
+	if sawDelRoot {
+		t.Fatalf("Apply must NEVER delete the root qdisc (it is shared with terminal limits); calls: %v", r.calls)
+	}
+	if !sawReadback || !sawClass200 || !sawClass201 {
+		t.Fatalf("expected readback + classes 1:200/1:201, got readback=%v c200=%v c201=%v", sawReadback, sawClass200, sawClass201)
 	}
 }
 
 func TestApplyFailsWhenCommandFails(t *testing.T) {
-	// 第 3 条命令（根 class add）注入失败
 	r := &stubRunner{failAt: 3}
 	applied, detail := Apply(r, validConfig())
 	if applied {
 		t.Fatal("expected failure when a tc command fails")
 	}
-	if !strings.Contains(detail, "命令失败") {
-		t.Fatalf("detail must mention the failed command, got %q", detail)
-	}
-	if !strings.Contains(detail, "tc class add") {
+	// failAt 序号随实现变化，不绑死第几条；只要求报错并引用失败的命令
+	if !strings.Contains(detail, "tc class") {
 		t.Fatalf("detail must quote the failing command text, got %q", detail)
 	}
 }
 
 func TestApplyFailsOnReadbackMismatch(t *testing.T) {
-	// 回读只报 1 条 class，期望 3 条（2 classes + 1 root）
+	// 回读只报根类，没有任何应用限速类：期望 2 个（1:200 / 1:201）。
 	r := &stubRunner{tcOut: "class htb 1:1 root\n"}
 	applied, detail := Apply(r, validConfig())
 	if applied {
@@ -344,7 +359,7 @@ func TestApplyFailsOnReadbackMismatch(t *testing.T) {
 	if !strings.Contains(detail, "readback mismatch") {
 		t.Fatalf("detail must mention readback mismatch, got %q", detail)
 	}
-	if !strings.Contains(detail, "want 3") {
+	if !strings.Contains(detail, "want 2") {
 		t.Fatalf("detail must state the expected count, got %q", detail)
 	}
 }

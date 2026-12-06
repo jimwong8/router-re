@@ -3,6 +3,7 @@ package qos
 import (
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/dpi"
@@ -235,12 +236,141 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 	return b.String(), nil
 }
 
+const (
+	// ClassIDLo/ClassIDHi 是终端限速（per-client）独占的叶类编号区间。
+	// 1:1 是两套限速共用的**根类**（EnsureRootQdisc 建的），永久占用；
+	// 因此终端限速的叶类从 1:2 起，1:2-1:127 归终端限速，1:128-1:199 归
+	// 应用端口规则，1:200-1:255 归应用限速（internal/htb）。
+	ClassIDLo = 2
+	ClassIDHi = 127
+)
+
+// ClassID 返回第 i 条 per-client 规则在根 qdisc（handle 1:）下的类号。
+// 超出 1:1-1:127 直接报错，而不是溢出到应用限速的区间里去清别人的类。
+func ClassID(i int) (int, error) {
+	id := ClassIDLo + i
+	if i < 0 || id > ClassIDHi {
+		return 0, fmt.Errorf("终端限速最多 %d 条（类 1:%d-1:%d），当前索引 %d", ClassIDHi-ClassIDLo+1, ClassIDLo, ClassIDHi, i)
+	}
+	return id, nil
+}
+
+// ParseClientClassIDs 从 `tc class show dev <iface>` 解析出 1:1-1:127 区间内的类号。
+func ParseClientClassIDs(out string) []int {
+	ids := []int{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 3 || fields[0] != "class" {
+			continue
+		}
+		for _, f := range fields[2:] {
+			if !strings.HasPrefix(f, "1:") {
+				continue
+			}
+			id, err := strconv.Atoi(strings.TrimPrefix(f, "1:"))
+			if err != nil {
+				continue
+			}
+			if id >= ClassIDLo && id <= ClassIDHi {
+				ids = append(ids, id)
+				break
+			}
+		}
+	}
+	return ids
+}
+
+// ParseRootQdisc 从 `tc qdisc show dev <iface>` 里认出根 qdisc：返回 (kind, handle)。
+// 根行带 `root` 且不带 `parent`；没有根行返回 ("", "")。
+func ParseRootQdisc(out string) (kind, handle string) {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 3 || fields[0] != "qdisc" {
+			continue
+		}
+		isRoot, isParent := false, false
+		for _, f := range fields[2:] {
+			switch f {
+			case "root":
+				isRoot = true
+			case "parent":
+				isParent = true
+			}
+		}
+		if isRoot && !isParent {
+			return fields[1], fields[2]
+		}
+	}
+	return "", ""
+}
+
+// isOwnHTBRoot 判断根 qdisc 是不是本系统的 handle 1: htb。
+func isOwnHTBRoot(kind, handle string) bool {
+	return handle == "1:" && kind == "htb"
+}
+
+// EnsureRootQdisc 保证接口上存在本系统的根 qdisc（handle 1: htb），并让根类
+// 1:1 的速率与 rootMbit 一致；根 qdisc 已经存在时**不做任何拆建**。
+//
+// 这是两套限速共用根 qdisc 的唯一入口：
+//   - 不存在（内核返回 noqueue 占位 / 读取无结果）：`tc qdisc add ... root htb`。
+//   - 是别人的（fq_codel、cake、别人建的 htb 2:）：拒绝，不静默删。
+//   - 已经是本系统的 htb：只 replace 根类 1:1，叶子类一个都不动。
+//
+// 为什么不能用 `tc qdisc replace ... root htb`：真机（iproute2 6.15）只在根
+// qdisc 不存在时建得起来，第二次直接报 "Change operation not supported by
+// specified qdisc"。所以"存在就不动"只能先 show 再判断 —— 以前两套代码各自
+// `del root + add`，后配的会静默清空先配的，就是这个函数要收口的原因。
+func EnsureRootQdisc(r execx.Runner, iface string, rootMbit float64) (created bool, detail string, err error) {
+	if err := validateIface(iface); err != nil {
+		return false, "", err
+	}
+	if rootMbit <= 0 {
+		return false, "", fmt.Errorf("root rate must be > 0, got %g", rootMbit)
+	}
+	out, e := r.Run("tc", "qdisc", "show", "dev", iface)
+	kind, handle := "", ""
+	if e == nil {
+		kind, handle = ParseRootQdisc(out)
+	} else if !strings.Contains(strings.ToLower(e.Error()), "device") &&
+		!strings.Contains(strings.ToLower(e.Error()), "no such file") {
+		return false, "", fmt.Errorf("tc qdisc show dev %s → %v", iface, e)
+	}
+	switch {
+	case isOwnHTBRoot(kind, handle):
+		// 复用：不建、不删。
+	case kind == "" || kind == "noqueue":
+		// 没有真正的根 qdisc：建一个。类还没建，default 先指 1（之后随类生效）。
+		if _, e := r.Run("tc", "qdisc", "add", "dev", iface, "root", "handle", "1:",
+			"htb", "default", strconv.Itoa(ClassIDLo)); e != nil {
+			return false, "", fmt.Errorf("tc qdisc add dev %s root handle 1: htb → %v", iface, e)
+		}
+		created = true
+	default:
+		return false, "", fmt.Errorf("%s: 根 qdisc %s %s 已存在且不是本系统的 handle 1: htb，"+
+			"不自动拆除（会清空别人建的队列）；请先人工处理该接口的根 qdisc", iface, kind, handle)
+	}
+	// 根类（HTB 要求根下有一个 class 才能挂叶子类）：replace 幂等。
+	if _, e := r.Run("tc", "class", "replace", "dev", iface, "parent", "1:",
+		"classid", "1:1", "htb", "rate", fmt.Sprintf("%gmbit", rootMbit)); e != nil {
+		return created, "", fmt.Errorf("tc class replace dev %s classid 1:1 → %v", iface, e)
+	}
+	verb := "reused"
+	if created {
+		verb = "created"
+	}
+	return created, fmt.Sprintf("%s: root qdisc (1: htb, %gmbit) %s", iface, rootMbit, verb), nil
+}
+
 // RenderClientTcCommands 生成 per-client 的 tc HTB 整形命令。
 //
-// 每个 ClientLimit 生成 4 条命令（针对 Download 方向）：
-//  1. tc qdisc replace dev <dev> root handle 1: htb default 9999（幂等重建根qdisc）
-//  2. tc class replace dev <dev> parent 1: classid 1:<i+1> htb rate <down>kbit（每客户端一个下行类）
-//  3. tc filter replace dev <dev> parent 1: protocol ip handle <mark> fw classid 1:<i+1>（按 mark 分流）
+// 不再包含任何 `tc qdisc ... root` 命令 —— 根 qdisc 的建立/拆除只由
+// EnsureRootQdisc 负责。以前这里 `del root + add`，用户先配应用限速再配终端
+// 限速，应用的类会被整棵树删掉，两边界面却都显示"已配置"。
+//
+// 每条 ClientLimit 生成（针对 Download 方向）：
+//  1. tc class replace dev <dev> parent 1:1 classid 1:<i+1> htb rate <down>kbit（类号 1:1-1:127）
+//  2. tc filter replace dev <dev> parent 1: protocol ip handle <mark>/<mask> fw flowid 1:<i+1>
 //
 // 注意：本实现只做 download 方向（htb 挂在 root，match fw mark 到下行类）。
 // Upload 方向需要 ifb 把 wan ingress 镜像到虚拟接口；多 WAN 下 ifb 只有一个
@@ -265,13 +395,7 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 			return nil, fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
 		}
 	}
-	cmds := make([]string, 0, len(limits)*3+2)
-	// 根 qdisc：先 del 再 add。`tc qdisc replace` 在 root 已是 htb 时会报
-	// "Change operation not supported by specified qdisc"，而 `add` 在已存在
-	// 时报 "Exclusivity flag on, cannot modify" —— 只有 del+add 幂等可靠。
-	// del 在不存在时返回非零，调用方需忽略这条命令的错误。
-	cmds = append(cmds, fmt.Sprintf("tc qdisc del dev %s root", dev))
-	cmds = append(cmds, fmt.Sprintf("tc qdisc add dev %s root handle 1: htb default 9999", dev))
+	cmds := make([]string, 0, len(limits)*2)
 	for i, lim := range limits {
 		if _, _, err := ParseSelector(lim.Selector); err != nil {
 			return nil, err
@@ -279,18 +403,20 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 		if lim.DownloadKbps <= 0 {
 			continue // 只对 downloadKbps > 0 的下发下行类
 		}
-		classID := i + 1
-		// 下载类
+		classID, err := ClassID(i)
+		if err != nil {
+			return nil, err
+		}
+		// 下载类：parent 是根类 1:1（不是根 qdisc），与应用限速的类是兄弟。
 		cmds = append(cmds,
-			fmt.Sprintf("tc class replace dev %s parent 1: classid 1:%d htb rate %dkbit", dev, classID, lim.DownloadKbps),
+			fmt.Sprintf("tc class replace dev %s parent 1:1 classid 1:%d htb rate %dkbit", dev, classID, lim.DownloadKbps),
 		)
-		// 按 mark 分流
 		mark, err := clientMark(i)
 		if err != nil {
 			return nil, err
 		}
 		cmds = append(cmds,
-			fmt.Sprintf("tc filter replace dev %s parent 1: protocol ip handle %#x/%#x fw classid 1:%d", dev, mark, dpi.MarkMask, classID),
+			fmt.Sprintf("tc filter replace dev %s parent 1: protocol ip pref %d handle %#x/%#x fw flowid 1:%d", dev, classID, mark, dpi.MarkMask, classID),
 		)
 	}
 	return cmds, nil
@@ -298,9 +424,14 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 
 // ApplyClientLimits 真实下发 per-client 限速：
 //
-//  1. nft delete table inet router_client_qos（幂等，忽略\"不存在\"错误）
+//  1. nft delete table inet router_client_qos（幂等，忽略"不存在"错误）
 //  2. nft -f - 下发 mark 规则（stdin 喂渲染文本）
-//  3. 逐条执行 tc 命令
+//  3. EnsureRootQdisc（根 qdisc 不存在才建，存在只对齐根类 1:1 —— 绝不 del root）
+//  4. RemoveClientClasses（只删 1:1-1:127，应用限速的 1:200-1:255 一个不碰）
+//  5. 逐条执行 RenderClientTcCommands 的类与过滤器
+//
+// 调用方必须持有 htbMu：与应用限速（htb.Apply）共用同一个根 qdisc，两边的
+// "读现状 → 建类" 必须串行，否则会在同一个根下交错建类。
 //
 // 使用传入的 execx.Runner（测试可注入 FakeRunner 断言命令序列）。
 // isNoSuchQdiscErr 判断 tc 报的错是不是"根 qdisc 不存在"。
@@ -322,6 +453,148 @@ func isNoSuchQdiscErr(err error) bool {
 		}
 	}
 	return false
+}
+
+// RemoveClientClasses 只删 1:2-1:127 内的类（删类会连带删掉它的 fw filter）。
+// 应用限速的 1:200-1:255 不在这个区间，所以永远不会被这里清掉。
+//
+// 先删过滤器、后删类：HTB 对"仍挂着过滤器"的类拒绝删除（真机上报
+// "Error: HTB class in use."），顺序反了第二次保存就会失败在半路。
+func RemoveClientClasses(r execx.Runner, dev string) error {
+	if err := removeClientFilters(r, dev); err != nil {
+		return err
+	}
+	out, err := r.Run("tc", "class", "show", "dev", dev)
+	if err != nil {
+		if isNoSuchQdiscErr(err) || strings.Contains(strings.ToLower(err.Error()), "device") {
+			return nil
+		}
+		return fmt.Errorf("tc class show dev %s: %w", dev, err)
+	}
+	for _, id := range ParseClientClassIDs(out) {
+		if _, err := r.Run("tc", "class", "del", "dev", dev, "classid", fmt.Sprintf("1:%d", id)); err != nil {
+			if isNoSuchQdiscErr(err) || strings.Contains(strings.ToLower(err.Error()), "no such file") {
+				continue
+			}
+			return fmt.Errorf("tc class del dev %s classid 1:%d: %w", dev, id, err)
+		}
+	}
+	return nil
+}
+
+// removeClientFilters 删掉父 1: 上指向 1:2-1:127 的过滤器。
+//
+// 逐条精确删除（pref + handle + flowid）。不能只按 pref 删：真机实测同一
+// prio 下的多条 filter 共享同一个 pref，按 pref 删会连同应用限速的过滤器
+// 一起删掉。pref 用类号（见 RenderClientTcCommands），handle 是 fwmark，
+// 两者加上 flowid 才能唯一确定一条。
+//
+// 真机上 `tc filter show` 的 fw 行形如：
+//
+//	filter protocol ip pref 2 fw chain 0 handle 0x20001/0x200ff classid 1:2
+//
+// （注意：**classid**，不是 flowid。）
+func removeClientFilters(r execx.Runner, dev string) error {
+	out, err := r.Run("tc", "filter", "show", "dev", dev, "parent", "1:")
+	if err != nil {
+		if isNoSuchQdiscErr(err) || strings.Contains(strings.ToLower(err.Error()), "device") {
+			return nil
+		}
+		return fmt.Errorf("tc filter show dev %s: %w", dev, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != "filter" {
+			continue
+		}
+		id, ok := clientFilterMinor(f)
+		if !ok || id < ClassIDLo || id > ClassIDHi {
+			continue
+		}
+		pref, handle := "", ""
+		for i, tok := range f {
+			if i+1 >= len(f) {
+				break
+			}
+			switch tok {
+			case "pref":
+				pref = f[i+1]
+			case "handle":
+				handle = f[i+1]
+			}
+		}
+		if pref == "" || handle == "" {
+			return fmt.Errorf("%s: 终端限速过滤器 1:%d 缺少 pref/handle，无法精确删除（%q）", dev, id, strings.TrimSpace(line))
+		}
+		if _, err := r.Run("tc", "filter", "del", "dev", dev, "parent", "1:", "protocol", "ip",
+			"pref", pref, "handle", handle, "fw", "flowid", fmt.Sprintf("1:%d", id)); err != nil {
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "no such file") || strings.Contains(msg, "not found") ||
+				strings.Contains(msg, "cannot find") {
+				continue
+			}
+			return fmt.Errorf("tc filter del dev %s pref %s handle %s: %w", dev, pref, handle, err)
+		}
+	}
+	return nil
+}
+
+// clientFilterMinor 从一行 `tc filter show` 取出它指向的类号。
+func clientFilterMinor(fields []string) (int, bool) {
+	for i, tok := range fields {
+		if tok != "classid" && tok != "flowid" {
+			continue
+		}
+		if i+1 >= len(fields) {
+			return 0, false
+		}
+		val := fields[i+1]
+		if !strings.HasPrefix(val, "1:") {
+			return 0, false
+		}
+		if id, err := strconv.Atoi(strings.TrimPrefix(val, "1:")); err == nil {
+			return id, true
+		}
+	}
+	return 0, false
+}
+
+// clientRootMbit 推导根 qdisc 的速率：取所有下行限速之和，最低 100mbit。
+//
+// 根类 1:1 的速率是整棵树的带宽池。若取单条规则的速率，多终端叠加后
+// ceil 会被根卡死；若写死一个值，又和用户看到的配置无关。相加是保守上界：
+// 每台终端各自封顶，整树封顶（即物理带宽）。
+func clientRootMbit(limits []ClientLimit) float64 {
+	kb := 0
+	for _, l := range limits {
+		if l.DownloadKbps > 0 {
+			kb += l.DownloadKbps
+		}
+	}
+	mbit := float64(kb) / 1000
+	if mbit < 100 {
+		mbit = 100
+	}
+	return mbit
+}
+
+// classidInCommand 从一条 tc 命令行里取出它写的 classid / flowid 的 minor 号。
+func classidInCommand(cmd string) (int, bool) {
+	fields := strings.Fields(cmd)
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] != "classid" && fields[i] != "flowid" {
+			continue
+		}
+		if !strings.HasPrefix(fields[i+1], "1:") {
+			return 0, false
+		}
+		id, err := strconv.Atoi(strings.TrimPrefix(fields[i+1], "1:"))
+		if err != nil {
+			return 0, false
+		}
+		return id, true
+	}
+	return 0, false
 }
 
 func ApplyClientLimits(r execx.Runner, limits []ClientLimit, dev string) error {
@@ -353,7 +626,16 @@ func ApplyClientLimits(r execx.Runner, limits []ClientLimit, dev string) error {
 	if _, err := r.RunWithInput(markNft, "nft", "-f", "-"); err != nil {
 		return fmt.Errorf("nft -f - (mark rules): %w", err)
 	}
-	// 3. 逐条执行 tc 命令
+	// 3. 根 qdisc：不存在才建（存在则只对齐根类 1:1）。绝不 del root ——
+	//    应用限速的类 1:200-1:255 就挂在它下面。
+	if _, _, err := EnsureRootQdisc(r, dev, clientRootMbit(limits)); err != nil {
+		return fmt.Errorf("root qdisc: %w", err)
+	}
+	// 4. 只清本区间的类（1:1-1:127）。应用限速的 1:200-1:255 不属于这里。
+	if err := RemoveClientClasses(r, dev); err != nil {
+		return err
+	}
+	// 5. 逐条执行 tc 命令（本区间的类 + fw 过滤器）
 	tcCmds, err := RenderClientTcCommands(limits, dev)
 	if err != nil {
 		return err
@@ -367,13 +649,11 @@ func ApplyClientLimits(r execx.Runner, limits []ClientLimit, dev string) error {
 		if fields[0] != "tc" {
 			return fmt.Errorf("refusing to execute unexpected line %q", cmd)
 		}
+		// 渲染层已保证只含本区间的类号；这里按文本再兜一道，绝不写别人的类。
+		if id, ok := classidInCommand(cmd); ok && (id < ClassIDLo || id > ClassIDHi) {
+			return fmt.Errorf("refusing to touch class 1:%d outside client range 1:%d-1:%d: %s", id, ClassIDLo, ClassIDHi, cmd)
+		}
 		if _, err := r.Run(fields[0], fields[1:]...); err != nil {
-			// `tc qdisc del` 在根 qdisc 不存在时返回非零，这是新接口上的
-			// 正常情况，不该中断后续命令。但只有这一种情况能忽略：
-			// 权限不足、设备忙必须报出来，否则会失败在后面更难懂的地方。
-			if strings.Contains(cmd, "qdisc del") && isNoSuchQdiscErr(err) {
-				continue
-			}
 			return fmt.Errorf("tc 命令 %q 失败: %w", cmd, err)
 		}
 	}

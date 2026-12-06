@@ -19,8 +19,10 @@ import (
 // 和 /api/v1/pppoe/* 不是一回事：那组是"本机当 AC 给下游拨入"用的，
 // 这里管的是"本机怎么上联到运营商"。
 //
-// 界面保存只写配置，不自动拨号——拨号会让管理连接所在的路由表变动，
-// 属于要单独确认的动作，所以拆成 /api/v1/wan/dial。
+// 界面保存会顺带把「启用且未在拨号」的 PPPoE 线路拉起来（对齐 iKuai
+// __set_poppe 的保存即启动）。已经在拨的线路一律不动，避免保存把正在
+// 承载连接的 pppd 踢掉；拨号失败只写进响应的 dial 字段，不让保存失败——
+// 配置已经落盘是事实，用 500 掩盖它会让用户以为什么都没写。
 
 const wanAccessSection = "wanaccess"
 
@@ -133,7 +135,7 @@ func (s *Server) handlePreviewWANAccess(w http.ResponseWriter, r *http.Request) 
 		// 密码在预览里也要打码：预览常被截图贴到群里
 		resp["chap_line"] = strings.Replace(chap, sp.PPPoE.Password, "***", 1)
 		resp["peers_path"] = wanaccess.PeersPath(sp.Iface)
-		resp["chap_path"] = wanaccess.ChapPath
+		resp["chap_path"] = wanaccess.ChapPath()
 	}
 	if sp.Type == wanaccess.TypeStatic && sp.Static != nil {
 		resp["interfaces_stanza"] = renderIfaceStanza(sp)
@@ -147,10 +149,11 @@ type walAccessBody struct {
 	wanaccess.Spec
 }
 
-// handleSetWANAccess 落盘配置。
+// handleSetWANAccess 落盘配置，并把启用且未在拨号的 PPPoE 线路拉起来。
 //
-// 只写文件，不拨号：拨号会改动默认路由，可能切断当前管理连接，
-// 必须由调用方另发 /api/v1/wan/dial 明确确认。
+// 拨号只针对「本次提交的这条线路」，且只在 启用 && 未在运行 时发生：
+// 保存一条正在跑的线路不该重连（会断几秒，还可能丢掉拿到的好地址），
+// 停用的线路不该拨。拨号结果逐条写进响应 dial 字段，失败不改变状态码。
 func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	var req walAccessBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -199,7 +202,7 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, errBody(10549, "write chap-secrets failed", err.Error()))
 			return
 		}
-		written = append(written, wanaccess.ChapPath)
+		written = append(written, wanaccess.ChapPath())
 
 		// 拨号走 systemd 单元，所以保存时顺带把单元装上，
 		// 否则用户点"拨号"会拿到 "Unit not found"。
@@ -219,17 +222,53 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	// 所以 启用→停用 这一步必须在这里显式挂断，否则用户看到"已停用"
 	// 而线路还在跑——这正是"界面显示成功、内核里什么也没发生"的老毛病。
 	//
-	// 停用→启用 故意不自动拨号：和"保存不自动拨号"是同一条规则，
-	// 拨号会改默认路由、可能切断管理连接，必须由 /api/v1/wan/dial 单独确认。
+	// 反方向（保存一条启用的线路）同样要对齐：保存即拨号。只在几种
+	// 情况下动手，其余一律不碰正在跑的连接：
+	//   - 停用 → 不拨（用户刚关掉它）；
+	//   - 启用→停用已挂断 → 不拨（和上面的判断互斥）；
+	//   - 已在拨号 → 不拨，不踢掉承载连接的 pppd；
+	//   - 非 PPPoE → 不拨，类型本身没有 pppd。
+	dialResult := ""
+	var dialErr error
+	if sp.Type == wanaccess.TypePPPoE && sp.IsEnabled() && !(prev.IsEnabled() && !sp.IsEnabled()) {
+		if st := wanaccess.StatusOf(sp.Iface); st.Running {
+			dialResult = "skip: already running"
+		} else {
+			if err := wanaccess.Dial(sp.Iface); err != nil {
+				// 只记录，不返回 500：peers/chap-secrets/配置都已经落盘，
+				// 用 500 会让用户以为保存失败，回头重填一遍。
+				dialErr = err
+				dialResult = "fail: " + err.Error()
+			} else {
+				dialResult = "ok"
+			}
+		}
+	}
+
 	detail := "已保存到 " + strings.Join(written, "、")
 	if sp.Type == wanaccess.TypePPPoE {
-		detail += "。尚未拨号——点\"拨号\"或调用 /api/v1/wan/dial 才会连上"
+		if !sp.IsEnabled() {
+			detail += "。线路处于停用状态，不会拨号"
+		} else if dialResult == "ok" {
+			detail += "。已下发拨号，pppd 会自动重连，状态以列表为准"
+		} else if strings.HasPrefix(dialResult, "skip:") {
+			detail += "。线路在拨号中，未重启连接"
+		} else if dialErr != nil {
+			detail += "。配置已保存，但拨号失败：" + dialErr.Error()
+		}
 	} else {
 		detail += "。非 PPPoE 类型的生效依赖系统网络管理，界面只记录选择"
 	}
 	resp := map[string]interface{}{
 		"iface": sp.Iface, "type": sp.Type, "written": written, "detail": detail,
 		"enabled": sp.IsEnabled(),
+	}
+	if dialResult != "" {
+		// 每条线路一行，前端直接展示：{"iface":"net1","dial":"ok"|"fail: 原因"}
+		resp["dial_results"] = []map[string]string{{"iface": sp.Iface, "dial": dialResult}}
+	}
+	if dialErr != nil {
+		resp["dial_error"] = dialErr.Error()
 	}
 	if sp.Type == wanaccess.TypePPPoE && prev.IsEnabled() && !sp.IsEnabled() {
 		if err := wanaccess.Hangup(sp.Iface); err != nil {
@@ -241,9 +280,9 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp["hangup"] = true
-		resp["detail"] = detail + "。线路已停用，拨号进程已停止；配置保留，重新启用后点\"拨号\"即可"
+		resp["detail"] = detail + "。线路已停用，拨号进程已停止；配置保留，重新启用后保存即会自动拨号"
 	} else if sp.Type == wanaccess.TypePPPoE && !sp.IsEnabled() {
-		resp["detail"] = detail + "。线路处于停用状态，不会拨号；配置已保留"
+		resp["detail"] = detail + "；配置已保留"
 	}
 	writeJSON(w, 200, resp)
 }
@@ -343,7 +382,7 @@ func writeFileAtomic(path, content string, mode os.FileMode) error {
 // upsertChapSecret 替换该账号的行，保留文件里其它条目。
 // VPN 客户端的凭据也在这个文件里，整份覆盖会把人家的连接搞断。
 func upsertChapSecret(username, password string) error {
-	existing, err := os.ReadFile(wanaccess.ChapPath)
+	existing, err := os.ReadFile(wanaccess.ChapPath())
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -363,7 +402,7 @@ func upsertChapSecret(username, password string) error {
 		}
 	}
 	keep = append(keep, `"`+username+`" * "`+password+`"`)
-	return writeFileAtomic(wanaccess.ChapPath, strings.Join(keep, "\n")+"\n", 0o600)
+	return writeFileAtomic(wanaccess.ChapPath(), strings.Join(keep, "\n")+"\n", 0o600)
 }
 
 // renderIfaceStanza 给出静态/ DHCP 情况下 /etc/network/interfaces 该怎么写。
