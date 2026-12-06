@@ -1,4 +1,15 @@
 <template>
+  <div>
+    <el-alert
+      v-if="failMsg"
+      :title="failMsg"
+      type="error"
+      show-icon
+      :closable="true"
+      @close="failMsg = ''"
+      style="margin-bottom: 12px"
+    />
+  </div>
   <div class="wan-page">
     <!-- 汇总条：一眼看出几条线路、几条通、谁在出口 -->
     <div class="summary-bar">
@@ -445,7 +456,7 @@ function view(row: Row): WanDetail {
     // 没有 detail 时维持原样而不是编一个。
     gateway: isPPP ? st.peer || '' : '',
     dns: st.dns || [],
-    uptime_sec: st.uptime_sec || 0,
+    uptime_sec: st.uptime_sec ?? 0,
     default_route: !!st.default_route,
   };
 }
@@ -455,6 +466,8 @@ const rows = ref<Row[]>([]);
 // iface -> 补充状态。和 rows 分开存：列表刷新后 detail 可能暂时落后于
 // rows（两次请求之间），分开存才能让 view() 老数据在场时退回 status。
 const details = ref<Record<string, WanDetail>>({});
+// 加载线路详情失败的可见提示；空 = 上次成功或从未加载。
+const failMsg = ref('');
 const summary = reactive({ total: 0, connected: 0, default_iface: '' });
 const filter = ref<'all' | 'up' | 'down' | 'default'>('all');
 
@@ -631,8 +644,9 @@ async function loadDetails() {
       if (d && d.iface) next[d.iface] = d;
     }
     details.value = next;
-  } catch {
-    // 保持上一次的 detail；没有就是空，view() 走退化路径
+  } catch (e) {
+    console.error('[wan] loadDetails failed:', e);
+    failMsg.value = '加载线路详情失败，表单仍显示上次数据；此时保存会用空值覆盖，请刷新后重试';
   }
 }
 
