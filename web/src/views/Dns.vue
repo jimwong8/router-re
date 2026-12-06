@@ -30,11 +30,22 @@
           <el-switch v-model="cfg.bogus_priv" />
           <span style="margin-left:8px; color:#909399;">对私有反向解析返回空（防泄漏）</span>
         </el-form-item>
+        <el-form-item label="强制 DNS 代理">
+          <el-switch v-model="cfg.force_proxy" />
+          <span style="margin-left:8px; color:#909399;">
+            把所有发往其它地址的 53/853 查询重定向到本机，阻止客户端硬设 8.8.8.8 绕过本地映射与统计
+          </span>
+        </el-form-item>
+        <el-form-item v-if="cfg.force_proxy" label="本机地址">
+          <el-input v-model="cfg.force_proxy_ip" placeholder="192.168.1.1（路由器 LAN 地址）" style="width: 260px;" />
+          <span style="margin-left:8px; color:#909399;">DNAT 目标；规则实际使用 redirect to :53（改写为入接口地址）</span>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="save">保存并下发</el-button>
           <el-button :loading="loading" @click="loadAll">刷新</el-button>
         </el-form-item>
       </el-form>
+      <el-alert v-if="forceMessage" :title="forceMessage" :type="forceOk ? 'success' : 'warning'" show-icon :closable="false" style="margin-bottom: 12px;" />
     </el-card>
 
     <el-card shadow="never" style="margin-bottom: 16px;">
@@ -47,7 +58,10 @@
       <el-table :data="cfg.upstreams" border style="width: 100%;">
         <el-table-column prop="address" label="地址" min-width="220">
           <template #default="{ row }">
-            <el-input v-model="row.address" placeholder="223.5.5.5 或 2400:3200::1" />
+            <el-input v-model="row.address" placeholder="223.5.5.5 或 2400:3200::1" @input="touchUpstream(row)" />
+            <div v-if="upstreamError(row.address)" style="color:#f56c6c; font-size:12px; line-height:1.4; margin-top:2px;">
+              {{ upstreamError(row.address) }}
+            </div>
           </template>
         </el-table-column>
         <el-table-column prop="port" label="端口" width="140">
@@ -137,6 +151,8 @@ const cfg = ref<any>({
   domain_needed: false,
   bogus_priv: false,
   enabled: true,
+  force_proxy: false,
+  force_proxy_ip: '',
 });
 const dnsmasqText = ref('');
 const error = ref('');
@@ -149,6 +165,58 @@ const resolveName = ref('');
 const resolveResult = ref<any>(null);
 const resolveError = ref('');
 const resolving = ref(false);
+const forceMessage = ref('');
+const forceOk = ref(false);
+// 触达过的上游行（索引集合）。空输入框不提示，但用户敲过又清空的要提示。
+const touched = ref<Set<any>>(new Set());
+
+// parseIPv4 只接受点分十进制四段、每段 0-255。
+function parseIPv4(s: string): number[] | null {
+  const m = s.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  return o.every((x) => x <= 255) ? o : null;
+}
+
+// upstreamError 与后端 internal/dnsproxy 的 checkUpstreamAddr 保持同一套判据：
+// 单播、非保留。后端是最终闸门，这里只做即时提示，两边必须一致——否则会出现
+// 「前端不提示、保存被 422」或「前端红了、后端照收」两种错配。
+function upstreamError(raw: string): string {
+  const s = (raw || '').trim();
+  if (s === '') return touched.value.has(raw) ? '地址不能为空' : '';
+  if (s.includes(':')) {
+    const lower = s.toLowerCase();
+    if (lower === '::') return '未指定地址，不会收到任何应答';
+    if (lower === '::1') return '回环地址，dnsmasq 会转给自己导致超时';
+    if (lower.startsWith('ff')) return '组播地址，DNS 查询会全部超时';
+    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb'))
+      return 'IPv6 链路本地地址，需带 zone，无法作为通用上游';
+    const tail = lower.slice(lower.lastIndexOf(':') + 1);
+    if (!/^[0-9a-f]{0,4}$/.test(tail)) return '不是合法 IPv6 地址';
+    return '';
+  }
+  const o = parseIPv4(s);
+  if (!o) return '不是合法 IPv4 地址';
+  const [a, b] = o;
+  if (a === 0) return '未指定/本网络地址，不会收到任何应答';
+  if (a === 255 && b === 255 && o[2] === 255 && o[3] === 255) return '广播地址，DNS 查询会全部超时';
+  if (a >= 224 && a <= 239) return '组播地址，DNS 查询会全部超时';
+  if (a === 127) return '回环地址，dnsmasq 会转给自己导致超时';
+  if (a === 169 && b === 254) return '链路本地地址（169.254.0.0/16），不会有 DNS 服务';
+  if (a >= 240) return '保留地址段';
+  if ((a === 192 && b === 0 && o[2] === 2) || (a === 198 && b === 51 && o[2] === 100) || (a === 203 && b === 0 && o[2] === 113) || (a === 192 && b === 0 && o[2] === 0))
+    return '文档/协议保留地址段';
+  return '';
+}
+
+function touchUpstream(row: any) {
+  touched.value.add(row.address);
+  touched.value = new Set(touched.value);
+}
+
+function upstreamsInvalid(): boolean {
+  return (cfg.value.upstreams || []).some((u: any) => upstreamError(u.address) !== '');
+}
 
 // namesText is the editable form of names[]; sync before every save so the
 // payload always carries the parsed list.
@@ -175,6 +243,8 @@ async function loadConfig() {
       domain_needed: !!c.domain_needed,
       bogus_priv: !!c.bogus_priv,
       enabled: !!c.enabled,
+      force_proxy: !!c.force_proxy,
+      force_proxy_ip: c.force_proxy_ip || '',
     };
     dnsmasqText.value = res.data?.dnsmasq || '';
     error.value = '';
@@ -200,14 +270,28 @@ async function loadAll() {
 
 async function save() {
   syncNames();
+  if (upstreamsInvalid()) {
+    // 前端只是即时提示；这里拦住是为了不让用户白跑一趟 422。判据与后端一致。
+    error.value = '上游 DNS 地址有误，请按红字提示修改后再保存';
+    ElMessage.error(error.value);
+    return;
+  }
+  if (cfg.value.force_proxy && !(cfg.value.force_proxy_ip || '').trim()) {
+    error.value = '开启强制 DNS 代理需要填写本机地址（如路由器 LAN 地址 192.168.1.1）';
+    ElMessage.error(error.value);
+    return;
+  }
   saving.value = true;
   detail.value = '';
   applied.value = false;
+  forceMessage.value = '';
   try {
     const res = await api.post('/api/v1/dns/config', cfg.value);
     applied.value = !!res.data?.applied;
     detail.value = res.data?.detail || (applied.value ? 'dnsmasq 已重启' : '');
     dnsmasqText.value = res.data?.dnsmasq || dnsmasqText.value;
+    forceOk.value = !!res.data?.force_applied;
+    forceMessage.value = res.data?.force_detail || '';
     if (applied.value) ElMessage.success('已保存并下发');
     else ElMessage.warning('已保存，但未生效：' + detail.value);
     await loadStatus();

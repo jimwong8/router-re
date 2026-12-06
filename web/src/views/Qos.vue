@@ -57,7 +57,28 @@
       <template #header>按 IP/MAC 限速</template>
       <el-form inline @submit.prevent>
         <el-form-item label="选择器">
-          <el-input v-model="newClient.selector" placeholder="ip:192.168.1.100 或 mac:aa:bb:cc:dd:ee:ff" style="width: 260px" />
+          <el-input v-model="newClient.selector" placeholder="ip:192.168.1.100 或 mac:aa:bb:cc:dd:ee:ff（可留空，仅用分组）" style="width: 260px" />
+        </el-form-item>
+        <el-form-item label="分组">
+          <!-- 引用分组后每个成员各得一条限速（同速率）。IP 与 MAC 分组都可用；
+               终端分组是混合条目，后端拒绝，这里不列出。 -->
+          <el-select
+            v-model="newClient.groups"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            clearable
+            filterable
+            placeholder="（可选）IP / MAC 分组"
+            style="min-width: 220px"
+          >
+            <el-option
+              v-for="g in clientGroups"
+              :key="g.id"
+              :label="`${g.name}（${g.kind}，${(g.items || []).length} 条）`"
+              :value="g.name"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="上行 (kbps)">
           <!-- 上传限速在 tc 层没有实现（要 ifb 接住 ingress 流量，多 WAN 不可靠），
@@ -80,7 +101,17 @@
       </el-form>
 
       <el-table :data="clientLimits" border style="width: 100%; margin-top: 12px;">
-        <el-table-column prop="selector" label="选择器" width="220" />
+        <el-table-column prop="selector" label="选择器" width="200">
+          <template #default="{ row }">{{ row.selector || '（仅分组）' }}</template>
+        </el-table-column>
+        <el-table-column label="分组" width="200">
+          <template #default="{ row }">
+            <template v-if="(row.groups || []).length">
+              <el-tag v-for="g in row.groups" :key="g" size="small" type="warning" style="margin-right:4px">{{ g }}</el-tag>
+            </template>
+            <span v-else style="color:#c0c4cc">-</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="upload_kbps" label="上行 (kbps)" />
         <el-table-column prop="download_kbps" label="下行 (kbps)" />
         <el-table-column prop="comment" label="备注" />
@@ -101,6 +132,8 @@
       </el-button>
 
       <el-divider>nft 规则（返回）</el-divider>
+      <el-alert v-if="clientExpandError" type="error" :closable="false" show-icon
+        :title="`分组展开失败：${clientExpandError}`" style="margin-bottom:10px" />
       <pre v-if="clientNftOutput.length" class="cmd-output">{{ clientNftOutput }}</pre>
       <el-empty v-else description="尚未提交" />
     </el-card>
@@ -284,13 +317,14 @@ const submitting = ref(false);
 // --- per-client (IP/MAC) limits ---
 interface ClientLimitRow {
   selector: string;
+  groups: string[];
   upload_kbps: number;
   download_kbps: number;
   comment: string;
 }
 
 function emptyClientLimit(): ClientLimitRow {
-  return { selector: '', upload_kbps: 0, download_kbps: 0, comment: '' };
+  return { selector: '', groups: [], upload_kbps: 0, download_kbps: 0, comment: '' };
 }
 
 const newClient = ref<ClientLimitRow>(emptyClientLimit());
@@ -298,13 +332,27 @@ const clientLimits = ref<ClientLimitRow[]>([]);
 const clientDevice = ref('eth0');
 const clientNftOutput = ref('');
 const clientSubmitting = ref(false);
+const clientExpandError = ref('');
+
+// 限速可引用的分组：IP 分组与 MAC 分组（终端分组是混合条目，后端拒绝）。
+const clientGroups = ref<Array<{ id: string; name: string; kind: string; items: string[] }>>([]);
+
+async function loadClientGroups() {
+  try {
+    const res = await api.get('/api/v1/objects/groups');
+    clientGroups.value = ((res.data?.groups || []) as any[]).filter((g) => g.kind === 'ip' || g.kind === 'mac');
+  } catch {
+    clientGroups.value = [];
+  }
+}
 
 function addClientLimit() {
-  if (!newClient.value.selector) {
-    ElMessage.warning('选择器必填');
+  if (!newClient.value.selector && !newClient.value.groups.length) {
+    ElMessage.warning('选择器与分组至少填一个');
     return;
   }
-  clientLimits.value.push({ ...newClient.value });
+  // groups 必须拷贝一份：直接 push 对象引用会让后续编辑新表单时连带改掉已加的规则。
+  clientLimits.value.push({ ...newClient.value, groups: [...newClient.value.groups] });
   newClient.value = emptyClientLimit();
 }
 
@@ -316,8 +364,13 @@ async function loadClientLimits() {
   LoadFailed.value = false; // 每次重新加载先清标志，否则一次失败会永久锁死保存
   try {
     const res = await api.get('/api/v1/qos/client-limits');
-    clientLimits.value = (res.data?.limits || []) as ClientLimitRow[];
+    // groups 缺省时补成空数组：模板里 v-for 遇到 undefined 会渲染失败，
+    // 老数据（本次改动前保存的规则）没有这个字段。
+    clientLimits.value = ((res.data?.limits || []) as any[]).map((l) => ({ ...l, groups: l.groups || [] })) as ClientLimitRow[];
     clientNftOutput.value = res.data?.nft || '';
+    // 引用的分组被删/类型不对时后端展开失败：把原因摆出来，否则 nft 面板
+    // 是空的，看起来像「配置丢了」。
+    clientExpandError.value = res.data?.expand_error || '';
   } catch (e: any) {
     LoadFailed.value = true;
     ElMessage.error(e?.response?.data?.message || e.message);
@@ -339,7 +392,10 @@ async function submitClientLimits() {
       device: clientDevice.value,
     });
     clientNftOutput.value = res.data?.nft || '';
-    ElMessage.success('限速已提交');
+    clientExpandError.value = '';
+    // 展开条数：一条引用 20 成员分组的规则会变成 20 条，界面上能对上号。
+    const expanded = typeof res.data?.expanded === 'number' ? res.data.expanded : clientLimits.value.length;
+    ElMessage.success(`限速已提交（${clientLimits.value.length} 条规则，展开为 ${expanded} 条）`);
     await loadClientLimits();
   } catch (e: any) {
     LoadFailed.value = true;
@@ -669,6 +725,7 @@ async function loadLimitRules() {
 onMounted(() => {
   load();
   loadClientLimits();
+  loadClientGroups();
   loadHtbConfig();
   loadLimitRules();
 });

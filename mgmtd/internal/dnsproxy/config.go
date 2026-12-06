@@ -37,6 +37,14 @@ type Config struct {
 	DomainNeeded bool        `json:"domain_needed"`
 	BogusPriv    bool        `json:"bogus_priv"`
 	Enabled      bool        `json:"enabled"`
+	// ForceProxy 是「强制 DNS 代理」开关（默认关）。开启时把所有发往其它
+	// 地址的 53/853 转发流量重定向到本机 DNS，阻止客户端硬设 8.8.8.8 绕过
+	// 本地域名映射与 DNS 统计。nft 规则渲染见 force.go。
+	ForceProxy bool `json:"force_proxy"`
+	// ForceProxyIP 是重定向目标的本机地址（force_proxy 开启时必填）。
+	// 实际上规则用的是 redirect to :53（改写为入接口地址），这里保留是为
+	// 了校验「本机确实有一个合法单播地址」并让 API 回显用户填写值。
+	ForceProxyIP string `json:"force_proxy_ip"`
 }
 
 // DefaultConfPath is where the rendered dnsmasq config is written.
@@ -63,17 +71,115 @@ func UpstreamPort(p int) int {
 	return p
 }
 
+// reservedNets 是上游 DNS 必须拒绝的保留段（除组播/回环外）。
+//
+// 这些段上的地址作为上游 dnsmasq 会照常转发，但对端永远不会应答：每个
+// 查询都要等完超时（默认 5 秒 × 重试），用户感知就是「DNS 变得巨慢」。
+// 与其让用户排查，不如在配置时就拒绝。RFC1918 私网**不在此列**——内网
+// 自建 DNS 是最常见的合法用法。
+var reservedNets = []struct {
+	cidr string
+	why  string
+}{
+	{"0.0.0.0/8", "是未指定/本网络地址"},
+	{"169.254.0.0/16", "是链路本地地址（APIPA），不会有 DNS 服务"},
+	{"240.0.0.0/4", "是保留地址段"},
+	{"192.0.2.0/24", "是文档专用地址段"},
+	{"198.51.100.0/24", "是文档专用地址段"},
+	{"203.0.113.0/24", "是文档专用地址段"},
+	{"192.0.0.0/24", "是 IETF 协议保留地址段"},
+}
+
+func mustCIDR(s string) *net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic("dnsproxy: bad cidr " + s)
+	}
+	return n
+}
+
+var reservedParsed = func() []struct {
+	n   *net.IPNet
+	why string
+} {
+	out := make([]struct {
+		n   *net.IPNet
+		why string
+	}, 0, len(reservedNets))
+	for _, r := range reservedNets {
+		out = append(out, struct {
+			n   *net.IPNet
+			why string
+		}{mustCIDR(r.cidr), r.why})
+	}
+	return out
+}()
+
+// checkUpstreamAddr 判断一个上游地址是否可接收。返回空串表示允许，
+// 否则返回给人看的原因（用于拼进带位置的报错）。
+//
+// 允许：任何公网单播地址、RFC1918 私网地址（内网 DNS）、IPv6 全球单播 /
+// 唯一本地地址（fc00::/7）。
+// 拒绝：未指定（0.0.0.0 / ::）、广播（255.255.255.255）、组播
+// （224.0.0.0/4 / ff00::/8）、回环（127.0.0.0/8 / ::1）、链路本地
+// （169.254.0.0/16 / fe80::/10）、保留段（240.0.0.0/4 等）。
+//
+// 回环一律拒绝：本机 dnsmasq 是转发者本身，上游指向 127.0.0.1 只在「本机
+// 另跑了一个递归解析器」时才有意义，而那种情况下客户端拿到的又是同一个
+// 会转发的端口——绝大多数人是误填，结果是查询自己转给自己、直接超时。
+func checkUpstreamAddr(ip net.IP) string {
+	if ip.IsUnspecified() {
+		return "是未指定地址（0.0.0.0/::），不会收到任何应答"
+	}
+	if ip.IsMulticast() {
+		return "是组播地址，DNS 查询会全部超时"
+	}
+	if ip.Equal(net.IPv4bcast) {
+		return "是广播地址，DNS 查询会全部超时"
+	}
+	if ip.IsLoopback() {
+		return "是本机回环地址，dnsmasq 会把查询转给自身，导致超时"
+	}
+	if ip.IsLinkLocalUnicast() {
+		if ip.To4() != nil {
+			return "是链路本地地址（169.254.0.0/16），不会有 DNS 服务"
+		}
+		return "是 IPv6 链路本地地址（fe80::/10），需带 zone，dnsmasq 无法作为通用上游"
+	}
+	for _, r := range reservedParsed {
+		if r.n.Contains(ip) {
+			return "位于保留地址段 " + r.n.String() + "，" + r.why
+		}
+	}
+	return ""
+}
+
 // Validate checks the configuration for structural correctness.
 func Validate(c Config) error {
 	if len(c.Upstreams) == 0 && c.Enabled {
 		return fmt.Errorf("at least one upstream is required when enabled")
 	}
 	for i, u := range c.Upstreams {
-		if net.ParseIP(u.Address) == nil {
-			return fmt.Errorf("upstream %d: invalid address %q", i, u.Address)
+		ip := net.ParseIP(u.Address)
+		if ip == nil {
+			return fmt.Errorf("第 %d 个上游 %q 不是合法 IP 地址", i+1, u.Address)
+		}
+		if why := checkUpstreamAddr(ip); why != "" {
+			return fmt.Errorf("第 %d 个上游 %s %s", i+1, u.Address, why)
 		}
 		if u.Port != 0 && (u.Port < 1 || u.Port > 65535) {
 			return fmt.Errorf("upstream %d: port must be 1-65535, got %d", i, u.Port)
+		}
+		if u.Source != "" {
+			src := net.ParseIP(strings.TrimSpace(u.Source))
+			if src == nil {
+				return fmt.Errorf("第 %d 个上游的源地址 %q 不是合法 IP", i+1, u.Source)
+			}
+		}
+	}
+	if c.ForceProxy {
+		if err := ValidateLocalIP(c.ForceProxyIP); err != nil {
+			return err
 		}
 	}
 	if c.CacheSize < 0 || c.CacheSize > 1000000 {

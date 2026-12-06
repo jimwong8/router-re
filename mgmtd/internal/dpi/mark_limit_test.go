@@ -13,8 +13,10 @@ func TestRenderMarkNftLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(out, "meta mark set 200") {
-		t.Fatalf("limit 规则必须打 fwmark(200)，实际输出: %s", out)
+	// 默认编号从 200 起，再与 MarkBase(0x20000) 组合：0x20000|200 = 0x200C8 = 131272。
+	// 必须是完整 mark（含 base 位），否则 tc 侧 `skb->mark & MarkMask` 命中不了。
+	if !contains(out, "meta mark set 131272") {
+		t.Fatalf("limit 规则必须打 fwmark(0x200C8)，实际输出: %s", out)
 	}
 	if contains(out, "limit rate") {
 		t.Fatalf("limit 规则不得渲染 nft `limit rate`（只匹配不限速）: %s", out)
@@ -24,14 +26,16 @@ func TestRenderMarkNftLimit(t *testing.T) {
 // 显式 mark 的规则要沿用用户给的 mark，tc 侧按同一个值匹配。
 func TestRenderMarkNftLimitExplicitMark(t *testing.T) {
 	rules := []MarkRule{
-		{App: "yt", Protocol: "tcp", DPorts: []int{443}, Action: "limit", Mark: 777, RateMbit: 5},
+		{App: "yt", Protocol: "tcp", DPorts: []int{443}, Action: "limit", Mark: 100, RateMbit: 5},
 	}
 	out, err := RenderMarkNft(rules)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !contains(out, "meta mark set 777") {
-		t.Fatalf("应沿用显式 mark 777，实际: %s", out)
+	// 显式编号 100 → 0x20000|100 = 0x20064 = 131172。
+	// 编号上限 255：超过就拒绝（RenderMarkNft 返回错误），不再静默截断。
+	if !contains(out, "meta mark set 131172") {
+		t.Fatalf("应沿用显式 mark 100（0x20064），实际: %s", out)
 	}
 }
 

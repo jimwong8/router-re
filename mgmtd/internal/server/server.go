@@ -51,6 +51,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/l2"
 	"github.com/jimwong/router-re/mgmtd/internal/logcenter"
 	"github.com/jimwong/router-re/mgmtd/internal/nat"
+	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 	"github.com/jimwong/router-re/mgmtd/internal/portal"
 	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 	"github.com/jimwong/router-re/mgmtd/internal/pppoe"
@@ -412,6 +413,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/dhcp/v6", s.auth(s.handleGetDHCPv6))
 	s.mux.HandleFunc("POST /api/v1/dhcp/v6", s.auth(s.auditWrap("dhcp.v6.set", s.handleSetDHCPv6)))
 	s.mux.HandleFunc("GET /api/v1/dhcp/status", s.auth(s.handleGetDHCPStatus))
+	s.mux.HandleFunc("GET /api/v1/dhcp/pool-usage", s.auth(s.handleGetDHCPPoolUsage))
 	// P6-1 SNMP 服务端
 	s.mux.HandleFunc("GET /api/v1/snmp/config", s.auth(s.handleGetSNMPConfig))
 	s.mux.HandleFunc("POST /api/v1/snmp/config", s.auth(s.auditWrap("snmp.config.set", s.handleSetSNMPConfig)))
@@ -2456,17 +2458,28 @@ func (s *Server) handleWANStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleGetClientLimits returns persisted per-client limits and their rendered commands.
+//
+// 返回的 limits 是**落盘形态**（可能带 groups），nft/tc 是按当前分组表展开后
+// 的结果——界面上看到的组名与内核里实际生效的逐成员规则对得上，才看得出
+// 「20 个网段」到底展开了几条。
 func (s *Server) handleGetClientLimits(w http.ResponseWriter, r *http.Request) {
 	limits := s.clientLimitsFromStore()
-	nft, err := qos.RenderClientMarkNft(limits)
-	if err != nil {
-		nft = "" // 无 limits 或非法时渲染失败，返回空
+	expanded, expandErr := qos.ExpandLimits(limits, s.loadGroups())
+	nft := ""
+	expandDetail := ""
+	if expandErr != nil {
+		// 分组被删掉/类型不对时仍要把落盘配置返回给前端，否则用户在界面上
+		// 看不到这条坏规则，也就无从修。渲染结果留空 + 明确原因。
+		expandDetail = expandErr.Error()
+	} else if out, err := qos.RenderClientMarkNft(expanded); err == nil {
+		nft = out
 	}
-	tc, _ := qos.RenderClientTcCommands(limits, "")
+	tc, _ := qos.RenderClientTcCommands(expanded, "")
 	writeJSON(w, 200, map[string]interface{}{
-		"limits": limits,
-		"nft":    nft,
-		"tc":     tc,
+		"limits":       limits,
+		"nft":          nft,
+		"tc":           tc,
+		"expand_error": expandDetail,
 	})
 }
 
@@ -2488,10 +2501,23 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 	}
 	// 校验 selector 格式
 	const maxKbps = 10_000_000 // 10 Gbit/s = 10,000,000 kbit/s
-	for _, lim := range req.Limits {
-		if _, _, err := qos.ParseSelector(lim.Selector); err != nil {
+	for i, lim := range req.Limits {
+		// selector 与 groups 至少有一个：两者都空的规则没有匹配对象，
+		// 展开后会得到「无选择器的限速」，tc 侧无类可建。
+		if strings.TrimSpace(lim.Selector) == "" && len(lim.Groups) == 0 {
+			s.logAudit(r, "qos.client_limits.set", "", "fail", "empty selector and groups")
+			writeJSON(w, 422, errBody(10021, "invalid client selector",
+				fmt.Sprintf("第 %d 条规则：selector 与 groups 至少填一个", i+1)))
+			return
+		}
+		if _, _, err := qos.ParseSelector(lim.Selector); err != nil && strings.TrimSpace(lim.Selector) != "" {
 			s.logAudit(r, "qos.client_limits.set", "", "fail", "validate: "+err.Error())
 			writeJSON(w, 422, errBody(10021, "invalid client selector", err.Error()))
+			return
+		}
+		if err := netgroup.ValidateRefNames(lim.Groups, "groups"); err != nil {
+			s.logAudit(r, "qos.client_limits.set", "", "fail", "validate groups: "+err.Error())
+			writeJSON(w, 422, errBody(10592, "invalid client groups", err.Error()))
 			return
 		}
 		// UploadKbps/DownloadKbps 必须在合法范围内，否则直接拼进
@@ -2521,8 +2547,17 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 真实下发（nft mark + tc）
-	if err := qos.ApplyClientLimits(execx.DefaultRunner{}, req.Limits, req.Device); err != nil {
+	// 按当前分组表展开：引用「20 个办公网段」的组会变成 20 条单 IP/单 MAC 规则。
+	// 展开失败（组被删、类型不对、组是空的）在入口就拒绝，绝不下发半份配置。
+	groups := s.loadGroups()
+	expanded, err := qos.ExpandLimits(req.Limits, groups)
+	if err != nil {
+		s.logAudit(r, "qos.client_limits.set", "", "fail", "expand groups: "+err.Error())
+		writeJSON(w, 422, errBody(10591, "client limit group expand failed", err.Error()))
+		return
+	}
+	// 真实下发（nft mark + tc）。下发的是展开后的逐成员规则；落盘的是原规则。
+	if err := qos.ApplyClientLimits(execx.DefaultRunner{}, expanded, req.Device); err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "permission") || strings.Contains(strings.ToLower(msg), "operation not permitted") {
 			msg = "apply requires root privileges"
@@ -2539,14 +2574,19 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		s.store.Set("qos", "client_limits."+key+".upload_kbps", fmt.Sprintf("%d", lim.UploadKbps))
 		s.store.Set("qos", "client_limits."+key+".download_kbps", fmt.Sprintf("%d", lim.DownloadKbps))
 		s.store.Set("qos", "client_limits."+key+".comment", lim.Comment)
+		// Groups 落盘成 JSON 数组：组名是中文、可能含各种字符，用逗号拼
+		// 会在名字里偶然出现分隔符时把一条引用拆成两条（指向不存在的分组）。
+		gb, _ := json.Marshal(lim.Groups)
+		s.store.Set("qos", "client_limits."+key+".groups", string(gb))
 	}
-	nft, _ := qos.RenderClientMarkNft(req.Limits)
-	tc, _ := qos.RenderClientTcCommands(req.Limits, req.Device)
+	nft, _ := qos.RenderClientMarkNft(expanded)
+	tc, _ := qos.RenderClientTcCommands(expanded, req.Device)
 	s.logAudit(r, "qos.client_limits.set", fmt.Sprintf("%d limits on %s", len(req.Limits), req.Device), "ok", "")
 	writeJSON(w, 200, map[string]interface{}{
-		"limits": req.Limits,
-		"nft":    nft,
-		"tc":     tc,
+		"limits":   req.Limits,
+		"expanded": len(expanded),
+		"nft":      nft,
+		"tc":       tc,
 	})
 }
 
@@ -2556,7 +2596,12 @@ func (s *Server) clientLimitsFromStore() []qos.ClientLimit {
 	for i := 0; ; i++ {
 		key := "client_limits." + itoa(i)
 		sel, err := s.store.Get("qos", key+".selector")
-		if err != nil || sel == "" {
+		grp, _ := s.store.Get("qos", key+".groups")
+		// 纯分组规则（selector 为空、只引用 groups）也必须能被读回来：
+		// 只按 selector 判断存在性会让这种规则存了却永远读不出来。
+		// 空槽 = selector 与 groups 都为空（MockStore 的 Get 永远返回 nil error，
+		// 所以用值判断存在性，与 clearClientLimitsStore 的约定一致）。
+		if err != nil || (sel == "" && (grp == "" || grp == "null" || grp == "[]")) {
 			break
 		}
 		up, _ := s.store.Get("qos", key+".upload_kbps")
@@ -2565,8 +2610,12 @@ func (s *Server) clientLimitsFromStore() []qos.ClientLimit {
 		var upK, downK int
 		fmt.Sscanf(up, "%d", &upK)
 		fmt.Sscanf(down, "%d", &downK)
+		var gs []string
+		if grp != "" {
+			_ = json.Unmarshal([]byte(grp), &gs)
+		}
 		limits = append(limits, qos.ClientLimit{
-			Selector: sel, UploadKbps: upK, DownloadKbps: downK, Comment: cmt,
+			Selector: sel, Groups: gs, UploadKbps: upK, DownloadKbps: downK, Comment: cmt,
 		})
 	}
 	return limits
@@ -2585,6 +2634,7 @@ func (s *Server) clearClientLimitsStore() {
 		s.store.Set("qos", key+".upload_kbps", "")
 		s.store.Set("qos", key+".download_kbps", "")
 		s.store.Set("qos", key+".comment", "")
+		s.store.Set("qos", key+".groups", "")
 	}
 }
 
@@ -3565,10 +3615,21 @@ func (s *Server) handleSetACLRules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(10092, "validation failed", err.Error()))
 		return
 	}
+	// 分组引用校验 + 下发：分组表在这里读，nft 里是 `ip saddr @set` 的
+	// 命名集合。校验失败在 apply 之前返回 422，避免半份规则集落地。
+	groups := s.loadGroups()
 	applied := false
 	var nftOut string
 	if s.aclApplier != nil {
-		if err := acl.Apply(s.aclApplier, req.Rules); err != nil {
+		if err := acl.ApplyGroups(s.aclApplier, req.Rules, groups); err != nil {
+			// 分组问题（不存在/类型不对/空分组）在 apply 之前就由 ApplyGroups
+			// 拦下，回 422 而不是 500：500 像路由器坏了，实际是引用的组被删了。
+			// 判据是错误里是否带「分组」——ApplyGroups 的分组错误都由
+			// netgroup.CheckRefs 产出，文案统一含该词。
+			if strings.Contains(err.Error(), "分组") {
+				writeJSON(w, 422, errBody(10590, "group reference invalid", err.Error()))
+				return
+			}
 			writeJSON(w, 500, errBody(10093, "nft apply failed", err.Error()))
 			return
 		}
@@ -3577,7 +3638,12 @@ func (s *Server) handleSetACLRules(w http.ResponseWriter, r *http.Request) {
 			nftOut = out
 		}
 	} else {
-		nftOut = acl.RenderNft(req.Rules)
+		rendered, rerr := acl.RenderNftGroups(req.Rules, groups)
+		if rerr != nil {
+			writeJSON(w, 422, errBody(10590, "group reference invalid", rerr.Error()))
+			return
+		}
+		nftOut = rendered
 	}
 	b, _ := json.Marshal(req.Rules)
 	_ = s.store.Set("acl", "rules", string(b))
@@ -4696,7 +4762,14 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // dhcpServerStoreKey 是 ServerConfig 在 store 里的键。
-const dhcpServerStoreKey = "dhcp/server"
+//
+// 注意这里是 option 名，不是 "dhcp/server"：store 的 (section, option) 在
+// 落盘时拼成 "<section>.<option>"，所以读 /api/v1/config/export 时能看到
+// "dhcp.server"。写成 "dhcp/server" 会拼成 "dhcp.dhcp/server"，与写入端
+// 实际落下的键不同——GET 永远读回空配置、POST 的旧值回滚也永远拿不到
+// 上一版。真机验证：磁盘上 dhcp.server 有 169 字节，进程内 Get 返回长度 0，
+// 改成 "server" 后立刻读到 169。
+const dhcpServerStoreKey = "server"
 
 // handleGetDHCPServer 返回当前持久化的 DHCP 服务端 ServerConfig。
 func (s *Server) handleGetDHCPServer(w http.ResponseWriter, r *http.Request) {
@@ -4861,6 +4934,31 @@ func (s *Server) handleGetDHCPStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, st)
+}
+
+// handleGetDHCPPoolUsage 计算 v4 地址池用量（已分配/总容量/剩余/占用率）。
+//
+// 数据来源：
+//   - 池范围 start/end/netmask：store 里的 dhcp/server（ServerConfig）
+//   - used：dnsmasq 租约文件（与 /dhcp/leases 同一条 Leases() 路径），
+//     只数 IP 落在池内且非静态的租约；静态租约单独返回 static_in_pool
+//   - static_leases：ServerConfig.StaticLeases 的条数
+//
+// 租约读不出来时仍返回池容量，used=0 并在 note 里写明原因——
+// 页面显示「总容量 101 / 未知已分配」比 500 更有用，也不能把 0 当成真实值
+// 藏起来不说。
+func (s *Server) handleGetDHCPPoolUsage(w http.ResponseWriter, r *http.Request) {
+	cfg, _ := s.loadDHCPServerConfig()
+
+	var leases []dhcp.Lease
+	var leaseErr error
+	leaseSource := ""
+	if s.dhcpApplier != nil {
+		leaseSource = dhcp.LeaseFilePath(s.dhcpApplier)
+		leases, leaseErr = s.dhcpApplier.Leases(cfg.StaticLeases...)
+	}
+	rep := dhcp.AnalyzePoolUsage(cfg, leases, leaseSource, leaseErr)
+	writeJSON(w, 200, rep)
 }
 
 // --- P6-1 SNMP 服务端 (仅本区块) ---

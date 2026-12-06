@@ -5,19 +5,158 @@ import (
 	"net"
 	"strings"
 
+	"github.com/jimwong/router-re/mgmtd/internal/dpi"
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
+	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 )
 
-// ClientMarkBase 是 per-client 防火墙 mark 的起始值。
-// 每条 ClientLimit 分配 mark = ClientMarkBase + i（i 是规则索引）。
-const ClientMarkBase = 0x100
+// per-client 限速的 fwmark 与应用限速共用 dpi 的位域（bit 17 在场 + bit 0-7
+// 编号），因为两者挂同一个 egress 根 qdisc，各自需要不同的 class。区分靠
+// **编号区间**而不是不同的位：应用占 200-255，per-client 占 1-199。
+//
+// 曾经用 ClientMarkBase=0x100（bit 8）做区分，但 0x100 不在 MarkMask 里，
+// 内核 `skb->mark & mask` 会把它抹掉，两条链的过滤器塌成同一个 id。
+const (
+	// ClientMarkMax 是 per-client 规则数上限。编号 1-199 留给客户端，
+	// 200-255 给应用限速（dpi.markAppLo），不重叠。
+	ClientMarkMax = 199
+)
+
+// clientMark 计算第 i 条 per-client 规则的 fwmark。
+//
+// 编号从 1 起（0 留给"未打标"），落在 bit 0-7。与 dpi.MarkForApp 的
+// 编号区间 [200,255] 互不相交，因此同一个 mark 不会同时代表"某个应用"
+// 和"某个终端"。超出范围返回错误，而不是静默生成一个匹配不上的过滤器。
+func clientMark(i int) (int, error) {
+	if i < 0 || i+1 > ClientMarkMax {
+		return 0, fmt.Errorf("per-client 限速最多 %d 条，当前索引 %d", ClientMarkMax, i)
+	}
+	// 用 MarkBase 组合编号，不用 MarkMask：MarkMask 含 0xFF，或上去会让
+	// 编号消失（0x200ff|1 == 0x200ff|2），所有规则塌成同一个 id。
+	return dpi.MarkBase | (i + 1), nil
+}
 
 // ClientLimit 描述对单个 IP 或 MAC 的上/下行速率限制。
+//
+// Groups 是对 netgroup 分组的引用（按组名），展开后每个成员得到同速率的
+// 一条 mark + 一条 tc class。存组名而不是展开结果：改组后重新提交就生效，
+// 而落盘展开结果会让「这个类是从哪来的」无从追查（见 portmap.Policy 同款理由）。
+//
+// Selector 与 Groups 可以同时为空吗？不行：Rules() 在 Selector 为空时会把
+// 每个分组成员包成 `ip:...`/`mac:...` 选择器；两者都空则这条规则没有任何
+// 匹配对象，校验阶段直接拒绝。
 type ClientLimit struct {
-	Selector     string `json:"selector"`      // "ip:1.2.3.4" 或 "mac:aa:bb:cc:dd:ee:ff"
-	UploadKbps   int    `json:"upload_kbps"`   // 上传限速（kbps），<=0 表示不限制
-	DownloadKbps int    `json:"download_kbps"` // 下载限速（kbps），<=0 表示不限制
-	Comment      string `json:"comment"`       // 备注
+	Selector     string   `json:"selector"`         // "ip:1.2.3.4" 或 "mac:aa:bb:cc:dd:ee:ff"，可为空（纯分组规则）
+	Groups       []string `json:"groups,omitempty"` // IP / MAC 分组名，可空
+	UploadKbps   int      `json:"upload_kbps"`      // 上传限速（kbps），<=0 表示不限制
+	DownloadKbps int      `json:"download_kbps"`    // 下载限速（kbps），<=0 表示不限制
+	Comment      string   `json:"comment"`          // 备注
+}
+
+// GroupKinds 是终端限速允许引用的分组类型：IP 分组与 MAC 分组都能落到
+// `ip saddr` / `ether saddr` 打 mark；终端分组是混合条目，不能保证可匹配。
+var GroupKinds = netgroup.IPOrMAC
+
+// Rules 把一条 ClientLimit 展开成「下游真正认识的那一组」ClientLimit：
+// Selector 保留原值，Groups 展开后每个成员追加一个 Selector。
+//
+// 返回的是副本，不改原规则——原规则要原样落盘（组名才是身份）。
+// 不在这里分配 mark：mark/classid 由调用方按展开后的索引统一分配，
+// 展开函数只管「一条规则 = 哪几个选择器」。
+func (c ClientLimit) Rules(groups []netgroup.Group) ([]ClientLimit, error) {
+	if len(c.Groups) == 0 {
+		return []ClientLimit{c}, nil
+	}
+	if err := netgroup.CheckRefs(groups, c.Groups, GroupKinds); err != nil {
+		return nil, err
+	}
+	out := make([]ClientLimit, 0, len(c.Groups)+1)
+	// 手填 Selector 优先占第一位：它代表「这一条规则自己的目标」，
+	// 组展开出来的成员排在后面，两条路径互不覆盖。
+	if strings.TrimSpace(c.Selector) != "" {
+		out = append(out, ClientLimit{Selector: c.Selector, UploadKbps: c.UploadKbps,
+			DownloadKbps: c.DownloadKbps, Comment: c.Comment})
+	}
+	seen := make(map[string]bool, len(c.Groups))
+	for _, rr := range netgroup.ResolveRefs(groups, c.Groups, GroupKinds) {
+		if err := rr.Err(); err != nil {
+			return nil, err
+		}
+		for _, m := range rr.Members {
+			var sel string
+			if rr.Kind == netgroup.KindMAC {
+				mac, err := net.ParseMAC(m)
+				if err != nil {
+					return nil, fmt.Errorf("分组 %q 的 MAC 条目 %q 非法: %v", rr.Name, m, err)
+				}
+				sel = "mac:" + mac.String()
+			} else {
+				ip := net.ParseIP(m)
+				if ip == nil {
+					return nil, fmt.Errorf("分组 %q 的 IP 条目 %q 非法（限速按单个 IP 匹配，不支持 CIDR）", rr.Name, m)
+				}
+				sel = "ip:" + ip.String()
+			}
+			// 去重：两个分组里都有同一个 IP 时不该分配两个 mark 抢同一个
+			// 地址（后一条永远不命中，但会多占一个 tc class）。
+			if seen[sel] {
+				continue
+			}
+			seen[sel] = true
+			out = append(out, ClientLimit{Selector: sel, UploadKbps: c.UploadKbps,
+				DownloadKbps: c.DownloadKbps, Comment: c.Comment})
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("规则没有任何匹配对象：selector 为空且引用的分组展开后为空")
+	}
+	return out, nil
+}
+
+// ExpandLimits 把一批 ClientLimit 按分组表展开，供渲染与下发共用。
+//
+// 一条限速规则引用 20 个成员的组，就变成 20 条单选择器规则（各自一个 mark
+// 与 tc class）。为什么不用 nft 集合 + 一个 mark：tc 的 fw filter 只认
+// skb mark，mark 是唯一的下游钥匙；一个 mark 对应一个 class，所有成员共用一个
+// mark 就只能共用一条 class —— 实际上这正是「整组限速」的正确含义，但当前
+// tc 渲染按索引分配 classid，共用 mark 会把 mark 与类号的对应关系弄乱。
+// 逐成员分配是保守且可验证的做法（界面上能直接看到每个 IP 的速率）。
+//
+// 展开条数有硬上限：per-client mark 的编号位只有 8 位（见 qos.clientMark），
+// 最多 254 条。分组把条数放大到几百条时必须在入口拒绝——否则渲染层会报一个
+// 「最多 254 条」的错，管理员却只配了一条规则，完全对不上号。
+func ExpandLimits(limits []ClientLimit, groups []netgroup.Group) ([]ClientLimit, error) {
+	const maxExpanded = 254
+	out := make([]ClientLimit, 0, len(limits))
+	for i, lim := range limits {
+		expanded, err := lim.Rules(groups)
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 条限速规则: %w", i+1, err)
+		}
+		if len(out)+len(expanded) > maxExpanded {
+			return nil, fmt.Errorf("展开后共 %d 条限速规则，超过上限 %d 条（第 %d 条规则引用的分组太大，请拆小）",
+				len(out)+len(expanded), maxExpanded, i+1)
+		}
+		out = append(out, expanded...)
+	}
+	return out, nil
+}
+
+// GroupRefs 返回限速列表里引用到的全部分组名（去重）。
+func GroupRefs(limits []ClientLimit) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, l := range limits {
+		for _, raw := range l.Groups {
+			name := strings.TrimSpace(raw)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // ParseSelector 校验并拆分解 Selector 为 (kind, value)。
@@ -50,7 +189,7 @@ func ParseSelector(s string) (kind, value string, err error) {
 //   - mark_prerouting  (hook prerouting,  priority mangle)：按 ip saddr / ether saddr 匹配并打 mark
 //   - mark_postrouting (hook postrouting, priority mangle)：按 ip daddr / ether daddr 匹配并打 mark（上传方向）
 //
-// 每条 limit 分配一个 mark = ClientMarkBase + i。
+// 每条 limit 分配一个 mark = MarkBase | (i+1)，编号区间 1-199。
 func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 	if len(limits) == 0 {
 		return "", fmt.Errorf("no client limits")
@@ -77,7 +216,13 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 		if lim.DownloadKbps <= 0 {
 			continue
 		}
-		mark := ClientMarkBase + i
+		// per-client mark：低 8 位编号必须从 1 起，和 dpi.MarkForApp 的默认
+		// 编号 0xff（251）区分开；同时带上 DPI 位域，egress 的 fw 与本包
+		// skb->mark 用同一个值，两条链不会互相抢流。
+		mark, err := clientMark(i)
+		if err != nil {
+			return "", err
+		}
 		if kind == "mac" {
 			b.WriteString(fmt.Sprintf("    ether saddr %s meta mark set %#x\n", val, mark))
 		} else {
@@ -140,9 +285,12 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 			fmt.Sprintf("tc class replace dev %s parent 1: classid 1:%d htb rate %dkbit", dev, classID, lim.DownloadKbps),
 		)
 		// 按 mark 分流
-		mark := ClientMarkBase + i
+		mark, err := clientMark(i)
+		if err != nil {
+			return nil, err
+		}
 		cmds = append(cmds,
-			fmt.Sprintf("tc filter replace dev %s parent 1: protocol ip handle %#x fw classid 1:%d", dev, mark, classID),
+			fmt.Sprintf("tc filter replace dev %s parent 1: protocol ip handle %#x/%#x fw classid 1:%d", dev, mark, dpi.MarkMask, classID),
 		)
 	}
 	return cmds, nil

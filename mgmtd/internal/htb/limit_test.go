@@ -37,7 +37,8 @@ func TestLimitRulesToHTB(t *testing.T) {
 	}
 	script := RenderScript(cfg)
 	for _, cl := range cfg.Classes {
-		need := fmt.Sprintf("fwmark %d", cl.MatchMark)
+		// 与 DPI 同一来源的值 + 显式掩码；裸值 "fwmark N" 正是历史上对不上的写法。
+		need := fmt.Sprintf("handle %d/%#x fw", cl.MatchMark, dpi.MarkMask)
 		if !strings.Contains(script, need) {
 			t.Fatalf("脚本缺少 %q 的 fw 过滤器:\n%s", need, script)
 		}

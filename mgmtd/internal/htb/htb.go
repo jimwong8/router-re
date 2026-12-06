@@ -240,10 +240,28 @@ func RenderScript(c Config) string {
 				c.Iface, cl.Priority, ip, classID))
 		}
 		// 7) fwmark 匹配（DPI 按应用打标后在此整形）
+		//
+		// 掩码必须显式写：`handle <mark> fw` 不带掩码时 iproute2 会建
+		// mask=0xFFFFFFFF 的 fw_head（f_fw.c 的 mask 缺省值），内核按
+		// `skb->mark & mask` 比较（cls_fw.c fw_classify）。DPI 打的 mark 还带
+		// 着策略路由/LB 的位域，裸值匹配不上 —— 这正是"配了不限速"的根因。
 		if cl.MatchMark > 0 {
-			b.WriteString(fmt.Sprintf("#   %s: fwmark %d → classid 1:%d\n", oneLine(cl.Name), cl.MatchMark, classID))
-			b.WriteString(fmt.Sprintf("tc filter add dev %s protocol ip parent 1:0 prio %d handle %d fw flowid 1:%d\n",
-				c.Iface, cl.Priority, cl.MatchMark, classID))
+			if !dpi.MarkWithinMask(cl.MatchMark) {
+				// 匹配不上的 mark 宁可不渲染，也不能生成一条永远不命中、
+				// 却在界面上显示"已下发"的 filter。
+				continue
+			}
+			matched := cl.MatchMark
+			b.WriteString(fmt.Sprintf("#   %s: fwmark %d/%#x → classid 1:%d\n", oneLine(cl.Name), matched, dpi.MarkMask, classID))
+			b.WriteString(fmt.Sprintf("tc filter add dev %s protocol ip parent 1:0 prio %d handle %d/%#x fw flowid 1:%d\n",
+				c.Iface, cl.Priority, matched, dpi.MarkMask, classID))
+			// egress 上的 fw 读的是 skb->priority，不读 skb->mark（见 dpi.MarkMask
+			// 注释第 2 点）。rt_tos2priority 把 mark 的低半字落进 minor、major=0，
+			// 于是优先级等于 classid 1:<mark&0xffff>；tclass 是唯一挂在 egress
+			// 上看 priority 的分类器，DPI 打的 mark 靠它才真正进到类里。
+			b.WriteString(fmt.Sprintf("tc filter add dev %s parent 1:0 protocol ip prio %d handle 1: tclass",
+				c.Iface, cl.Priority))
+			b.WriteString(fmt.Sprintf(" matchall skip_hw_class action skbedit priority 1:%d\n", dpi.AppMarkMinor(matched)))
 		}
 	}
 	return b.String()
@@ -353,10 +371,13 @@ func LimitRulesToHTB(rules []dpi.MarkRule, iface string, rootMbit float64) Confi
 		if r.Action != "limit" {
 			continue
 		}
-		mark := r.Mark
-		if mark <= 0 {
-			mark = 200 + i
+		// mark 必须和 RenderMarkNft 打上去的是同一个值 —— 两边都走
+		// dpi.MarkForApp，所以这里只传原始配置值，绝不在本地另算。
+		// 超位域的 mark 直接跳过：生成一个永远匹配不上的类，比不生成更有害。
+		if _, err := dpi.MarkForApp(r.Mark, i); err != nil {
+			continue
 		}
+		mark := dpi.MustMarkForApp(r.Mark, i)
 		// 兼容前端历史字段 rate_mbps；HTB 只认 RateMbit，漏掉回退会生成 0 速率类。
 		rate := r.RateMbit
 		if rate <= 0 {

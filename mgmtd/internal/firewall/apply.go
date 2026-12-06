@@ -88,8 +88,6 @@ var (
 	addrRe = regexp.MustCompile(`^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$`)
 	// 协议：nft 允许的少数几个名字
 	protoAllow = map[string]bool{"tcp": true, "udp": true, "icmp": true, "icmpv6": true, "sctp": true, "gre": true, "esp": true, "ah": true}
-	// 端口：单个端口或 a-b 范围
-	portRe = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)
 	// 动作：只允许这几个终结符。nft 里其它动作（jump/goto/log/...）会把
 	// 渲染出的行结构改掉，不在本接口的语义范围内。
 	actionAllow = map[string]bool{"accept": true, "drop": true, "reject": true, "return": true}
@@ -243,11 +241,8 @@ func validateFields(rules []Rule) error {
 			return fmt.Errorf("rule %d: unsupported proto %q", i, r.Proto)
 		}
 		if r.DPort != "" {
-			if !portRe.MatchString(r.DPort) {
-				return fmt.Errorf("rule %d: invalid dport %q", i, r.DPort)
-			}
-			if !portInRange(r.DPort) {
-				return fmt.Errorf("rule %d: dport out of range %q", i, r.DPort)
+			if _, err := ParsePortSet(r.DPort); err != nil {
+				return fmt.Errorf("rule %d: invalid dport %q: %w", i, r.DPort, err)
 			}
 		}
 		// jump 规则的动作由 jump 字段决定，不再走 actionAllow 白名单；
@@ -311,16 +306,8 @@ func normalizeCIDR(v string) string {
 	return v + "/32"
 }
 
-// portInRange 校验端口（或端口段的两端）都在 1-65535 内。
-func portInRange(v string) bool {
-	for _, p := range strings.Split(v, "-") {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 1 || n > 65535 {
-			return false
-		}
-	}
-	return true
-}
+// portInRange 已由 ParsePortSet（portset.go）取代：旧实现只支持单段且不校验
+// 端点顺序，现统一走端口集合解析器。
 
 // Apply validates the rendered ruleset and then applies it with a single
 // `nft -f -`. Validate is always run first; if it fails, nothing is applied.

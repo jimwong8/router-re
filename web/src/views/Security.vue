@@ -23,7 +23,19 @@
       <el-table :data="rules" style="width:100%; margin-bottom:12px" row-key="id">
         <el-table-column prop="id" label="ID" width="50" />
         <el-table-column prop="name" label="名称" />
-        <el-table-column prop="src_ip" label="源 IP（任意为null）" />
+        <el-table-column label="源分组" width="140">
+          <!-- 分组成员在服务端展开成 nft set，界面上只显示组名——改成员在
+               对象管理页改，不用回来动每一条 ACL（iKuai object_group 同义）。 -->
+          <template #default="scope">
+            <el-tag v-if="(scope.row.src_groups || []).length" size="small" type="warning">
+              {{ scope.row.src_groups.join(',') }}
+            </el-tag>
+            <span v-else style="color:#c0c4cc">{{ '-' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="源 IP（任意为null）">
+          <template #default="scope">{{ scope.row.src_groups && scope.row.src_groups.length ? '（见源分组）' : scope.row.src_ip }}</template>
+        </el-table-column>
         <el-table-column prop="dst_ip" label="目的 IP" />
         <el-table-column prop="dst_port" label="目的端口" />
         <el-table-column prop="proto" label="协议" />
@@ -39,8 +51,23 @@
       </el-table>
 
       <el-form :inline="true" @keyup.enter="addRule">
+        <el-form-item label="源分组">
+          <el-select
+            v-model="form.src_groups"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            clearable
+            filterable
+            placeholder="（可选）IP 分组"
+            style="min-width:200px"
+            :disabled="!!form.src_ip"
+          >
+            <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${(g.items || []).length} 条）`" :value="g.name" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="源 IP">
-          <PresetInput v-model="form.src_ip" :presets="CIDRS" placeholder="留空为 any" />
+          <PresetInput v-model="form.src_ip" :presets="CIDRS" placeholder="留空为 any" :disabled="form.src_groups.length > 0" />
         </el-form-item>
         <el-form-item label="目的 IP">
           <PresetInput v-model="form.dst_ip" :presets="CIDRS" placeholder="留空为 any" />
@@ -164,6 +191,7 @@ interface Rule {
   id: number;
   name: string;
   src_ip: string;
+  src_groups?: string[];
   dst_ip: string;
   dst_port: number;
   proto: string;
@@ -174,9 +202,22 @@ interface Rule {
 const rules = ref<Rule[]>([]);
 const nftText = ref('');
 const saving = ref(false);
-const form = ref({
-  src_ip: '', dst_ip: '', dst_port: 0, proto: 'tcp', action: 'accept', name: '',
+const form = ref<{ src_ip: string; src_groups: string[]; dst_ip: string; dst_port: number; proto: string; action: string; name: string }>({
+  src_ip: '', src_groups: [], dst_ip: '', dst_port: 0, proto: 'tcp', action: 'accept', name: '',
 });
+
+// IP 分组下拉数据。只在 ACL 里提供 IP 分组：源匹配是 `ip saddr @set`，
+// MAC / 终端分组落到 ACL 上语义不对（服务端会 422，这里干脆不列出）。
+const ipGroups = ref<Array<{ id: string; name: string; items: string[] }>>([]);
+
+async function loadGroups() {
+  try {
+    const res = await api.get('/api/v1/objects/groups');
+    ipGroups.value = ((res.data?.groups || []) as any[]).filter((g) => g.kind === 'ip');
+  } catch {
+    ipGroups.value = []; // 分组列表拿不到不影响 ACL 主流程，只是下拉为空
+  }
+}
 
 const attackGuardForm = ref({
   enabled: false,
@@ -259,18 +300,30 @@ async function addRule() {
     ElMessage.error('请选择协议与动作');
     return;
   }
+  // 源分组与源 IP 二选一：服务端两条同时存在会直接 422（两个 saddr 是 AND，
+  // 永远不命中）。在入口就拦，别让用户点了按钮才看到报错。
+  if (form.value.src_groups.length && form.value.src_ip.trim()) {
+    ElMessage.error('源分组与源 IP 只能二选一');
+    return;
+  }
+  if (form.value.src_groups.length > 1) {
+    ElMessage.error('一条 ACL 只能引用一个源分组（多个网段请合并成一个分组）');
+    return;
+  }
   const next = Math.max(0, ...rules.value.map((r) => r.id)) + 1;
-  rules.value.push({
+  const rule: Rule = {
     id: next,
     name: form.value.name,
-    src_ip: form.value.src_ip,
+    src_ip: form.value.src_groups.length ? '' : form.value.src_ip,
     dst_ip: form.value.dst_ip,
     dst_port: form.value.dst_port,
     proto: form.value.proto,
     action: form.value.action,
     enabled: true,
-  });
-  form.value = { src_ip: '', dst_ip: '', dst_port: 0, proto: 'tcp', action: 'accept', name: '' };
+  };
+  if (form.value.src_groups.length) rule.src_groups = [...form.value.src_groups];
+  rules.value.push(rule);
+  form.value = { src_ip: '', src_groups: [], dst_ip: '', dst_port: 0, proto: 'tcp', action: 'accept', name: '' };
 }
 
 function remove(i: number) {
@@ -357,6 +410,7 @@ async function loadIfaces() {
 
 onMounted(() => {
   loadRules();
+  loadGroups();
   loadIfaces();
   loadArpStatus();
   loadAttackGuard();

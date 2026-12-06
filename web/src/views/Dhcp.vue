@@ -37,6 +37,52 @@
     <el-card shadow="never" style="margin-bottom:16px">
       <template #header>
         <div style="display:flex; justify-content:space-between; align-items:center">
+          <span>地址池用量</span>
+          <el-button type="primary" link size="small" :loading="poolLoading" @click="loadPoolUsage">刷新</el-button>
+        </div>
+      </template>
+      <el-alert v-if="poolError" :title="poolError" type="error" :closable="false" style="margin-bottom:8px" />
+      <el-alert v-if="poolNote" :title="poolNote" type="warning" :closable="false" style="margin-bottom:8px" />
+      <div v-for="(p, i) in pools" :key="i" style="margin-bottom:14px">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px">
+          <span>
+            <b>{{ p.start }} - {{ p.end }}</b>
+            <span v-if="p.interface" style="color:#909399; font-size:12px; margin-left:6px">接口 {{ p.interface }}</span>
+          </span>
+          <span v-if="p.valid" style="font-size:12px; color:#606266">
+            已分配 {{ p.used }} / 总容量 {{ p.total }} / 剩余 {{ p.free }}
+            <b :style="{ color: poolColor(p.used_pct), marginLeft: '8px' }">{{ p.used_pct }}%</b>
+          </span>
+        </div>
+        <el-progress
+          v-if="p.valid"
+          :percentage="Math.min(100, p.used_pct)"
+          :color="poolColor(p.used_pct)"
+          :stroke-width="16"
+          :format="() => ''"
+        />
+        <div v-if="p.used_pct >= 95 && p.valid" style="color:#f56c6c; font-size:13px; font-weight:600; margin-top:4px">
+          地址即将耗尽（剩余 {{ p.free }} 个）
+        </div>
+        <el-alert
+          v-for="(e, j) in p.errors || []"
+          :key="j"
+          :title="e"
+          :type="p.valid ? 'warning' : 'error'"
+          :closable="false"
+          style="margin-top:6px"
+          show-icon
+        />
+        <div v-if="p.valid" style="color:#909399; font-size:12px; margin-top:4px">
+          静态租约 {{ staticLeaseCount }} 条（池内 {{ p.static_in_pool }} 条）· 池外租约 {{ p.out_of_pool }} 条 · 读取租约 {{ p.leases }} 条
+          <template v-if="poolLeaseSource">· 来源 {{ poolLeaseSource }}</template>
+        </div>
+      </div>
+    </el-card>
+
+    <el-card shadow="never" style="margin-bottom:16px">
+      <template #header>
+        <div style="display:flex; justify-content:space-between; align-items:center">
           <span>DHCP 服务端</span>
           <el-button type="primary" size="small" :loading="saving" @click="apply">保存下发</el-button>
         </div>
@@ -408,6 +454,58 @@ async function loadStatus() {
   }
 }
 
+// ---------- 地址池用量 ----------
+
+// 与后端 dhcp.PoolUsage / dhcp.PoolUsageReport 的 JSON 字段一一对应。
+interface PoolUsage {
+  interface: string;
+  start: string;
+  end: string;
+  netmask: string;
+  valid: boolean;
+  total: number;
+  used: number;
+  free: number;
+  used_pct: number;
+  static_in_pool: number;
+  out_of_pool: number;
+  leases: number;
+  errors: string[] | null;
+}
+
+const pools = ref<PoolUsage[]>([]);
+const poolError = ref('');
+const poolNote = ref('');
+const poolLoading = ref(false);
+const staticLeaseCount = ref(0);
+const poolLeaseSource = ref('');
+
+// 阈值与 iKuai 一致：>=80% 黄、>=95% 红。颜色只由后端给的 used_pct 决定，
+// 前端不自己重算占用率。
+function poolColor(pct: number): string {
+  if (pct >= 95) return '#f56c6c';
+  if (pct >= 80) return '#e6a23c';
+  return '#67c23a';
+}
+
+async function loadPoolUsage() {
+  if (poolLoading.value) return;
+  poolLoading.value = true;
+  try {
+    const res = await api.get('/api/v1/dhcp/pool-usage');
+    const d = res.data || {};
+    pools.value = Array.isArray(d.pools) ? d.pools : [];
+    staticLeaseCount.value = Number(d.static_leases) || 0;
+    poolLeaseSource.value = d.lease_source || '';
+    poolNote.value = d.note || '';
+    poolError.value = '';
+  } catch (e: any) {
+    poolError.value = e?.response?.data?.message || e?.response?.data?.detail || e.message || '读取地址池用量失败';
+  } finally {
+    poolLoading.value = false;
+  }
+}
+
 // ---------- 租约列表 ----------
 
 const leases = ref<Lease[]>([]);
@@ -581,10 +679,11 @@ async function copyConfig() {
 }
 
 onMounted(() => {
-  loadConfig(); loadDhcpV6(); loadStatus(); loadDhcpConfig(); loadLeases();
+  loadConfig(); loadDhcpV6(); loadStatus(); loadDhcpConfig(); loadLeases(); loadPoolUsage();
   // 剩余租期按秒变化，切页手动刷新很难看出来，60 秒轮询一次。
   // 接口只读一个文件，开销可忽略；卸载时清掉，避免定时器越积越多。
-  leaseTimer = window.setInterval(() => loadLeases(), 60000);
+  // 池用量跟租约同源，用同一个节拍刷新，否则「租约表新增一条、进度条不动」。
+  leaseTimer = window.setInterval(() => { loadLeases(); loadPoolUsage(); }, 60000);
 });
 onUnmounted(() => {
   if (leaseTimer !== undefined) { window.clearInterval(leaseTimer); leaseTimer = undefined; }

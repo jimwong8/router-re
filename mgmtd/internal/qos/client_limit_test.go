@@ -83,13 +83,13 @@ func TestRenderClientMarkNft(t *testing.T) {
 	if strings.Contains(out, "mark_postrouting") || strings.Contains(out, "ip daddr") {
 		t.Fatalf("不应再出现上传 mark 规则:\n%s", out)
 	}
-	// mark 值 = ClientMarkBase + 0 = 0x100
-	if !strings.Contains(out, "meta mark set 0x100") {
-		t.Fatalf("missing mark 0x100:\n%s", out)
+	// mark = 0x20000 | 0x100 | 编号(i+1)，第一条为 0x20001
+	if !strings.Contains(out, "meta mark set 0x20001") {
+		t.Fatalf("missing mark 0x20001:\n%s", out)
 	}
-	// 第二条 mark = 0x101
-	if !strings.Contains(out, "meta mark set 0x101") {
-		t.Fatalf("missing mark 0x101:\n%s", out)
+	// 第二条 mark = 0x20002，且必须与第一条不同（不能共用一位抢同一类）
+	if !strings.Contains(out, "meta mark set 0x20002") {
+		t.Fatalf("missing mark 0x20002:\n%s", out)
 	}
 }
 
@@ -128,9 +128,10 @@ func TestRenderClientTcCommands(t *testing.T) {
 	if !strings.Contains(joined, "tc class replace dev eth0 parent 1: classid 1:1 htb rate 5000kbit") {
 		t.Fatalf("missing class 1:1:\n%s", joined)
 	}
-	// fw filter（第一条 mark=0x100 → classid 1:1）
-	if !strings.Contains(joined, "tc filter replace dev eth0 parent 1: protocol ip handle 0x100 fw classid 1:1") {
-		t.Fatalf("missing fw filter 0x100:\n%s", joined)
+	// fw filter 必须带掩码：缺 /0x100 时内核按全 32 位比较，DPI 位域一位
+	// 不同就永远匹配不上，配了不限速。
+	if !strings.Contains(joined, "handle 0x20001/0x200ff fw classid 1:1") {
+		t.Fatalf("missing fw filter 0x20001/0x200ff:\n%s", joined)
 	}
 	// 第二条 classid 1:2
 	if !strings.Contains(joined, "classid 1:2 htb rate 3000kbit") {

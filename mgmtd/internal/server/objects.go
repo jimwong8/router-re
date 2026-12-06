@@ -2,13 +2,16 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/jimwong/router-re/mgmtd/internal/acl"
 	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 	"github.com/jimwong/router-re/mgmtd/internal/portmap"
+	"github.com/jimwong/router-re/mgmtd/internal/qos"
 )
 
 // 对象管理：IP 分组 / MAC 分组 / 终端分组。
@@ -39,14 +42,27 @@ func (s *Server) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// groupRefsInUse 返回当前被其它对象引用的分组名（object_ref 的读侧）。
+// groupRefsInUse 返回「分组名 → 引用方」的映射（object_ref 的读侧）。
 //
-// 目前只有策略路由（分流）引用分组。这里读的是落盘规则里的组名，不是展开
-// 结果——展开结果里没有分组身份，删了组就再也追不回来。
-func (s *Server) groupRefsInUse() []string {
+// 引用方覆盖三类：分流规则（policyroute）、ACL 规则（acl）、终端限速（qos）。
+// 三者引用的是同一套 netgroup 对象，删分组时任何一处还在用都必须拦住——
+// 只查分流会让一条 ACL 或限速规则在删组后静默失去源条件（ACL 尤其危险：
+// 「只拦这 20 个网段」会变成「没有源条件」）。
+//
+// 读的是落盘规则里的组名，不是展开结果——展开结果里没有分组身份。
+func (s *Server) groupRefsInUse() map[string][]string {
 	var ps []portmap.Policy
 	s.loadJSON("policyroute", "rules", &ps)
-	return portmap.PolicyGroupRefs(ps)
+	var aclRules []acl.Rule
+	s.loadJSON("acl", "rules", &aclRules)
+	var limits []qos.ClientLimit
+	limits = s.clientLimitsFromStore()
+
+	return netgroup.CollectRefs(
+		netgroup.Ref{Owner: "分流规则", Names: portmap.PolicyGroupRefs(ps)},
+		netgroup.Ref{Owner: "ACL 规则", Names: acl.GroupRefs(aclRules)},
+		netgroup.Ref{Owner: "终端限速", Names: qos.GroupRefs(limits)},
+	)
 }
 
 func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
@@ -63,16 +79,11 @@ func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := map[string]bool{}
 	names := map[string]bool{}
-	// 反向引用检查（对应 iKuai 的 object_ref）：被分流规则按名字引用的分组
-	// 不允许删掉。删了以后那条 ip rule 会失去来源定义，而下发路径又会把它当成
-	// 「不限制源」，等于悄悄把定向分流放大成默认路由劫持——必须显式阻断。
-	var policyRefs map[string]bool
-	if inUse := s.groupRefsInUse(); len(inUse) > 0 {
-		policyRefs = make(map[string]bool, len(inUse))
-		for _, n := range inUse {
-			policyRefs[n] = true
-		}
-	}
+	// 反向引用检查（对应 iKuai 的 object_ref）：被分流规则、ACL 规则、终端
+	// 限速按名字引用的分组不允许删掉。删了以后那条规则会失去来源定义，而下发
+	// 路径又会把它当成「不限制源」，等于悄悄把定向分流/定向拦截放大成默认
+	// 路由劫持或全量拦截——必须显式阻断，并说清楚是谁在引用。
+	refs := s.groupRefsInUse()
 	oldByName := make(map[string]bool, len(req.Groups))
 	for _, g := range s.loadGroups() {
 		oldByName[g.Name] = true
@@ -110,14 +121,14 @@ func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	var blocked []string
 	for name := range oldByName {
-		if !kept[name] && policyRefs[name] {
-			blocked = append(blocked, name)
+		if !kept[name] && len(refs[name]) > 0 {
+			blocked = append(blocked, fmt.Sprintf("%s（被 %s 引用）", name, strings.Join(refs[name], "、")))
 		}
 	}
 	if len(blocked) > 0 {
 		sort.Strings(blocked)
 		writeJSON(w, 422, errBody(11108, "group in use",
-			"分组被分流规则引用，不能删除："+strings.Join(blocked, "、")+"（请先在这些规则里移除对该分组的引用）"))
+			"分组被规则引用，不能删除："+strings.Join(blocked, "；")+"。请先在这些规则里移除对该分组的引用"))
 		return
 	}
 	b, err := json.Marshal(cleaned)

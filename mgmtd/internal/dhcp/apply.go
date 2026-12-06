@@ -15,6 +15,23 @@ import (
 // DefaultLeasesPath 是 dnsmasq 租约文件（v4）的默认位置。
 const DefaultLeasesPath = "/var/lib/misc/dnsmasq.leases"
 
+// leasesPathEnv 允许部署脚本覆盖租约文件路径。
+//
+// 默认路径只在「dnsmasq 用自己的配置」时成立；LXC/docker 里的 dnsmasq 常以
+// --dhcp-leasefile 指到别的文件（LXC 自带的就是
+// /var/lib/misc/dnsmasq.lxcbr0.leases），父命名空间里也没有
+// /var/lib/misc/dnsmasq.leases。没有这个开关时，租约页永远显示 0 条，
+// 而看的人会以为「确实没有客户端」——这正是地址池用量要避免的错误信息。
+// 默认值不变，行为与之前一致。
+const leasesPathEnv = "MGM_DHCP_LEASES_FILE"
+
+func defaultLeasesPath() string {
+	if v := os.Getenv(leasesPathEnv); v != "" {
+		return v
+	}
+	return DefaultLeasesPath
+}
+
 // Lease 描述 dnsmasq 租约文件中的一条租约记录。
 // 解析自 /var/lib/misc/dnsmasq.leases。
 //
@@ -57,7 +74,7 @@ func NewApplier() *Applier {
 	return &Applier{
 		R:          execx.DefaultRunner{},
 		ConfPath:   "/etc/dnsmasq.d/router-re.conf",
-		LeasesPath: DefaultLeasesPath,
+		LeasesPath: defaultLeasesPath(),
 	}
 }
 
@@ -66,7 +83,16 @@ func (a *Applier) leaseFile() string {
 	if a.LeasesPath != "" {
 		return a.LeasesPath
 	}
-	return DefaultLeasesPath
+	return defaultLeasesPath()
+}
+
+// LeaseFilePath 导出 leaseFile：只读接口（如 /dhcp/pool-usage 的 lease_source）
+// 需要告诉用户实际读的是哪个文件，模板化部署里这个路径可能不是默认值。
+func LeaseFilePath(a *Applier) string {
+	if a == nil {
+		return ""
+	}
+	return a.leaseFile()
 }
 
 // now 返回本 Applier 的时间源。

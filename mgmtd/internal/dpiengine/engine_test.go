@@ -100,8 +100,11 @@ func TestDetectedAppGetsMark(t *testing.T) {
 	}
 	defer e.Stop()
 	fq.deliver(t, 7, testPacket(443))
-	if fq.verdict[7] != nfqueue.NfAccept || fq.mark[7] != 0x42 {
-		t.Fatalf("want accept+mark 0x42, got verdict=%v mark=%v", fq.verdict[7], fq.mark[7])
+	// 显式编号 0x42 会被组合进本位域：0x20000|0x42 = 0x20042 = 131138。
+	// 打标必须带 base 位，否则 tc 侧 `skb->mark & MarkMask` 命中不了。
+	const wantMark = dpi.MarkBase | 0x42
+	if fq.verdict[7] != nfqueue.NfAccept || fq.mark[7] != wantMark {
+		t.Fatalf("want accept+mark %#x, got verdict=%v mark=%#x", wantMark, fq.verdict[7], fq.mark[7])
 	}
 	st := e.Status()
 	if st.Marked != 1 || st.Packets != 1 {

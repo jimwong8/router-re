@@ -42,8 +42,9 @@ func TestRenderMarkNft(t *testing.T) {
 	if strings.Contains(out, "meta l4proto tcp tcp dport") {
 		t.Errorf("invalid nft syntax (duplicate L4 match): %s", out)
 	}
-	if !strings.Contains(out, "meta mark set 10") {
-		t.Errorf("missing mark set: %s", out)
+	// 编号 10 与 base 组合：0x20000|10 = 0x2000A = 131082。
+	if !strings.Contains(out, "meta mark set 131082") {
+		t.Errorf("missing mark set (expect 0x2000A=131082): %s", out)
 	}
 	if !strings.Contains(out, "udp dport { 53 }") {
 		t.Errorf("missing udp+ports match: %s", out)
@@ -112,10 +113,12 @@ func TestMarkRulesForTC(t *testing.T) {
 	if len(cmds) != 2 {
 		t.Fatalf("expected 2 tc commands, got %d: %v", len(cmds), cmds)
 	}
-	if !strings.Contains(cmds[0], "handle 10 fw classid 1:1") {
+	// handle 是完整 mark，掩码覆盖 base 与编号位（0x200FF），
+	// 内核 `skb->mark & mask == id` 才能命中；策略路由写的 0x1000 在掩码外。
+	if !strings.Contains(cmds[0], "handle 131082/0x200ff fw classid 1:1") {
 		t.Errorf("mark 10 command wrong: %s", cmds[0])
 	}
-	if !strings.Contains(cmds[1], "handle 11 fw classid 1:2") {
+	if !strings.Contains(cmds[1], "handle 131083/0x200ff fw classid 1:2") {
 		t.Errorf("mark 11 command wrong: %s", cmds[1])
 	}
 	for _, c := range cmds {

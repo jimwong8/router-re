@@ -20,6 +20,15 @@ func (s *Server) loadDNSConfig() dnsproxy.Config {
 	return cfg
 }
 
+// mustRenderForceNft 渲染强制 DNS 代理预览；开关关闭或本机地址非法时返回空串。
+func mustRenderForceNft(cfg dnsproxy.Config) string {
+	s, err := dnsproxy.RenderForcedProxyNft(cfg.ForceProxy, cfg.ForceProxyIP)
+	if err != nil {
+		return ""
+	}
+	return s
+}
+
 // handleGetDNSConfig returns the config plus the rendered dnsmasq text so the
 // UI can show exactly what would be written to disk.
 func (s *Server) handleGetDNSConfig(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +37,9 @@ func (s *Server) handleGetDNSConfig(w http.ResponseWriter, r *http.Request) {
 		"config":  cfg,
 		"dnsmasq": dnsproxy.RenderDnsmasq(cfg),
 		"hosts":   dnsproxy.RenderHosts(cfg),
+		// 开关开启但本机地址缺失/非法时预览为空（Validate 会在保存时给出
+		// 明确报错），这里不阻断 GET——配置本身照常展示。
+		"force_nft": mustRenderForceNft(cfg),
 	})
 }
 
@@ -64,11 +76,31 @@ func (s *Server) handleSetDNSConfig(w http.ResponseWriter, r *http.Request) {
 	} else {
 		detail = "no runner configured"
 	}
+	// 强制 DNS 代理是独立的 nft 表（router_dnsforce），与 dnsmasq 重启解耦：
+	// dnsmasq 起不来说明端口没在监听，这时开重定向只会把全部 DNS 打黑洞，
+	// 所以只有 dnsmasq 真正生效后才下发重定向；关闭方向永远执行（还原不受
+	// dnsmasq 状态影响）。
+	forceApplied := false
+	forceDetail := ""
+	if cfg.ForceProxy && !applied {
+		forceDetail = "dnsmasq 未生效，已跳过强制 DNS 代理下发"
+	} else {
+		runner := s.aclApplier
+		if runner == nil {
+			forceDetail = "no runner configured"
+		} else {
+			var ok bool
+			ok, forceDetail = dnsproxy.ApplyForcedProxy(runner, cfg.ForceProxy, cfg.ForceProxyIP)
+			forceApplied = ok
+		}
+	}
 	writeJSON(w, 200, map[string]interface{}{
-		"applied": applied,
-		"config":  cfg,
-		"dnsmasq": dnsproxy.RenderDnsmasq(cfg),
-		"detail":  detail,
+		"applied":       applied,
+		"config":        cfg,
+		"dnsmasq":       dnsproxy.RenderDnsmasq(cfg),
+		"force_applied": forceApplied,
+		"force_detail":  forceDetail,
+		"detail":        detail,
 	})
 }
 
@@ -119,5 +151,6 @@ func (s *Server) handleGetDNSStatus(w http.ResponseWriter, r *http.Request) {
 		"enabled":     cfg.Enabled,
 		"upstreams":   cfg.Upstreams,
 		"cache_size":  cfg.CacheSize,
+		"force_proxy": cfg.ForceProxy,
 	})
 }

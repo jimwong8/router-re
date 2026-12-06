@@ -166,10 +166,11 @@ func renderMatch(r Rule) ([]string, error) {
 			return nil, fmt.Errorf("不支持的协议 %q", r.Proto)
 		}
 		if r.DPort != "" {
-			if !portInRange(r.DPort) {
-				return nil, fmt.Errorf("端口 %q 超出 1-65535 或格式不对", r.DPort)
+			ports, err := ParsePortSet(r.DPort)
+			if err != nil {
+				return nil, fmt.Errorf("端口 %q: %w", r.DPort, err)
 			}
-			parts = append(parts, fmt.Sprintf("%s dport %s", proto, r.DPort))
+			parts = append(parts, fmt.Sprintf("%s dport %s", proto, renderPortSet(ports)))
 		} else {
 			parts = append(parts, proto)
 		}

@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-// 这些 payload 曾经能被原样写进 nft 脚本。渲染层现在直接丢弃非法字段，
-// 所以正确结果是"输出里不出现注入的指令"，而不是"返回 error"。
+// 这些 payload 曾经能被原样写进 nft 脚本。渲染层现在按字段类型严格校验，
+// 正确结果是“渲染直接报错”，而不是“把注入片段吞掉后照常出脚本”——后者仍
+// 可能把语义悄悄改宽。这里两者都禁止：既要报错，输出里也不能出现注入内容。
 func TestRenderNftablesNoInjection(t *testing.T) {
 	const evil = "x\nflush ruleset"
 	cases := []struct {
@@ -21,9 +22,12 @@ func TestRenderNftablesNoInjection(t *testing.T) {
 		{"proto", Rule{Chain: "forward", Proto: "tcp\nflush ruleset", DPort: "22", Action: "accept"}},
 	}
 	for _, c := range cases {
-		out, _ := RenderNftables([]Rule{c.rule})
+		out, err := RenderNftables([]Rule{c.rule})
 		if strings.Contains(out, "flush ruleset") {
 			t.Errorf("%s: 注入内容进入了渲染结果:\n%s", c.name, out)
+		}
+		if err == nil {
+			t.Errorf("%s: 含注入字段应返回错误，实际接收", c.name)
 		}
 	}
 }

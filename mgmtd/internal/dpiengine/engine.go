@@ -175,13 +175,14 @@ func markTable(rules []dpi.MarkRule) map[string]appMark {
 		if app == "" {
 			continue
 		}
-		mark := r.Mark
-		if mark <= 0 {
-			mark = 0x100 + i
-		}
-		if mark > 0xffff {
+		// 必须与 RenderMarkNft / HTB 用同一套位域：DPI 按 MarkMask 打标，
+		// HTB 按 `handle N/0x200ff` 匹配，缺一环就是"配了不限速"。
+		// 超范围的显式 mark 由 RenderMarkNft 的 validate 拦下；这里跳过，
+		// 绝不静默打一个 HTB 匹配不上的值。
+		if _, err := dpi.MarkForApp(r.Mark, i); err != nil {
 			continue
 		}
+		mark := dpi.MustMarkForApp(r.Mark, i)
 		out[app] = appMark{Mark: mark, Drop: r.Action == "drop"}
 	}
 	return out
