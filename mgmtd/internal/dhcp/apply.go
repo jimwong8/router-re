@@ -50,6 +50,11 @@ type Lease struct {
 	// 用 int 是为了和前端 Date.now()/1000 的比较语义一致，避免 JSON
 	// 里出现一长串 float。
 	RemainingSec int `json:"remaining_sec"`
+	// State 区分三态，避免 RemainingSec 把「无限期」和「已过期」都吞成 0：
+	//   "active"   有到期时间且未到
+	//   "expired"  有到期时间且已过
+	//   "infinite" 过期时间戳 <= 0，dnsmasq 对无限期租约的写盘形式
+	State string `json:"state"`
 	// IsStatic 表示该 MAC 已在静态租约（dhcp-host）里登记。
 	IsStatic bool `json:"is_static"`
 	// Interface 取自 ip neigh / /proc/net/arp 的「MAC → 设备」映射；
@@ -244,10 +249,11 @@ func enrichLeases(leases []Lease, staticLeases []StaticLease, macToIface map[str
 	nowUnix := now.Unix()
 	for i := range leases {
 		l := &leases[i]
+		l.State = LeaseState(l.Expiry, now)
 		switch {
 		case l.Expiry <= 0:
 			// dnsmasq 在 expiry=0 时表示「无限租期」的写盘形式（实际很少见），
-			// 但不能算出负数剩余时间，统一按 0 处理，前面再用 is_static 区分。
+			// 但不能算出负数剩余时间，统一按 0 处理；State 用 infinite 区分。
 			l.RemainingSec = 0
 		case l.Expiry > nowUnix:
 			l.RemainingSec = int(l.Expiry - nowUnix)
@@ -275,6 +281,10 @@ func normalizeMAC(mac string) string {
 	}
 	return b.String()
 }
+
+// NormalizeMACForCompare 导出 normalizeMAC：server 层判断「同 MAC 是否已存在
+// 静态保留」需要和租约解析用同一套归一化，否则 aa:bb.. 与 AA-BB.. 会被当成两条。
+func NormalizeMACForCompare(mac string) string { return normalizeMAC(mac) }
 
 // neighByMAC 构建 MAC → 接口名映射，来源依次为 ip neigh、/proc/net/arp。
 //

@@ -366,6 +366,13 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 					parts = append(parts, "to", dst)
 				}
 				parts = append(parts, "lookup", strconv.Itoa(p.Table), "priority", strconv.Itoa(p.Priority))
+				// counter 必须显式要求：`ip rule add` 默认不挂计数器，
+				// 于是 `ip -j -s rule` 里没有 packets/bytes 字段，界面
+				// 「命中数」永远是 —，看起来像规则没生效。
+				// 注意：已存在的规则加不了计数器，必须先 del 再 add
+				// （ApplyPolicy 的对账逻辑会做这一步），否则老规则会一直
+				// 显示不到计数，而新规则有——同一个页面两种状态。
+				parts = append(parts, "counter")
 				cmds = append(cmds, strings.Join(parts, " "))
 			}
 		}
@@ -374,6 +381,55 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 		}
 	}
 	return cmds
+}
+
+// MissingCounterRules 找出「属于本次下发范围、内核里已存在、但没有挂计数器」
+// 的规则，交给调用方先删掉再重新 add。
+//
+// 为什么需要它：`ip rule add` 遇到已存在的规则只会报 "File exists"，
+// 改不了它的属性。升级到"带 counter 下发"之后，库里早已存在的老规则
+// 会一直读不到计数——同一个页面，新加的规则有数字、老规则全是「—」。
+// 先 del 再 add 是唯一能让老规则开始计数的办法。
+//
+// 删除会让该条规则的计数从 0 重新开始，所以只在「确实没有计数器」时做，
+// 已经挂着计数器的一律不动。返回的坐标交给 pruneStale 复用同一套删除逻辑
+// （只按 priority + lookup 定位，绝不碰别人的 priority）。
+func MissingCounterRules(live []map[string]string, wanted []Policy) [][3]string {
+	tabs := make(map[string]map[int]bool, len(wanted))
+	for _, p := range wanted {
+		prio := strconv.Itoa(p.Priority)
+		if tabs[prio] == nil {
+			tabs[prio] = make(map[int]bool, 1)
+		}
+		tabs[prio][p.Table] = true
+	}
+	var out [][3]string
+	seen := make(map[string]bool)
+	for _, row := range live {
+		prio := row["priority"]
+		tables, ours := tabs[prio]
+		if !ours {
+			continue // 不是我们的 priority
+		}
+		if row["lookup"] == "" {
+			continue // local/main 这类没有 lookup，不碰
+		}
+		tbl, err := strconv.Atoi(row["lookup"])
+		if err != nil || !tables[tbl] {
+			continue
+		}
+		// 有 packets 字段 = 已挂计数器，不动它（免得白清零）。
+		if _, has := row["packets"]; has {
+			continue
+		}
+		key := ruleKey(prio, row["src"], row["dst"], tbl)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, [3]string{prio, row["src"], row["dst"]})
+	}
+	return out
 }
 
 // ApplyPolicy 逐条执行策略路由命令。错误含 "File exists" 时忽略继续（重复添加同一规则）。
@@ -398,6 +454,10 @@ func ApplyPolicy(r execx.Runner, ps []Policy, ifaceByTable map[int]string) error
 	}
 	if live, err := ListRules(r); err == nil {
 		if err := pruneStale(r, StaleRules(live, ps)); err != nil {
+			return err
+		}
+		// 老规则没挂计数器 → 先删，下面的 add 会带着 counter 重建。
+		if err := pruneStale(r, MissingCounterRules(live, ps)); err != nil {
 			return err
 		}
 	}
@@ -441,9 +501,12 @@ func pruneStale(r execx.Runner, stale [][3]string) error {
 
 // ListRules 用 `ip -j rule show` 解析当前策略路由规则列表。
 func ListRules(r execx.Runner) ([]map[string]string, error) {
-	out, err := r.Run("ip", "-j", "rule", "show")
+	// -s（stats）必须带上：不带时内核不输出 packets/bytes，我们无法判断
+	// 某条 live 规则是否挂了计数器。而"挂没挂计数器"决定了界面命中数能不能
+	// 显示真实值——不带 -s 就永远以为大家都没挂。
+	out, err := r.Run("ip", "-j", "-s", "rule", "show")
 	if err != nil {
-		return nil, fmt.Errorf("ip -j rule show: %w", err)
+		return nil, fmt.Errorf("ip -j -s rule show: %w", err)
 	}
 	var raw []map[string]interface{}
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {

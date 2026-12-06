@@ -51,7 +51,14 @@
           <el-table-column prop="fwmark" label="fwmark" width="90" />
           <el-table-column prop="table" label="目标表" width="90" />
           <el-table-column prop="iif" label="入接口(iif)" />
-          <el-table-column prop="hits" label="命中数" width="90" />
+          <el-table-column prop="hits" label="命中数" width="110">
+          <template #default="{ row }">
+            <!-- -1 = 读不到计数（规则未下发 / 内核没开 counter），显示「—」并给原因；
+                 绝不用 0 冒充，0 是"确实没命中"，两者含义完全不同。 -->
+            <span v-if="row.hits === -1" :title="row.hits_reason || '内核未提供计数'">—</span>
+            <span v-else>{{ row.hits }}</span>
+          </template>
+        </el-table-column>
           <el-table-column label="操作" width="100">
             <template #default="{ $index, row }">
               <el-button link size="small" type="danger" @click="removeRule($index, row)">删除</el-button>
@@ -83,7 +90,7 @@
             <PresetInput v-model="r.via" :presets="PRIVATE_IPS" placeholder="via (网关IP)" style="width:160px" />
             <PresetInput v-model="r.dev" :presets="IFACES" placeholder="dev (接口)" style="width:120px" />
             <el-input-number v-model="r.metric" :min="0" placeholder="metric" style="width:100px" />
-            <el-button type="danger" size="small" @click="removeRoute(idx)">删</el-button>
+            <el-button type="danger" size="small" @click="removeRoute(Number(idx))">删</el-button>
           </div>
           <el-button size="small" @click="addRoute">+ 添加路由</el-button>
         </el-form-item>
@@ -238,15 +245,31 @@ async function loadRules() {
     // fetch hits
     try {
       const hres = await api.get('/api/v1/policyroute/hits');
+      // 命中数必须读 present + packets，不能读 h.hits。
+      //
+      // h.hits 是 Rule.Hits 的镜像，那个字段全仓无写入、恒为 0；真实计数
+      // 在内核 ip rule 的 counter 里，后端读出来放在 packets 上，并用
+      // present 标记「这条到底有没有计数」。读 h.hits 会让界面永远显示 0，
+      // 而且看起来像"规则没命中"，而不是"读不到计数"。
+      //
+      // present=false 时保留 -1，表格显示「—」并把 evidence（原因）放进提示，
+      // 绝不显示 0 —— 0 是一个具体结论，读不到不是 0。
       const hitsMap: Record<string, number> = {};
+      const whyMap: Record<string, string> = {};
       for (const h of (hres.data?.hits || [])) {
         const key = String(h?.rule?.priority ?? h?.rule?.id ?? '');
-        hitsMap[key] = h?.hits ?? 0;
+        hitsMap[key] = h?.present ? (h?.packets ?? 0) : -1;
+        if (!h?.present && h?.evidence) whyMap[key] = h.evidence;
       }
-      rules.value = rules.value.map((r: any) => ({
-        ...r,
-        hits: hitsMap[String(r.priority ?? r.id)] ?? r.hits ?? 0,
-      }));
+      rules.value = rules.value.map((r: any) => {
+        const k = String(r.priority ?? r.id);
+        const hv = hitsMap[k];
+        return {
+          ...r,
+          hits: hv === undefined ? -1 : hv,
+          hits_reason: whyMap[k] || '',
+        };
+      });
     } catch (_) {}
   } catch (e: any) {
     showError(e);

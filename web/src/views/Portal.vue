@@ -13,6 +13,25 @@
         <el-form-item label="默认时长(分钟)">
           <el-input-number v-model="cfg.default_minutes" :min="1" />
         </el-form-item>
+        <!-- 认证密码：之前后端既没有存储路径、前端也没有输入框，
+             选了「密码」认证方式后认证页永远报「未配置认证密码」，
+             而管理员根本无从设置。 -->
+        <el-form-item label="认证密码">
+          <el-input
+            v-model="pwForm.password"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            :placeholder="cfg.auth_password_set ? '已设置，留空表示不修改' : '至少 4 位'"
+            style="width:220px"
+          />
+          <el-tag v-if="cfg.auth_password_set" type="success" size="small" style="margin-left:8px">
+            已设置
+          </el-tag>
+          <el-tag v-else type="warning" size="small" style="margin-left:8px">
+            未设置
+          </el-tag>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="saving" @click="saveConfig">保存设置</el-button>
         </el-form-item>
@@ -139,7 +158,16 @@ const loading = ref(false);
 const authing = ref(false);
 const saving = ref(false);
 const nftText = ref('');
-const cfg = reactive({ enabled: false, portal_port: 8080, default_minutes: 60 });
+const cfg = reactive({
+  enabled: false,
+  portal_port: 8080,
+  default_minutes: 60,
+  auth_method: 'password',
+  auth_password_set: false,
+});
+// 密码单独放，不进 cfg：cfg 会被 Object.assign 回填成服务端响应，
+// 服务端永远不回明文，混在 cfg 里只会让「已设置」的提示逻辑更难写。
+const pwForm = reactive({ password: '' });
 const authForm = reactive({ mac: '', ip: '', minutes: 60 });
 
 async function loadClients() {
@@ -167,8 +195,20 @@ async function loadConfig() {
 async function saveConfig() {
   saving.value = true;
   try {
-    const res = await api.post('/api/v1/portal/config', { ...cfg });
+    // 只有用户真的输入了才带 auth_password：
+    // 后端用 *string 区分「没传」(不改密码) 与「传空」(清空密码)，
+    // 不输入就传空串会把已设的密码静默抹掉。
+    const payload: Record<string, unknown> = { ...cfg };
+    delete payload.auth_password_set;
+    if (pwForm.password !== '') {
+      payload.auth_password = pwForm.password;
+    }
+    const res = await api.post('/api/v1/portal/config', payload);
     Object.assign(cfg, res.data || {});
+    if (res.data?.auth_password_set) {
+      pwForm.password = '';
+      cfg.auth_password_set = true;
+    }
     if (res.data?.applied === false) {
       // 配置存下来了，但认证页服务没起起来（端口被占之类）。
       // 这种情况下说"设置已保存"会让人以为认证页已经能用了。

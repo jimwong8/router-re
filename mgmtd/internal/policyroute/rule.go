@@ -2,7 +2,6 @@ package policyroute
 
 import (
 	"fmt"
-	"net"
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
@@ -10,7 +9,16 @@ import (
 )
 
 // Rule 是一条策略路由规则：把满足条件的流量导向指定 table。
+//
+// 这是两套策略路由合并后的**唯一**落盘模型：「分流策略」页与「端口映射」页
+// 的规则都以内核里同一个 `ip rule ... lookup <table>` 形态落地，因此合并成
+// 一个结构体。旧端口映射页的 portmap.Policy 字段（id/name/src_cidr/dst_cidr/
+// src_groups/dst_groups/enabled）由 legacy.go 识别并迁移。
 type Rule struct {
+	// ID 是稳定标识。旧分流页没有 ID、按数组下标派生伪 ID；旧端口映射页有
+	// ID 且按它删除。统一后 ID 是删除与前端关联的唯一依据。
+	ID int `json:"id,omitempty"`
+
 	Priority int    `json:"priority"`       // 规则优先级，越小越先匹配
 	From     string `json:"from"`           // 源地址/CIDR，可空
 	To       string `json:"to"`             // 目的地址/CIDR，可空
@@ -19,10 +27,20 @@ type Rule struct {
 	Iif      string `json:"iif"`            // 入接口，可空
 	Hits     uint64 `json:"hits,omitempty"` // 命中计数
 
+	// Source 记录这条规则最初来自哪一页（"routing" / "portmap"）。空值按
+	// routing 处理（老分流页数据没有这个字段）。合并保存时按它区分「本页规则」
+	// 与「另一页规则」——见 server 的 composeRules。它是内部字段，前端不关心，
+	// 但必须落盘，否则「另一页的规则」在下次保存时无从识别。
+	Source string `json:"source,omitempty"`
+
+	// Enabled 是「首值 true」的可空布尔（见 legacy.go 的 enabledFlag）：
+	// 旧分流页从来不写这个字段、旧端口映射页会写 "enabled":false。零值 true
+	// 让「缺失 = 生效」，避免升级后原本生效的规则被悄悄判定成停用。
+	Enabled Enabled `json:"enabled"`
+
 	// FromGroups / ToGroups 是对 netgroup IP 分组的引用（按组名）。
-	// 落盘存组名、下发改写前的副本里展开成前缀——和 portmap.Policy 同一套理由：
-	// ip rule 只认字面 CIDR，用不了 nft set，只能在下发前展开，而展开结果不能
-	// 落盘（落盘就丢失了分组身份，改组成员后再也追不回来）。
+	// 落盘存组名、下发改写前的副本里展开成前缀——ip rule 只认字面 CIDR，
+	// 用不了 nft set。from_groups、to_groups 两个键也是旧端口映射页的字段名。
 	FromGroups []string `json:"from_groups,omitempty"`
 	ToGroups   []string `json:"to_groups,omitempty"`
 }
@@ -37,10 +55,21 @@ type Rule struct {
 // 手填与组取并集、组不存在时报错）只应有一份实现，否则两条下发路径迟早会
 // 对同一个分组给出不同结果。
 func ExpandGroups(rules []Rule, groups []netgroup.Group) ([]portmap.Policy, error) {
-	ps := make([]portmap.Policy, len(rules))
-	for i, rl := range rules {
+	// 先归一化：字段里的 `@group:<名>` 要搬进 FromGroups/ToGroups，否则
+	// portmap.ResolveGroups 看到的是一个像地址的字符串，整段丢掉。归一化同时
+	// 校验空组 / 不存在 / 类型不对（见 syntax.go）。
+	//
+	// 但 GET 预览路径上已经落盘的规则通常带 fwmark/iif（旧分流页允许），
+	// 投影成 portmap.Policy 会丢掉它们——预览必须让用户看到真实形态，因此
+	// 这里不做 ToPolicies 的严格拒绝，只在 ResolveGroups 的必要字段上展开。
+	normalized, _, err := NormalizeRules(rules, groups)
+	if err != nil {
+		return nil, err
+	}
+	ps := make([]portmap.Policy, len(normalized))
+	for i, rl := range normalized {
 		ps[i] = portmap.Policy{
-			ID:        i + 1,
+			ID:        rl.ID,
 			Name:      rl.Iif,
 			SrcCIDR:   rl.From,
 			DstCIDR:   rl.To,
@@ -48,9 +77,10 @@ func ExpandGroups(rules []Rule, groups []netgroup.Group) ([]portmap.Policy, erro
 			DstGroups: rl.ToGroups,
 			Table:     rl.Table,
 			Priority:  rl.Priority,
-			// 本接口只承接 from/to，fwmark/iif 维度仍在旧路径上；命中
-			// 优先级/表号即可判断是否同一状态。
-			Enabled: true,
+			// Enabled 透传：旧端口映射页里停用的规则不能重新被下发。
+			// 停用的规则 ip rule 不该存在，但展开结果里仍保留它们（Enabled=false），
+			// 由 portmap.RenderCommands 跳过——store 仍是一条完整的规则。
+			Enabled: rl.Enabled.Enabled(),
 		}
 	}
 	return portmap.ResolveGroups(ps, groups)
@@ -64,6 +94,9 @@ func ExpandGroups(rules []Rule, groups []netgroup.Group) ([]portmap.Policy, erro
 //   - From/To/FWMark/Iif **至少一个非空**。全空的规则匹配所有流量，等于
 //     劫持默认路由，必须拒绝。
 //   - Table 必须 1-252（283/254/255 内核保留）。
+//
+// From/To 接受：逗号分隔的字面地址列表，或 `@group:<分组名>`。分组是否存在、
+// 是否为空由 NormalizeRules 拿到分组表后校验——这里没有分组表。
 func ValidateRule(r Rule) error {
 	if r.Priority <= 0 {
 		return fmt.Errorf("rule priority 必须 > 0, got %d；priority 0 被内核 local 表占用，抢占会导致本机流量异常失联", r.Priority)
@@ -74,12 +107,19 @@ func ValidateRule(r Rule) error {
 	for _, v := range []struct{ what, s string }{
 		{"from", r.From}, {"to", r.To},
 	} {
-		if v.s == "" {
+		if strings.TrimSpace(v.s) == "" {
 			continue
 		}
-		if net.ParseIP(v.s) == nil {
-			if _, _, err := net.ParseCIDR(v.s); err != nil {
-				return fmt.Errorf("rule %s 必须是合法 IP 或 CIDR, got %q", v.what, v.s)
+		side, err := parseSide(v.s)
+		if err != nil {
+			return fmt.Errorf("rule %s: %w", v.what, err)
+		}
+		if side.IsRef() {
+			continue // 分组引用交给 NormalizeRules 校验
+		}
+		for _, lit := range side.Literals {
+			if !isValidLiteral(lit) {
+				return fmt.Errorf("rule %s 必须是合法 IP / CIDR / %s<分组名>, got %q", v.what, RefPrefix, lit)
 			}
 		}
 	}

@@ -22,6 +22,11 @@ type DHCPConfig struct {
 	Gateway    string   `json:"gateway"`     // 网关，写入 dhcp-option=3
 	LeaseTime  string   `json:"lease_time"`  // 租期，如 "12h" 或 "86400"
 	DNS        []string `json:"dns"`         // DNS 服务器列表，写入 dhcp-option=6
+	// Options 自定义 DHCP 选项（60/43/66/67/121…），渲染成 dhcp-option=。
+	// 放在 DHCPConfig 上而不是 ServerConfig 上，是因为三个写入口
+	// （/dhcp/config、/dhcp/server、/dhcp/v6）都提交 ServerConfig：
+	// 放在这里任何入口都不会把它清零，渲染也只有一条路径（ServerConfig.RenderDnsmasq）。
+	Options []DHCPOption `json:"options,omitempty"`
 	// DHCPv6
 	V6RangeStart string `json:"v6_range_start"`
 	V6RangeEnd   string `json:"v6_range_end"`
@@ -268,6 +273,12 @@ func ValidateConfig(c ServerConfig) error {
 			return fmt.Errorf("v6_prefix_len %d 超出 1-128", c.V6PrefixLen)
 		}
 	}
+	// 自定义选项：值会被原样写进 dnsmasq 配置。换行等于注入一条新的生效
+	// 指令（实测 `dnsmasq --test` 对 `log-queries` 这类合法指令不做任何
+	// 报错），所以这里是安全边界，不是"顺手多做一层"。
+	if err := ValidateOptions(c.Options); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -331,6 +342,16 @@ func (c ServerConfig) RenderDnsmasq() string {
 	}
 	if c.EnableRA {
 		b.WriteString(prefix("enable-ra\n"))
+	}
+	// 自定义选项（60/43/66/67/121…）。放在网关/DNS 之后，保持"系统选项在前、
+	// 用户选项在后"的阅读顺序，便于和 UI 上的列表逐行对照。
+	//
+	// 取快照再渲染：校验（ValidateConfig）与写文件之间，调用方持有的切片
+	// 可能被并发追加/改写，两边的值必须逐字节一致，否则"校验过 A、写了 B"。
+	// 渲染层内部还会再做一次字符清洗（sanitizeDHCPOptionValue），所以即便
+	// 有人跳过 ValidateConfig 直接调用本函数，也不可能多出第二条生效指令。
+	for _, opt := range NewOptionsSnapshot(c.Options) {
+		b.WriteString(prefix(DHCPOptionLine(opt) + "\n"))
 	}
 	// 禁用 DHCP 时，如果绑定了接口，额外输出 no-dhcp-interface=<iface>：
 	// 单纯把整份配置注释掉不足以真正关掉该接口上的 DHCP——LXC 自带的 lbr0

@@ -414,6 +414,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/dhcp/v6", s.auth(s.auditWrap("dhcp.v6.set", s.handleSetDHCPv6)))
 	s.mux.HandleFunc("GET /api/v1/dhcp/status", s.auth(s.handleGetDHCPStatus))
 	s.mux.HandleFunc("GET /api/v1/dhcp/pool-usage", s.auth(s.handleGetDHCPPoolUsage))
+	// 自定义 DHCP 选项（60/43/66/67/121）与租约写操作：注册函数在
+	// dhcp_options_ext.go / dhcp_lease_ext.go，路由本身在这里挂上。
+	s.registerDHCPOptionsRoutes(s.mux)
+	s.registerDHCPLeaseRoutes(s.mux)
+	// WAN 页细节（AC 名称 / MTU-MRU 分开 / 非 PPPoE 线路状态）
+	s.registerWANDetailRoutes(s.mux)
+	// 对象组作为规则的匹配条件（防火墙 ACL 侧的消费者）
+	registerObjectConsumerRoutes(s.mux, s)
+	// 策略路由的命中数（读内核计数器）与 CIDR 重叠提示
+	s.registerPolicyStatsRoutes(s.mux)
 	// P6-1 SNMP 服务端
 	s.mux.HandleFunc("GET /api/v1/snmp/config", s.auth(s.handleGetSNMPConfig))
 	s.mux.HandleFunc("POST /api/v1/snmp/config", s.auth(s.auditWrap("snmp.config.set", s.handleSetSNMPConfig)))
@@ -571,10 +581,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/portmap/rules", s.auth(s.handleGetPortmapRules))
 	s.mux.HandleFunc("POST /api/v1/portmap/rules", s.auth(s.auditWrap("portmap.apply", s.handleSetPortmapRules)))
 	s.mux.HandleFunc("DELETE /api/v1/portmap/rules/{id}", s.auth(s.auditWrap("portmap.apply", s.handleDeletePortmapRule)))
-	s.mux.HandleFunc("GET /api/v1/policyroute/rules", s.auth(s.handleGetPolicyRouteRules))
-	s.mux.HandleFunc("GET /api/v1/policyroute/hits", s.auth(s.handleGetPolicyRouteHits))
-	s.mux.HandleFunc("POST /api/v1/policyroute/rules", s.auth(s.auditWrap("policyroute.apply", s.handleSetPolicyRouteRules)))
-	s.mux.HandleFunc("DELETE /api/v1/policyroute/rules/{id}", s.auth(s.auditWrap("policyroute.apply", s.handleDeletePolicyRouteRule)))
+	// 策略路由：统一存储层 + 增量合并（分流页与端口映射页不再互相覆盖）。
+	// 旧的 4 条 /policyroute/rules|/hits 注册已删除——它们指向整片覆盖的
+	// handleSetPolicyRouteRules，与新实现同路径重复注册会 panic（Go 1.22+）。
+	// 现由 policy_routes_ext.go 的 registerPolicyRoutes 统一提供，并额外
+	// 提供分流页的 /routing/{tables,rules}。
+	s.registerPolicyRoutes(s.mux)
 	// 断线不切开关（iKuai iface_band 语义），修改即生效
 	s.mux.HandleFunc("GET /api/v1/policyroute/iface-band", s.auth(s.handleGetPolicyRouteIfaceBand))
 	s.mux.HandleFunc("POST /api/v1/policyroute/iface-band", s.auth(s.auditWrap("policyroute.iface_band", s.handleSetPolicyRouteIfaceBand)))
@@ -740,10 +752,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/notify/smtp/preview", s.auth(s.handleSMTPPreview))
 	s.mux.HandleFunc("GET /api/v1/notify/trap", s.auth(s.handleGetTrap))
 	s.mux.HandleFunc("POST /api/v1/notify/trap", s.auth(s.auditWrap("notify.trap.set", s.handleSetTrap)))
-	s.mux.HandleFunc("GET /api/v1/routing/tables", s.auth(s.handleGetPolicyTables))
-	s.mux.HandleFunc("POST /api/v1/routing/tables", s.auth(s.auditWrap("routing.tables.set", s.handleSetPolicyTables)))
-	s.mux.HandleFunc("GET /api/v1/routing/rules", s.auth(s.handleGetPolicyRules))
-	s.mux.HandleFunc("POST /api/v1/routing/rules", s.auth(s.auditWrap("routing.rules.set", s.handleSetPolicyRules)))
+	// 分流策略页的路由已并入 registerPolicyRoutes（policy_routes_ext.go）。
+	// 这里刻意不再注册 /routing/{tables,rules}：Go 1.22+ 对同一 pattern
+	// 重复注册会 panic，而新实现在同一路径上换了 handler（写统一存储层、
+	// 带分组展开、增量合并）。旧的 handleGetPolicyTables / handleSetPolicyRules
+	// 仍被 p11.go 内部复用，只是不再挂到 mux 上。
 
 	// P10：告警规则、日志轮转/syslog、账单、配置导出/差异/恢复
 	s.mux.HandleFunc("GET /api/v1/alerts/rules", s.auth(s.handleGetAlertRules))
@@ -1087,7 +1100,10 @@ func (s *Server) handleGetFirewallRules(w http.ResponseWriter, r *http.Request) 
 	// 渲染失败（存量数据里有非法字段）不能 500 掉整个读取——那样用户连
 	// 出错的规则都看不到，更没法改。返回空 nft 文本 + 说明。
 	resp := map[string]interface{}{"rules": rules}
-	if nftText, err := firewall.RenderNftables(rules); err != nil {
+	// 预览必须带分组表渲染：规则的 src/dst 可能是 "@group:办公网"，
+	// 不带表渲染会报「未知字段」，于是带分组的规则在预览里永远是错误，
+	// 用户看不到它实际会变成什么 nft 语句。
+	if nftText, err := firewall.RenderNftablesGroups(rules, s.loadGroups()); err != nil {
 		resp["nft"] = ""
 		resp["nft_error"] = err.Error()
 	} else {
@@ -1106,14 +1122,17 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 		s.writeReplaceListError(w, r, "firewall.rules.set", "rules", err)
 		return
 	}
-	// Validate syntax before storing
-	if err := firewall.Validate(req.Rules); err != nil {
+	// 带分组表校验：@group: 引用要先展开成 nft set 才能验证语法。
+	// 用不带表的 Validate 会让所有引用分组的规则一律 422「渲染需要分组表」,
+	// 而分组功能就永远用不上。
+	groups := s.loadGroups()
+	if err := firewall.ValidateGroups(req.Rules, groups); err != nil {
 		s.logAudit(r, "firewall.rules.set", "", "fail", "validate: "+err.Error())
 		writeJSON(w, 422, errBody(10010, "firewall validation failed", err.Error()))
 		return
 	}
-	// Apply to live nftables
-	if err := firewall.Apply(req.Rules); err != nil {
+	// Apply to live nftables（同样带分组表，set 定义在 chain 之前）
+	if err := firewall.ApplyGroups(req.Rules, groups); err != nil {
 		s.logAudit(r, "firewall.rules.set", "", "fail", "apply: "+err.Error())
 		writeJSON(w, 500, errBody(10011, "firewall apply failed", err.Error()))
 		return
@@ -3008,11 +3027,46 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		Enabled        bool `json:"enabled"`
 		PortalPort     int  `json:"portal_port"`
 		DefaultMinutes int  `json:"default_minutes"`
+		// AuthMethod / AuthPassword 之前完全缺失：认证方式选了「密码」时
+		// portalAuthPassword() 永远读到空串，于是 password 模式永远报
+		// 「本网关未配置认证密码，请联系管理员设置」—— 而且管理员也没地方设。
+		//
+		// AuthPassword 用指针区分三态：
+		//   nil   字段没传 → 不动现有密码（用户只改端口时不会把密码冲掉）
+		//   ""    显式传空 → 清除密码
+		//   非空   → 设置
+		// 用 string 而非 *string 会让「没传」和「清空」不可区分，
+		// 前端保存一次端口就把密码抹了 —— 这类静默清除是最难查的。
+		AuthMethod   string  `json:"auth_method"`
+		AuthPassword *string `json:"auth_password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, 400, errBody(10007, "json decode fail", err.Error()))
 		return
 	}
+	// 认证方式只支持 password；sms/voucher 在 handleAuth 里是明确的
+	// 「尚未配置」占位，存进去只会让用户以为配好了。
+	switch req.AuthMethod {
+	case "", "password":
+		req.AuthMethod = "password"
+	default:
+		writeJSON(w, 400, errBody(10599, "invalid auth method",
+			"只支持 password，收到 "+req.AuthMethod))
+		return
+	}
+	if req.AuthPassword != nil {
+		pw := *req.AuthPassword
+		if pw != "" && len([]rune(pw)) < 4 {
+			writeJSON(w, 400, errBody(10600, "portal password too short",
+				"认证密码至少 4 位（现在是 "+itoa(len([]rune(pw)))+" 位）。空密码等于没设，会让认证页永远拒绝所有人。"))
+			return
+		}
+		if err := s.store.Set("portal", "auth_password", pw); err != nil {
+			writeJSON(w, 500, errBody(10610, "portal password save failed", err.Error()))
+			return
+		}
+	}
+	s.store.Set("portal", "auth_method", req.AuthMethod)
 	if req.PortalPort == 0 {
 		req.PortalPort = 8080
 	}
@@ -3022,6 +3076,14 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 	s.store.Set("portal", "enabled", strconv.FormatBool(req.Enabled))
 	s.store.Set("portal", "portal_port", itoa(req.PortalPort))
 	s.store.Set("portal", "default_minutes", itoa(req.DefaultMinutes))
+
+	// 选了密码认证、要启用、却没有密码 —— 存下去也是一份用不了的配置：
+	// 认证页对每个客户端都报「未配置认证密码」。直接挡，别让用户以为配好了。
+	if req.Enabled && req.AuthMethod == "password" && s.portalAuthPassword() == "" {
+		writeJSON(w, 400, errBody(10611, "portal password required",
+			"认证方式为「密码」时必须设置密码，否则认证页对所有人报「未配置认证密码」。"))
+		return
+	}
 
 	// 配置存完了必须真的重建服务，否则用户点了"启用"、
 	// 页面显示已启用，但那个端口上什么都没监听。
@@ -3047,7 +3109,11 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		"enabled":         req.Enabled,
 		"portal_port":     req.PortalPort,
 		"default_minutes": req.DefaultMinutes,
-		"applied":         svcErr == "" || !req.Enabled,
+		"auth_method":     req.AuthMethod,
+		// 前端靠这个判断「已设置/未设置」并决定是否清空输入框；
+		// 同样只回布尔，不回明文。
+		"auth_password_set": s.portalAuthPassword() != "",
+		"applied":           svcErr == "" || !req.Enabled,
 	}
 	if svcErr != "" {
 		resp["error"] = svcErr
@@ -3060,6 +3126,7 @@ func (s *Server) portalConfigFromStore() map[string]interface{} {
 	enabled, _ := s.store.Get("portal", "enabled")
 	portStr, _ := s.store.Get("portal", "portal_port")
 	minStr, _ := s.store.Get("portal", "default_minutes")
+	authMethod, _ := s.store.Get("portal", "auth_method")
 	enabledBool := enabled == "true"
 	port := 8080
 	if portStr != "" {
@@ -3069,10 +3136,20 @@ func (s *Server) portalConfigFromStore() map[string]interface{} {
 	if minStr != "" {
 		fmt.Sscan(minStr, &minutes)
 	}
+	if authMethod == "" {
+		authMethod = "password"
+	}
 	return map[string]interface{}{
 		"enabled":         enabledBool,
 		"portal_port":     port,
 		"default_minutes": minutes,
+		"auth_method":     authMethod,
+		// 只回「有没有设过」，不回明文。
+		//
+		// 这个 map 直接作为 GET /api/v1/portal/config 的响应，认证密码
+		// 出现在这里就等于任何能调这个接口的人都能读到 —— 包括只读角色。
+		// portalAuthPassword() 单独一个函数读就是为了这个。
+		"auth_password_set": s.portalAuthPassword() != "",
 	}
 }
 

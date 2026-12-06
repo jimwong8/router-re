@@ -19,7 +19,11 @@ type captureRunner struct {
 
 func (c *captureRunner) Run(name string, args ...string) (string, error) {
 	c.cmds = append(c.cmds, append([]string{name}, args...))
-	if name == "ip" && len(args) == 3 && args[0] == "-j" && args[1] == "rule" && args[2] == "show" {
+	// ListRules 现在发的是 `ip -j -s rule show`（4 个参数，-s 用来读计数器）。
+	// 这里只认 3 个参数的旧形态会让 live 恒为空 → 对账认为内核里什么都没有
+	// → 旧成员永远不被删除，而这个测试恰恰要验证"旧成员被删"。
+	// 这类替身与实现不同步是测试自己变成 bug 源的典型。
+	if name == "ip" && args[0] == "-j" && args[len(args)-2] == "rule" && args[len(args)-1] == "show" {
 		return c.live, nil
 	}
 	return "", nil
@@ -106,7 +110,7 @@ func TestPolicyGroupChangeReexpands(t *testing.T) {
 	if !strings.Contains(got, "ip rule del from 192.168.20.0/24 priority 100") {
 		t.Errorf("old member must be pruned:\n%s", got)
 	}
-	if !strings.Contains(got, "ip rule add from 192.168.30.0/24 lookup 100 priority 100") {
+	if !strings.Contains(got, "ip rule add from 192.168.30.0/24 lookup 100 priority 100 counter") {
 		t.Errorf("new member must be added:\n%s", got)
 	}
 }

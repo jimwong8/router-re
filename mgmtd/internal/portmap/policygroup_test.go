@@ -108,12 +108,15 @@ func TestRenderCommandsCrossRuleDedup(t *testing.T) {
 }
 
 // TestRenderCommandsNoSrcNoDst 源/目的都为空的策略保持原有语义：
-// 渲染成一条 match-all 的 `ip rule add lookup T priority P`（既有行为，
+// 渲染成一条 match-all 的 `ip rule add lookup T priority P counter`（既有行为，
 // iface_inject_test.go 与 empty_arrays_test.go 都依赖它）。
+//
+// 末尾的 counter 是调用方必须显式加的：`ip rule add` 默认不挂计数器，
+// 不加就永远读不到命中数（`ip -j -s rule` 里没有 packets/bytes）。
 func TestRenderCommandsNoSrcNoDst(t *testing.T) {
 	ps := []Policy{{ID: 1, Table: 100, Priority: 100, Enabled: true}}
 	cmds := RenderCommands(ps, nil)
-	if len(cmds) != 1 || cmds[0] != "ip rule add lookup 100 priority 100" {
+	if len(cmds) != 1 || cmds[0] != "ip rule add lookup 100 priority 100 counter" {
 		t.Fatalf("all-empty policy must render one match-all rule, got: %v", cmds)
 	}
 }

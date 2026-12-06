@@ -23,12 +23,13 @@
           </template>
         </el-table-column>
         <el-table-column label="剩余租期" min-width="150">
-          <template #default="{ row }">{{ formatRemaining(row.remaining_sec) }}</template>
+          <template #default="{ row }">{{ formatLeaseRemaining(row) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="130">
+        <el-table-column label="操作" width="200">
           <template #default="{ row }">
-            <el-button v-if="!row.is_static" type="primary" link size="small" @click="openBindFromLease(row)">加入静态分配</el-button>
+            <el-button v-if="!row.is_static" type="primary" link size="small" :loading="row._adding" @click="oneClickAddStatic(row)">加入静态</el-button>
             <span v-else style="color:#909399;font-size:12px">已绑定</span>
+            <el-button type="danger" link size="small" :loading="row._reclaiming" @click="reclaimLease(row)">强制断开</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -224,13 +225,13 @@
 import PresetInput from '../components/PresetInput.vue';
 import { DNS_LINES, IFACES, LEASE_TIMES, NETMASKS, PRIVATE_IPS } from '../utils/presets';
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 interface StaticLease { mac: string; ip: string; hostname: string }
 
 // Lease 与后端 dhcp.Lease 的 JSON 字段一一对应。
-// remaining_sec / is_static / interface 是 Leases() 的派生字段。
+// remaining_sec / state / is_static / interface 是 Leases() 的派生字段。
 interface Lease {
   expiry: number;
   mac: string;
@@ -238,8 +239,12 @@ interface Lease {
   hostname: string;
   client_id: string;
   remaining_sec: number;
+  state: string; // active | expired | infinite
   is_static: boolean;
   interface: string;
+  // 前端本地状态：请求进行中的 loading 标记（不来自后端）。
+  _reclaiming?: boolean;
+  _adding?: boolean;
 }
 
 interface ServerCfg {
@@ -531,6 +536,14 @@ function formatRemaining(sec: number): string {
   return `${pad(h)}:${pad(m)}:${pad(ss)}`;
 }
 
+// 三态展示：后端 state 区分「无限期」与「已过期」，两者 remaining_sec 都是 0。
+// 只按 remaining_sec 展示会把无限期租约误报成「已过期」。
+function formatLeaseRemaining(row: Lease): string {
+  if (row.state === 'infinite') return '无限期';
+  if (row.state === 'expired') return '已过期';
+  return formatRemaining(row.remaining_sec);
+}
+
 async function loadLeases(showError = false) {
   if (leaseLoading.value) return;
   leaseLoading.value = true;
@@ -543,6 +556,66 @@ async function loadLeases(showError = false) {
     if (showError) ElMessage.error(leaseError.value);
   } finally {
     leaseLoading.value = false;
+  }
+}
+
+// 一键加入静态：直接拿租约行的 MAC/IP/主机名 POST /dhcp/leases/static，
+// 后端从这条租约生成 dhcp-host 并下发，用户不用手抄 MAC。
+async function oneClickAddStatic(row: Lease) {
+  if (row._adding) return;
+  row._adding = true;
+  try {
+    const res = await api.post('/api/v1/dhcp/leases/static', {
+      mac: row.mac,
+      ip: row.ip,
+      hostname: row.hostname || '',
+    });
+    const d = res.data || {};
+    if (d.appended === false && d.detail) {
+      ElMessage.info(d.detail);
+    } else {
+      ElMessage.success(`已将 ${row.mac} 加入静态分配（${row.ip}）`);
+    }
+    loadLeases();
+  } catch (e: any) {
+    ElMessage.error(
+      e?.response?.data?.message || e?.response?.data?.detail || e.message || '加入静态失败',
+    );
+  } finally {
+    row._adding = false;
+  }
+}
+
+// 一键回收（强制断开）：删租约行 + ip neigh del。dnsmasq 不支持 DHCPFORCERENEW，
+// 客户端不会立即掉线，会在下次续租时拿新地址——后端 result.note 会如实说明。
+async function reclaimLease(row: Lease) {
+  try {
+    await ElMessageBox.confirm(
+      `强制断开 ${row.hostname || row.mac}（${row.ip}）？\n` +
+        '将从租约文件删除该记录并清除邻居表项。注意：dnsmasq 不支持向客户端下发强制续租报文，' +
+        '客户端会在下次续租时才拿到新地址，期间可能仍以旧 IP 通信。',
+      '强制断开租约',
+      { type: 'warning', confirmButtonText: '断开', cancelButtonText: '取消' },
+    );
+  } catch {
+    return; // 用户取消
+  }
+  row._reclaiming = true;
+  try {
+    const res = await api.post('/api/v1/dhcp/leases/reclaim', { mac: row.mac, ip: row.ip });
+    const r = res.data?.result || {};
+    if (r.lease_removed) {
+      ElMessage.success(r.note || '已回收租约');
+    } else {
+      ElMessage.warning(r.note || '未找到该租约，可能已过期或被释放');
+    }
+    loadLeases();
+  } catch (e: any) {
+    ElMessage.error(
+      e?.response?.data?.message || e?.response?.data?.detail || e.message || '回收失败',
+    );
+  } finally {
+    row._reclaiming = false;
   }
 }
 

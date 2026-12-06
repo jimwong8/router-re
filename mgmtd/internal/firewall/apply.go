@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 )
 
 // nftBin returns the nftables binary path; falls back to "nft" in PATH.
@@ -72,11 +74,22 @@ func runNft(args []string, ruleset string) error {
 // **语法合法**的注入。例如 Dst="1.1.1.1 counter accept; ip daddr 2.2.2.2"
 // 渲染出来仍是一段合法的 nft 脚本——等于让调用方追加任意规则，把防火墙
 // 改成自己想要的形状。先把每个字段限制成"看起来只能是它本来的东西"。
+//
+// 等价于 ValidateGroups(rules, nil)：引用分组但没有分组表时直接报错。
 func Validate(rules []Rule) error {
+	return ValidateGroups(rules, nil)
+}
+
+// ValidateGroups 是带分组表的校验：结构校验 → 分组引用校验（存在 / 类型 /
+// 非空）→ 渲染 → `nft -c -f -` 语法检查。
+//
+// 分组引用不能用 nft -c 代替：空组在结构上是合法的（`ip saddr @set`），
+// 只是永远不命中；nft -c 只会说「语法没问题」。
+func ValidateGroups(rules []Rule, groups []netgroup.Group) error {
 	if err := validateFields(rules); err != nil {
 		return err
 	}
-	script, err := RenderNftables(rules)
+	script, err := RenderNftablesGroups(rules, groups)
 	if err != nil {
 		return err
 	}
@@ -322,10 +335,19 @@ func normalizeCIDR(v string) string {
 // 错误，调用方（server.handleSetFirewallRules）本来就是在 Apply 成功之后
 // 才写 store，失败路径不需要额外处理。
 func Apply(rules []Rule) error {
-	if err := Validate(rules); err != nil {
+	return ApplyGroups(rules, nil)
+}
+
+// ApplyGroups 是带分组表的 Apply：先校验（含分组引用），再一次性下发。
+//
+// 引用 `@group:<组名>` 的规则在这里展开成命名集合；空组 / 不存在的组在前面的
+// 校验阶段就返回错误，内核里的旧规则集原样保留（delete 与建表在同一个
+// `nft -f -` 事务里，任何失败都整体回滚）。
+func ApplyGroups(rules []Rule, groups []netgroup.Group) error {
+	if err := ValidateGroups(rules, groups); err != nil {
 		return err
 	}
-	rendered, err := RenderNftables(rules)
+	rendered, err := RenderNftablesGroups(rules, groups)
 	if err != nil {
 		// 渲染失败就什么都不下发。渲染层此时还没有动过内核，旧表自然还在。
 		return err

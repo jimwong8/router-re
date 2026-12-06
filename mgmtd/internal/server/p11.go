@@ -18,7 +18,7 @@ const (
 	smtpStoreKey = "notify/smtp"
 	trapStoreKey = "notify/trap"
 	prTablesKey  = "policyroute/tables"
-	prRulesKey   = "policyroute/rules"
+	prRulesKey   = "rules"
 )
 
 // ---------- 固件升级 ----------
@@ -348,40 +348,35 @@ func (s *Server) handleSetPolicyRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// 分组引用按下当前分组表展开；展开失败（组不存在 / 不是 IP 组）一律 422，
-	// 不能退化成「不限制源」。
-	resolved, err := policyroute.ExpandGroups(body.Rules, s.loadGroups())
+	// 合并后：本页提交是本页规则的整集替换，另一页（端口映射页）的规则由
+	// replacePolicyRules 按 Source 保留——这是本次修的「两页互相覆盖」的核心。
+	// 旧实现这里直接 store.Set 整片覆盖同一 key，端口映射页的规则会被冲掉。
+	applied, page, warnings, err := s.replacePolicyRules(body.Rules, nil, ruleSourceRouting)
 	if err != nil {
-		writeJSON(w, 422, errBody(10321, "group resolve failed", err.Error()))
+		writeJSON(w, 422, errBody(10321, "group/normalize failed", err.Error()))
 		return
 	}
 	// 预览要和真实下发用同一份 table→网卡映射，否则界面看到的命令少一条 default 路由。
-	tableIfaces := s.resolveTableIfaces()
-	rendered := make([]string, 0, len(resolved))
-	for _, p := range resolved {
-		rendered = append(rendered, portmap.RenderCommands([]portmap.Policy{p}, tableIfaces)...)
-	}
-	// 落盘的是原始规则（只含组名），组变更后才能重新展开。
-	b, _ := json.Marshal(body.Rules)
-	s.store.Set("policyroute", prRulesKey, string(b))
-	applied := false
-	if s.aclApplier != nil {
-		// 必须带 table→网卡映射：RenderCommands 只在映射存在时才生成
-		// `ip route replace default dev <iface> table N`。传空 map 会只加
-		// `ip rule ... lookup N` 而不建默认路由，命中的流量查表为空 → 直接丢包，
-		// 而界面显示「保存成功」。
-		if err := portmap.ApplyPolicy(s.aclApplier, resolved, tableIfaces); err != nil {
-			writeJSON(w, 200, map[string]interface{}{
-				"rules": body.Rules, "count": len(body.Rules), "rendered": rendered,
-				"applied": false, "error": "下发失败：" + err.Error(),
-			})
-			return
+	tableIfaces := s.policyTableIfaces()
+	resolved, rerr := policyroute.ExpandGroups(page, s.loadGroups())
+	rendered := make([]string, 0, len(page))
+	if rerr != nil {
+		for _, rl := range page {
+			rendered = append(rendered, policyroute.RenderRule(rl))
 		}
-		applied = true
+	} else {
+		for _, p := range resolved {
+			rendered = append(rendered, portmap.RenderCommands([]portmap.Policy{p}, tableIfaces)...)
+		}
 	}
-	writeJSON(w, 200, map[string]interface{}{
-		"rules": body.Rules, "count": len(body.Rules), "rendered": rendered, "applied": applied,
-	})
+	resp := map[string]interface{}{
+		"rules": page, "count": len(page), "rendered": rendered,
+		"applied": applied, "warnings": warnings,
+	}
+	if !applied && s.aclApplier != nil {
+		resp["error"] = "下发失败：内核执行出错"
+	}
+	writeJSON(w, 200, resp)
 }
 
 func (s *Server) handleGetPolicyRouteHits(w http.ResponseWriter, r *http.Request) {

@@ -90,31 +90,33 @@
 
       <el-table-column label="本端地址" min-width="150">
         <template #default="{ row }">
-          <span class="mono">{{ (row.status && row.status.ip) || row.address || '—' }}</span>
+          <span class="mono">{{ view(row).ip || '—' }}</span>
         </template>
       </el-table-column>
 
       <el-table-column label="对端地址" width="140">
         <template #default="{ row }">
-          <span class="mono">{{ (row.status && row.status.peer) || '—' }}</span>
+          <!-- 非 PPPoE 线路的「对端」是默认网关（DHCP）或配置的网关（静态），
+               之前这里写死看 status.peer（只有 pppd 会给），所以恒为 —。 -->
+          <span class="mono">{{ view(row).gateway || '—' }}</span>
         </template>
       </el-table-column>
 
       <el-table-column label="运营商 DNS" min-width="180">
         <template #default="{ row }">
-          <span class="mono dim">{{ ((row.status && row.status.dns) || []).join('  ') || '—' }}</span>
+          <span class="mono dim">{{ (view(row).dns || []).join('  ') || '—' }}</span>
         </template>
       </el-table-column>
 
       <el-table-column label="在线时长" width="110">
         <template #default="{ row }">
-          <span class="dim">{{ uptime(row.status && row.status.uptime_sec) }}</span>
+          <span class="dim" :title="view(row).note || ''">{{ uptime(view(row).uptime_sec) }}</span>
         </template>
       </el-table-column>
 
       <el-table-column label="默认路由" width="100">
         <template #default="{ row }">
-          <span v-if="row.status && row.status.default_route" class="default-tag">出口</span>
+          <span v-if="view(row).default_route" class="default-tag">出口</span>
           <span v-else class="dim">—</span>
         </template>
       </el-table-column>
@@ -185,12 +187,24 @@
               autocomplete="new-password"
             />
           </el-form-item>
-          <el-form-item label="服务名">
+          <el-form-item label="服务名（Service-Name）">
             <el-input v-model="form.service" placeholder="留空表示接受任意接入服务器" />
           </el-form-item>
-          <el-form-item label="MTU">
+          <el-form-item label="AC 名称">
+            <el-input v-model="form.ac" placeholder="留空表示接受任意 AC，如 SZ-BRAS-01" />
+            <span class="hint">
+              同一物理口下有多台 BRAS 时用它锁定其中一台；与服务名不是一个东西
+            </span>
+          </el-form-item>
+          <el-form-item label="MTU（下行 / 发送）">
             <el-input-number v-model="form.mtu" :min="576" :max="1500" :step="4" />
             <span class="hint">默认 1492（1500 减 8 字节 PPPoE 头）</span>
+          </el-form-item>
+          <el-form-item label="MRU（上行 / 接收）">
+            <el-input-number v-model="form.mru" :min="576" :max="1500" :step="4" />
+            <span class="hint">
+              留空（0）= 跟随 MTU；只有上下行路径 MTU 不一致时才需要单独填
+            </span>
           </el-form-item>
 
           <!-- 错误 IP 检测：pppd 认为拿到地址就是成功，但运营商可能分一个
@@ -396,8 +410,51 @@ interface Row {
   status: any;
 }
 
+// wanDetail 是 /api/v1/wan/access/details 返回的补充状态，字段与
+// wanaccess.Status 对齐，同时覆盖 PPPoE 和 DHCP/静态。
+interface WanDetail {
+  iface: string;
+  type: string;
+  online: boolean;
+  ip?: string;
+  gateway?: string;
+  dns?: string[];
+  uptime_sec?: number;
+  default_route: boolean;
+  source?: string;
+  note?: string;
+}
+
+// 表里统一用 view(row) 渲染状态列。
+//
+// 之前四列各写各的：本端地址读 status.ip || row.address，对端/DNS/在线
+// 时长只看 status（那是 pppd 专用的），于是一条正常工作的 DHCP 线路
+// 除了地址以外全是「—」。现在有 detail 就用 detail，没有（老后端、
+// 详情请求失败）就退回 row.status/row.address，保证退化和原来一致。
+function view(row: Row): WanDetail {
+  const d = details.value[row.iface];
+  if (d) return d;
+  const st = row.status || {};
+  const isPPP = row.type === 'pppoe';
+  return {
+    iface: row.iface,
+    type: row.type,
+    online: !!st.running,
+    ip: st.ip || row.address || '',
+    // status.peer 只有 pppd 会给；非拨号线路这里本来就是空的，
+    // 没有 detail 时维持原样而不是编一个。
+    gateway: isPPP ? st.peer || '' : '',
+    dns: st.dns || [],
+    uptime_sec: st.uptime_sec || 0,
+    default_route: !!st.default_route,
+  };
+}
+
 const loading = ref(false);
 const rows = ref<Row[]>([]);
+// iface -> 补充状态。和 rows 分开存：列表刷新后 detail 可能暂时落后于
+// rows（两次请求之间），分开存才能让 view() 老数据在场时退回 status。
+const details = ref<Record<string, WanDetail>>({});
 const summary = reactive({ total: 0, connected: 0, default_iface: '' });
 const filter = ref<'all' | 'up' | 'down' | 'default'>('all');
 
@@ -409,7 +466,11 @@ const form = reactive({
   username: '',
   password: '',
   service: '',
+  ac: '',
   mtu: 1492,
+  // 0 = 跟随 MTU。存量配置没有这个字段，读出来就是 0，保存时按 0 回写，
+  // 渲染层于是继续回落成 mru=mtu —— 和升级前逐字节一致。
+  mru: 0,
   errorIpRanges: [] as string[],
   errorIpMaxRetry: 0,
   timingReset: { enabled: false, days: [] as number[], time: '', cycleMinutes: 0 },
@@ -550,6 +611,29 @@ async function loadList() {
   } finally {
     loading.value = false;
   }
+  await loadDetails();
+}
+
+// 拉补充状态（非 PPPoE 的网关/DNS/在线时长）。
+//
+// 失败不影响列表：detail 只是让状态列更好看，列表本身已经有 type/启用/
+// 拨号状态。老后端没有这个路由（404）时 view() 会退回 row.status，
+// 表现和改动前一致——所以这里刻意不弹错误。
+async function loadDetails() {
+  const names = rows.value.map((r) => r.iface).filter(Boolean);
+  if (!names.length) return;
+  try {
+    const { data } = await api.get('/api/v1/wan/access/details', {
+      params: { ifaces: names.join(',') },
+    });
+    const next: Record<string, WanDetail> = {};
+    for (const d of data.details || []) {
+      if (d && d.iface) next[d.iface] = d;
+    }
+    details.value = next;
+  } catch {
+    // 保持上一次的 detail；没有就是空，view() 走退化路径
+  }
 }
 
 function openDrawer(row: Row) {
@@ -568,7 +652,9 @@ function openDrawer(row: Row) {
   // 后端永远不发明文，这里清空；留空 = 沿用已保存的密码
   form.password = '';
   form.service = (sp.pppoe && sp.pppoe.service) || '';
+  form.ac = (sp.pppoe && sp.pppoe.ac) || '';
   form.mtu = sp.mtu || 1492;
+  form.mru = sp.mru || 0;
   form.errorIpRanges = Array.isArray(sp.error_ip_ranges) ? [...sp.error_ip_ranges] : [];
   form.errorIpMaxRetry = sp.error_ip_max_retry || 0;
   const tr = sp.timing_reset || {};
@@ -615,12 +701,18 @@ function validateForm(): string {
 
 function buildSpec() {
   const spec: any = { iface: cur.value.iface, type: form.type, mtu: form.mtu, enabled: form.enabled };
+  // MRU 只有和 MTU 不同时才发：0 / 与 MTU 相同都表示"跟随 MTU"，
+  // 不往存量配置里塞一个永久的 mru 字段，迁移面越小越好。
+  if (form.type === 'pppoe' && form.mru && form.mru !== form.mtu) {
+    spec.mru = form.mru;
+  }
   if (form.type === 'pppoe') {
     spec.pppoe = {
       username: form.username,
       // 空密码不在这里编造，交给后端：宁可失败也不要悄悄用旧密码
       password: form.password || '***',
       service: form.service,
+      ac: form.ac.trim(),
     };
     // 空网段一律不发，避免存下一堆空字符串让后端逐条校验
     const ranges = form.errorIpRanges.map((x) => x.trim()).filter(Boolean);

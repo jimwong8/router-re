@@ -4,19 +4,51 @@ import (
 	"fmt"
 	"net"
 	"strings"
+
+	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 )
 
 // RenderNftables renders the rule list into a complete nftables ruleset.
 // Each chain is declared exactly once (hook attributes + its rules), so the
 // output can be applied idempotently after the old table is deleted.
+//
+// 等价于 RenderNftablesGroups(rules, nil)：规则引用了对象组但没有分组表可展开
+// 时报错，而不是静默丢掉匹配条件。
 func RenderNftables(rules []Rule) (string, error) {
+	return RenderNftablesGroups(rules, nil)
+}
+
+// RenderNftablesGroups 渲染带对象组引用的规则集。
+//
+// 字段里的 `@group:<组名>` 先解析成命名集合（`ip saddr @set` / `ip daddr @set`），
+// 集合定义写在表内、chain 之前。任何一条规则的引用解析失败都整体返回错误：
+// 半份规则集下发比一条都不下发更难排查，而丢掉组条件会让 accept/drop 的
+// 语义完全翻转。不含 `@group:` 的规则渲染行为与改动前一致。
+func RenderNftablesGroups(rules []Rule, groups []netgroup.Group) (string, error) {
+	setNames, sets, err := resolveGroupFields(rules, groups)
+	if err != nil {
+		return "", err
+	}
+	setDefs, err := sets.render()
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
 	b.WriteString("table inet router {\n")
+	// 集合在 chain 之前定义：nft 要求使用前定义。
+	for _, line := range setDefs {
+		b.WriteString("  ")
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
 
 	// Group rules by chain, preserving first-seen order.
+	// ruleIdx[ch] 记下每条规则在 rules 里的原始下标，渲染时按它取回集合名
+	// （chainRules[ch] 里的位置与原始下标不同：同 chain 的规则被聚到一起）。
 	chainRules := map[string][]Rule{}
+	ruleIdx := map[string][]int{}
 	var order []string
-	for _, r := range rules {
+	for i, r := range rules {
 		ch := r.Chain
 		if ch == "" {
 			ch = "forward"
@@ -26,6 +58,7 @@ func RenderNftables(rules []Rule) (string, error) {
 			order = append(order, ch)
 		}
 		chainRules[ch] = append(chainRules[ch], r)
+		ruleIdx[ch] = append(ruleIdx[ch], i)
 	}
 
 	// Always declare the three base chains so the hooks exist even when empty.
@@ -77,8 +110,12 @@ func RenderNftables(rules []Rule) (string, error) {
 		} else {
 			b.WriteString(fmt.Sprintf("  chain %s {\n    %s\n", ch, hook))
 		}
-		for _, r := range chainRules[ch] {
-			parts, err := renderMatch(r)
+		for k, r := range chainRules[ch] {
+			rs := ruleSets{}
+			if ids := ruleIdx[ch]; k < len(ids) && ids[k] < len(setNames) {
+				rs = setNames[ids[k]]
+			}
+			parts, err := renderMatchWithSets(r, rs)
 			if err != nil {
 				// 非法字段绝不能被"忽略掉条件后继续渲染"。那就是把
 				// {src: "写错的地址", action: "drop"} 变成无条件 drop——
@@ -142,19 +179,44 @@ func checkAddr(v string) error {
 // 任何写错的字段都返回错误，绝不"跳过这个条件继续渲染"。丢弃条件的后果
 // 是规则变宽：{src: "写错的地址", action: "drop"} 会变成无条件 drop，
 // 把整个转发流量掐掉，而界面上看不出和原来有什么区别。
+//
+// 等价于 renderMatchWithSets(r, ruleSets{})，但 `@group:` 字段要给出明确错误——
+// 否则会被 checkAddr 当成非法地址，文案误导管理员去查地址。
 func renderMatch(r Rule) ([]string, error) {
+	if netgroup.IsRef(r.Src) || netgroup.IsRef(r.Dst) {
+		return nil, fmt.Errorf("规则引用了对象组（src=%q dst=%q）：渲染需要分组表", r.Src, r.Dst)
+	}
+	return renderMatchWithSets(r, ruleSets{})
+}
+
+// renderMatchWithSets 是 renderMatch 的带集合版本：rs.src / rs.dst 非空时用
+// `ip saddr @<set>` / `ip daddr @<set>` 替代该字段的字面地址。
+//
+// 集合优先：resolveGroupFields 已确认该字段是分组引用，同一侧不可能再有字面
+// 地址（同一侧写两个 saddr 在 nft 里是 AND 语义，只会得到空集）。
+func renderMatchWithSets(r Rule, rs ruleSets) ([]string, error) {
 	var parts []string
 
 	// 地址校验必须真解析，不能只靠字符集正则：addrRe 的
 	// `[0-9A-Fa-f:.]+(/\d+)?` 会放过 192.168.1.999 这种"看起来像地址"的串，
 	// 而 nft 拿到它会直接报错，或者更糟——被上游当成别的东西。
-	if r.Src != "" {
+	if rs.src != "" {
+		parts = append(parts, "ip saddr @"+rs.src)
+	} else if r.Src != "" {
+		if netgroup.IsRef(r.Src) {
+			return nil, fmt.Errorf("源地址 %q 是分组引用，但调用方未提供分组集合", r.Src)
+		}
 		if err := checkAddr(r.Src); err != nil {
 			return nil, fmt.Errorf("源地址 %q: %w", r.Src, err)
 		}
 		parts = append(parts, fmt.Sprintf("ip saddr %s", r.Src))
 	}
-	if r.Dst != "" {
+	if rs.dst != "" {
+		parts = append(parts, "ip daddr @"+rs.dst)
+	} else if r.Dst != "" {
+		if netgroup.IsRef(r.Dst) {
+			return nil, fmt.Errorf("目标地址 %q 是分组引用，但调用方未提供分组集合", r.Dst)
+		}
 		if err := checkAddr(r.Dst); err != nil {
 			return nil, fmt.Errorf("目标地址 %q: %w", r.Dst, err)
 		}

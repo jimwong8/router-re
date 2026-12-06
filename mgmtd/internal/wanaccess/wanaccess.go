@@ -12,6 +12,7 @@
 package wanaccess
 
 import (
+	_ "embed"
 	"fmt"
 	"net"
 	"os"
@@ -38,8 +39,17 @@ type Spec struct {
 	Type   Type    `json:"type"`
 	PPPoE  *PPPoE  `json:"pppoe,omitempty"`
 	Static *Static `json:"static,omitempty"`
-	// MTU 仅对 PPPoE 生效，0 表示用默认 1492。
+	// MTU / MRU 仅对 PPPoE 生效，0 表示用默认 1492。两者独立：
+	// 下行/上行路径 MTU 不一致时（常见于隧道化的上联、部分移动宽带）
+	// 需要分别指定，pppd 的 mtu/mru 本来就是两个参数。
+	//
+	// MRU 单独一个新字段，存量配置里没有它——所以 0 必须回落到 MTU，
+	// 不能回落到默认 1492。现网线路的 MTU 多半是 1400 一类的非默认值，
+	// 拿 1492 当 MRU 会让旧线路重新协商出一个它本来就不想要的 MRU。
+	// 回落逻辑只在 RenderPeers 里做一处（见 effectiveMTUMRU），
+	// Validate 对 0 放行。
 	MTU int `json:"mtu,omitempty"`
+	MRU int `json:"mru,omitempty"`
 
 	// ErrorIPRanges 是"错误 IP"网段。拨号拿到的地址落在这些网段里就认为
 	// 这次拨号无效，断开重拨。
@@ -101,6 +111,16 @@ type PPPoE struct {
 	Password string `json:"password"`
 	// Service 是 AC 的服务名，留空表示接受任意 AC。
 	Service string `json:"service,omitempty"`
+	// AC 是接入集中器（BRAS）名称，留空表示接受任意 AC。
+	//
+	// 同一个物理口上接了多台 BRAS（或者运营商在不同时间段重定向到不同
+	// AC）时，靠 rp-pppoe 的 AC-Name 字段锁定其中一台才不会在两个会话
+	// 之间来回跳。注意它和 Service 不是一个东西：Service 匹配的是 AC
+	// 宣告的服务名，AC 匹配的是 AC 自己的名字，pppd 在发现阶段分别比对。
+	//
+	// 必须带 rp_pppoe_ 前缀：裸写 ac 不是 pppd 认识的选项，会被当成
+	// 无关 token 忽略，界面显示"配了"而实际没生效。
+	AC string `json:"ac,omitempty"`
 }
 
 // Static 是静态地址接入。
@@ -151,8 +171,18 @@ func Validate(s Spec) error {
 				return err
 			}
 		}
+		if s.PPPoE.AC != "" {
+			if err := noFieldBreak(s.PPPoE.AC, "AC 名称"); err != nil {
+				return err
+			}
+		}
 		if s.MTU != 0 && (s.MTU < 576 || s.MTU > 1500) {
 			return fmt.Errorf("MTU 超出范围（576-1500）")
+		}
+		// MRU 0 = 跟随 MTU（存量配置与"只改了 MTU 没填 MRU"都是这个意思），
+		// 非 0 时和 MTU 同一区间。
+		if s.MRU != 0 && (s.MRU < 576 || s.MRU > 1500) {
+			return fmt.Errorf("MRU 超出范围（576-1500）")
 		}
 		// 错误网段写错会在每次拨号后静默不生效（MatchErrorIP 解析失败
 		// 当作不匹配），用户会以为功能坏了。这里直接拒收。
@@ -260,14 +290,18 @@ func RenderPeers(s Spec) (string, error) {
 		return fmt.Sprintf("# 由 router-re 生成，请勿手工修改：界面保存会整体覆盖\n" +
 			"# 该线路已在界面停用，不生成拨号配置；启用后重新保存即可\n"), nil
 	}
-	mtu := s.MTU
-	if mtu == 0 {
-		mtu = 1492
-	}
+	mtu := s.EffectiveMTU()
 	var b strings.Builder
 	b.WriteString("# 由 router-re 生成，请勿手工修改：界面保存会整体覆盖\n")
 	b.WriteString("plugin rp-pppoe.so\n")
 	fmt.Fprintf(&b, "nic-%s\n", s.Iface)
+	// AC 必须先于 user 声明也无所谓（rp-pppoe 按 token 解析），但和
+	// rp_pppoe_service 放一起是为了让人读文件时能对上「发现阶段约束」。
+	// 名字里可能有空格（"SZ-BRAS-01"），必须加引号；rcfile 解析器
+	// 会把空格拆成两个 token，pppd 报警告并忽略第二条。
+	if s.PPPoE.AC != "" {
+		fmt.Fprintf(&b, "rp_pppoe_ac \"%s\"\n", s.PPPoE.AC)
+	}
 	fmt.Fprintf(&b, "user \"%s\"\n", s.PPPoE.Username)
 	if s.PPPoE.Service != "" {
 		fmt.Fprintf(&b, "rp_pppoe_service \"%s\"\n", s.PPPoE.Service)
@@ -281,7 +315,7 @@ func RenderPeers(s Spec) (string, error) {
 	b.WriteString("maxfail 0\n")
 	b.WriteString("holdoff 10\n")
 	fmt.Fprintf(&b, "mtu %d\n", mtu)
-	fmt.Fprintf(&b, "mru %d\n", mtu)
+	fmt.Fprintf(&b, "mru %d\n", s.EffectiveMRU())
 	b.WriteString("lcp-echo-interval 20\n")
 	b.WriteString("lcp-echo-failure 3\n")
 	// 让 pppd 把运营商下发的 DNS 写出来，界面才能如实显示。
@@ -291,6 +325,31 @@ func RenderPeers(s Spec) (string, error) {
 	// 精确判断"这条连接"在不在跑，而不是"本机有没有随便哪个 pppd"。
 	fmt.Fprintf(&b, "linkname %s\n", PeerName(s.Iface))
 	return b.String(), nil
+}
+
+// defaultMTU 是 PPPoE 未配置时的标准值（1500 减去 8 字节 PPPoE 头）。
+const defaultMTU = 1492
+
+// EffectiveMTU / EffectiveMRU 是真正写进 peers 的值，0 已按默认补齐。
+//
+// 单独暴露成方法而不是在 RenderPeers 里就地算：状态页和预览都要显示
+// "这条线实际协商多少"，如果各算各的，界面说 1492 而 peers 里是 1400
+// 这种不一致迟早会出现。规则只有两条：
+//   - MTU 0 → 1492（PPPoE 头 8 字节之后的标准值）；
+//   - MRU 0 → 跟随 MTU，而不是跟随 1492（存量配置兼容，见 Spec.MTU 注释）。
+func (s Spec) EffectiveMTU() int {
+	if s.MTU == 0 {
+		return defaultMTU
+	}
+	return s.MTU
+}
+
+// EffectiveMRU 返回实际生效的 MRU。
+func (s Spec) EffectiveMRU() int {
+	if s.MRU != 0 {
+		return s.MRU
+	}
+	return s.EffectiveMTU()
 }
 
 // ChapLine 是写进 chap-secrets 的那一行。
@@ -340,37 +399,58 @@ func IfaceOK(iface string) bool {
 // UnitPath 是 PPPoE 连接的 systemd 模板单元。
 const UnitPath = "/etc/systemd/system/pppoe-wan@.service"
 
-// unitTemplate 由 mgmtd 自己维护：保存配置时确保它存在，
-// 免得多一步"还要手工装个 unit"才能拨号。
-const unitTemplate = `[Unit]
-Description=PPPoE WAN connection (%i)
-Documentation=man:pppd(8)
-After=network-pre.target
-Before=network.target
+// unitTemplate 直接嵌仓库里的 scripts/pppoe-wan@.service，不再在 Go 源码
+// 里另抄一份。
+//
+// 此前这里是一份手抄的模板，每保存一次配置就把仓库脚本（多了
+// Conflicts=shutdown.target、AmbientCapabilities 和注释）冲成这份精简版，
+// 真机 10.100.1.132 上看到的就是被冲掉之后的版本：仓库里改好的 unit
+// 永远上不了线，两处内容各自漂移，没人说得清哪份才是"对的"。
+//
+// go:embed 只能嵌包目录内部的文件，所以
+// mgmtd/internal/wanaccess/scripts/pppoe-wan@.service 是
+// scripts/pppoe-wan@.service 的逐字节副本（不放在 mgmtd/scripts：
+// 那在包目录之外，embed 看不到）。`scripts/check-wan-unit-sync.sh`
+// 校验两者一致；改 unit 时先改仓库根 scripts 那份，再复制过来。
+//
+//go:embed scripts/pppoe-wan@.service
+var unitTemplate string
 
-[Service]
-Type=forking
-PIDFile=/run/ppp-%i.pid
-ExecStart=/usr/sbin/pppd call %i
-ExecStop=/usr/bin/poff %i
-Restart=no
+// UnitTemplate 是应该落盘的 unit 内容，测试和预览用。
+func UnitTemplate() string { return unitTemplate }
 
-[Install]
-WantedBy=multi-user.target
-`
+// unitWritePath / unitReload 是可替换的落盘位置与 reload 动作。
+//
+// 只是为了测试：UnitPath 在真机上是 /etc/systemd/system，普通用户跑
+// `go test` 写不进去，也就没法验证"保存配置之后落盘的到底是不是仓库那份"。
+// 生产路径不变（不覆盖就是 UnitPath + `systemctl daemon-reload`）。
+var (
+	unitWritePath = func() string { return UnitPath }
+	unitReload    = func() error {
+		out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("daemon-reload 失败: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+)
 
-// EnsureUnit 确保 systemd 模板单元存在且是最新的，并在内容变化后
+// EnsureUnit 确保 systemd 模板单元存在且与仓库版本一致，并在内容变化后
 // 让 systemd 重新加载。返回是否发生了改动。
+//
+// 注意这是"以仓库为准"的单向覆盖：手工改过 /etc/systemd/system 里那份的话，
+// 保存配置时会被改回来。要改 unit 就改 scripts/pppoe-wan@.service。
 func EnsureUnit() (changed bool, err error) {
-	cur, readErr := os.ReadFile(UnitPath)
+	path := unitWritePath()
+	cur, readErr := os.ReadFile(path)
 	if readErr == nil && string(cur) == unitTemplate {
 		return false, nil
 	}
-	if err := os.WriteFile(UnitPath, []byte(unitTemplate), 0o644); err != nil {
-		return false, fmt.Errorf("写入 %s 失败: %w", UnitPath, err)
+	if err := os.WriteFile(path, []byte(unitTemplate), 0o644); err != nil {
+		return false, fmt.Errorf("写入 %s 失败: %w", path, err)
 	}
-	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
-		return true, fmt.Errorf("daemon-reload 失败: %v: %s", err, strings.TrimSpace(string(out)))
+	if err := unitReload(); err != nil {
+		return true, err
 	}
 	return true, nil
 }
