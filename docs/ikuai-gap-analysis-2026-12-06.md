@@ -138,3 +138,33 @@ shell）逐行对照我们的实现。分六个功能域各出一份清单，共
   终端限速与 HTB 抢根 qdisc、多拨保存后不启拨号、PPPoE 会话列表永远空
 - **P1**：防火墙端口列表 `80,443`、对象组接进 ACL/限速、QoS「应用限速」接线、
   上游 DNS 校验、地址池用量、DHCP 自定义选项、IPsec 状态结构化、整机备份文件
+
+---
+
+## 第三批之后新发现的（待修）
+
+真机验证 fwmark 修复时又撞到两个，都属于「界面上做不了」：
+
+1. **`POST /dpi/rules` 拒绝空规则**（`10043 rules must contain at least one entry`）
+   → 用户在界面上**无法撤销**应用限速。`/nat/rules` 和 `/firewall/rules` 都支持
+   空数组清空，只有这个不支持。应当允许空 = 清空 nft 表和 tc 树。
+
+2. **`/htb` 不接受 POST 重置**（`405 Method Not Allowed`）
+   → 终端限速的根 qdisc 同样无法从界面撤销。
+
+## fwmark 位域（一条链路上要改四处的教训）
+
+修「应用限速不生效」这条需求时，同一个 bug 在四个地方各出现一次，每处都得单独改：
+
+| 位置 | 错法 |
+|---|---|
+| `dpi.MarkMask` | `0x20100` 不含编号位 → `mark & mask` 把编号抹掉 |
+| `dpi.MarkWithinMask` | 判据写成 `mark&mask == mask`（要求 mark 等于掩码）→ 正常值全部判越界跳过 |
+| `dpiflow/render.go` | 写死 `mark := 0x20`，所有应用同一个值，且不含 base |
+| `htb` 的 tc 脚本 | 追加编造的 `tclass matchall ... skbedit priority`，真机直接报错 |
+
+共同点：**都是"写的时候看起来合理，没有一处会在单测里失败"**——除了第四条，
+它连单测都没覆盖（测试断言的是"有几条 tclass"，而不是"tc 能不能接受"）。
+
+教训：涉及内核参数（nft/tc）的渲染，**必须有真机 `nft -c -f` / `tc filter add`
+的验证**，纯字符串断言挡不住编造的语法。
