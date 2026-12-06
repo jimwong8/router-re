@@ -253,15 +253,17 @@ func RenderScript(c Config) string {
 			}
 			matched := cl.MatchMark
 			b.WriteString(fmt.Sprintf("#   %s: fwmark %d/%#x → classid 1:%d\n", oneLine(cl.Name), matched, dpi.MarkMask, classID))
+			// egress 上用 fw 分类器、按 skb->mark 匹配即可：mark 是 skb 字段，
+			// 从 prerouting 打上去之后一路带到 egress，不需要经过 skb->priority。
+			// 内核 `fw_classify` 做的事就是 `id = skb->mark & head->mask`，
+			// 所以只要 mask 覆盖了 base 与编号位，这里就能命中。
+			//
+			// 曾经在这后面追加过一条 "tclass matchall ... action skbedit priority"，
+			// 那是编造的语法（tclass 与 matchall 是两个 classifier，不能串联，
+			// skip_hw_class 也不是合法选项），真机上 `tc filter add` 直接报错，
+			// 整批限速规则下发失败。
 			b.WriteString(fmt.Sprintf("tc filter add dev %s protocol ip parent 1:0 prio %d handle %d/%#x fw flowid 1:%d\n",
 				c.Iface, cl.Priority, matched, dpi.MarkMask, classID))
-			// egress 上的 fw 读的是 skb->priority，不读 skb->mark（见 dpi.MarkMask
-			// 注释第 2 点）。rt_tos2priority 把 mark 的低半字落进 minor、major=0，
-			// 于是优先级等于 classid 1:<mark&0xffff>；tclass 是唯一挂在 egress
-			// 上看 priority 的分类器，DPI 打的 mark 靠它才真正进到类里。
-			b.WriteString(fmt.Sprintf("tc filter add dev %s parent 1:0 protocol ip prio %d handle 1: tclass",
-				c.Iface, cl.Priority))
-			b.WriteString(fmt.Sprintf(" matchall skip_hw_class action skbedit priority 1:%d\n", dpi.AppMarkMinor(matched)))
 		}
 	}
 	return b.String()

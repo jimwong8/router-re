@@ -200,19 +200,15 @@ func TestAppLimitMarkEndToEnd(t *testing.T) {
 					t.Fatalf("应用 %q: filter 用了全 32 位掩码，别的位域一进来就匹配不上", tc.rules[idx].App)
 				}
 
-				// —— 断言 C：egress 侧要能走到这个类（tclass）——
-				// tc fw 在 egress 读的是 skb->priority，不是 skb->mark。
-				tcHits := tclassRe.FindAllStringSubmatch(script, -1)
-				if len(tcHits) != wantLimit {
-					t.Fatalf("期望 %d 条 tclass 分类规则，实际 %d 条:\n%s", wantLimit, len(tcHits), script)
-				}
-				minor, err := strconv.Atoi(tcHits[k][1])
-				if err != nil {
-					t.Fatalf("tclass priority %q 不是整数", tcHits[k][1])
-				}
-				if minor != dpi.AppMarkMinor(dpiMark) {
-					t.Fatalf("应用 %q: tclass 指向 1:%d，但 mark 的低半字是 %d",
-						tc.rules[idx].App, minor, dpi.AppMarkMinor(dpiMark))
+				// —— 断言 C：不允许出现 tclass / skbedit 这类多余分类器 ——
+				// 曾经追加过 "tclass matchall ... action skbedit priority"，
+				// 那是编造的语法：tclass 与 matchall 是两个 classifier 不能串联，
+				// skip_hw_class 也不是合法选项，真机 tc filter add 直接失败。
+				// egress 上 fw 分类器读的就是 skb->mark，不需要这一层。
+				for _, bad := range []string{" tclass", "skbedit", "matchall"} {
+					if strings.Contains(script, bad) {
+						t.Fatalf("tc 脚本里出现了不该有的分类器 %q（真机会拒绝该命令）:\n%s", bad, script)
+					}
 				}
 			}
 		})
