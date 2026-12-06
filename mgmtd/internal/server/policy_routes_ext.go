@@ -144,11 +144,10 @@ func (s *Server) handleSetPolicyRulesExt(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, 422, errBody(10318, "invalid body", err.Error()))
 		return
 	}
-	if len(body.Rules) == 0 && !body.Confirm {
-		writeJSON(w, 422, errBody(10320, "rules must not be empty",
-			"to clear all policy rules, send {rules:[],confirm:true}"))
-		return
-	}
+	// 空数组 = 清空本页规则（同端口映射页）。confirm 保留兼容，但不再强制：
+	// 强制一个 confirm 字段只是让「清空」多一步，前端漏传就变回「删不掉」。
+	_ = body.Confirm
+
 	applied, page, warnings, err := s.replacePolicyRules(body.Rules, nil, ruleSourceRouting)
 	if err != nil {
 		writeJSON(w, 422, errBody(10319, "invalid rule", err.Error()))
@@ -248,11 +247,15 @@ func (s *Server) handleSetPolicyRouteRulesExt(w http.ResponseWriter, r *http.Req
 			rules[i] = policyroute.FromPolicy(p)
 		}
 	}
-	if len(rules) == 0 {
-		writeJSON(w, 422, errBody(10124, "empty rule set",
-			"POST /policyroute/rules must carry at least one policy ({\"rules\":[...]} or {\"policies\":[...]})"))
-		return
-	}
+	// 空数组 = 清空本页规则，不是错误。
+	//
+	// 配置类接口里 `len(x)==0 → 400/422` 默认就是错的：「空」是一个合法且有
+	// 意义的撤销指令，用户点「保存」把规则全删掉，服务器却回「至少要有一条」，
+	// 于是永远删不掉。这与 /dpi/rules、/htb、/qos/client-limits 是同一类问题
+	// （本项目里已出现第五次）。
+	//
+	// 增量合并保证另一页的规则不受影响：composeRules 只替换 Source==本页 的子集。
+
 	// table_ifaces 的键在 JSON 里只能是字符串，转成 int 后交给
 	// mergePolicyTableIfaces 校验接口名——名字会拼进 ip route 命令再被重新
 	// 分词成 argv，带空格就能追加任意参数。
