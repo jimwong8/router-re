@@ -72,19 +72,23 @@ func TestMissingCounterRulesIgnoresOtherTableOnSamePriority(t *testing.T) {
 	}
 }
 
-// 渲染出的命令必须带 counter，且 counter 是最后一个 token
-// （ip rule 的任何匹配/动作参数都排在它前面）。
-func TestRenderCommandsAlwaysCarriesCounter(t *testing.T) {
+// 渲染出的命令**绝不能**带 counter。
+//
+// 真机实测：`ip rule add from X lookup Y priority Z counter` 直接报
+//
+//	Error: argument "counter" is wrong: Failed to parse rule type
+//
+// iproute2 的 ip rule 没有 counter 关键字。加进去会让每条下发失败，
+// 策略路由整个用不了。这条断言防止有人（包括我自己）再照着 nft 的
+// 习惯加回来。
+func TestRenderCommandsNeverCarriesCounter(t *testing.T) {
 	ps := []Policy{
 		{ID: 1, Table: 100, Priority: 100, Enabled: true},
 		{ID: 2, Table: 200, Priority: 200, SrcCIDRs: []string{"10.1.0.0/16"}, DstCIDRs: []string{"8.8.8.8"}, Enabled: true},
 	}
 	for _, cmd := range RenderCommands(ps, nil) {
-		if !strings.Contains(cmd, "ip rule add") {
-			continue
-		}
-		if !strings.HasSuffix(cmd, " counter") {
-			t.Fatalf("命令必须以 counter 结尾，得到：%q", cmd)
+		if strings.Contains(cmd, "counter") {
+			t.Fatalf("命令里不能出现 counter（iproute2 不支持）：%q", cmd)
 		}
 	}
 }

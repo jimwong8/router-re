@@ -110,7 +110,7 @@ func TestPolicyGroupChangeReexpands(t *testing.T) {
 	if !strings.Contains(got, "ip rule del from 192.168.20.0/24 priority 100") {
 		t.Errorf("old member must be pruned:\n%s", got)
 	}
-	if !strings.Contains(got, "ip rule add from 192.168.30.0/24 lookup 100 priority 100 counter") {
+	if !strings.Contains(got, "ip rule add from 192.168.30.0/24 lookup 100 priority 100") {
 		t.Errorf("new member must be added:\n%s", got)
 	}
 }

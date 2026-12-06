@@ -366,13 +366,17 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 					parts = append(parts, "to", dst)
 				}
 				parts = append(parts, "lookup", strconv.Itoa(p.Table), "priority", strconv.Itoa(p.Priority))
-				// counter 必须显式要求：`ip rule add` 默认不挂计数器，
-				// 于是 `ip -j -s rule` 里没有 packets/bytes 字段，界面
-				// 「命中数」永远是 —，看起来像规则没生效。
-				// 注意：已存在的规则加不了计数器，必须先 del 再 add
-				// （ApplyPolicy 的对账逻辑会做这一步），否则老规则会一直
-				// 显示不到计数，而新规则有——同一个页面两种状态。
-				parts = append(parts, "counter")
+				// 这里**不能**加 `counter`。
+				//
+				// 曾在真机上试 `ip rule add from X lookup Y priority Z counter`：
+				//   Error: argument "counter" is wrong: Failed to parse rule type
+				// iproute2 的 ip rule 没有 counter 关键字（那是 nft 的写法）。
+				// 更关键的是，该机 `ip -s rule show` 连系统默认的 32766 main
+				// 规则都不显示 packets/bytes —— 说明这个内核根本没提供
+				// FIB 规则计数，加什么都读不到。
+				//
+				// 所以命中数在当前设备上无法实现，readIPRuleStats 会如实回报
+				// present=false + 原因，界面显示「—」。绝不编一个数字出来。
 				cmds = append(cmds, strings.Join(parts, " "))
 			}
 		}
@@ -384,6 +388,13 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 }
 
 // MissingCounterRules 找出「属于本次下发范围、内核里已存在、但没有挂计数器」
+//
+// 当前**未接入 ApplyPolicy**：它成立的前提是"渲染时能加 counter"，
+// 而真机上 ip rule 不支持 counter 关键字，所以内核里永远不会有 packets
+// 字段 —— 一旦接入，它会把所有规则都判成"缺计数器"，每次保存都全删全加，
+// 路由会短暂中断。留在这里是因为换到支持 FIB 计数的新内核后这条思路可用，
+// 但必须先确认 `ip rule add ... counter` 在该机可用。
+
 // 的规则，交给调用方先删掉再重新 add。
 //
 // 为什么需要它：`ip rule add` 遇到已存在的规则只会报 "File exists"，
@@ -454,10 +465,6 @@ func ApplyPolicy(r execx.Runner, ps []Policy, ifaceByTable map[int]string) error
 	}
 	if live, err := ListRules(r); err == nil {
 		if err := pruneStale(r, StaleRules(live, ps)); err != nil {
-			return err
-		}
-		// 老规则没挂计数器 → 先删，下面的 add 会带着 counter 重建。
-		if err := pruneStale(r, MissingCounterRules(live, ps)); err != nil {
 			return err
 		}
 	}
