@@ -12,6 +12,12 @@ type runner struct{ cmds [][]string }
 
 func (r *runner) Run(name string, args ...string) (string, error) {
 	r.cmds = append(r.cmds, append([]string{name}, args...))
+	// 对账会调 `ip -j [-s] rule show` 读现状。返回空串会让 JSON 解析失败，
+	// 而 ApplyPolicy 现在（正确地）在读不到现状时就停手——于是"合法调用"
+	// 也会失败。这里必须返回合法的空数组，表示"内核里没有我们的规则"。
+	if name == "ip" && len(args) >= 2 && args[len(args)-2] == "rule" && args[len(args)-1] == "show" {
+		return "[]", nil
+	}
 	return "", nil
 }
 

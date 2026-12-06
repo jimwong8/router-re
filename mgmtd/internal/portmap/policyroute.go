@@ -513,10 +513,23 @@ func ApplyPolicyWithPrevious(r execx.Runner, ps, previous []Policy, ifaceByTable
 	if err := ValidateTableIfaces(ifaceByTable); err != nil {
 		return err
 	}
-	if live, err := ListRules(r); err == nil {
-		if err := pruneStale(r, StaleRulesWithPrevious(live, ps, previous)); err != nil {
-			return err
-		}
+	// 读不到现状就必须停手，不能"跳过对账直接下发"。
+	//
+	// 原实现是 `if live, err := ListRules(r); err == nil { ... }` ——
+	// 读失败时静默跳过对账，然后照常 add，调用方拿到 applied:true。
+	// 后果是内核里留着上一版规则（本集合负责、但本次不该存在的那些），
+	// 用户界面上已经删掉了、流量还在按旧策略走，而且没有任何错误提示。
+	// 真机上"清空规则后 ip rule 里还在跑"就是这么来的：
+	// ListRules 在设备上失败，对账整段被跳过，add 空集什么都不做，
+	// 于是返回成功。
+	//
+	// 现在改成失败即返回：宁可不改内核，也不能在内核状态未知时增删规则。
+	live, err := ListRules(r)
+	if err != nil {
+		return fmt.Errorf("读取现有 ip rule 失败，无法对账（为免留下孤儿规则，本次不下发）: %w", err)
+	}
+	if err := pruneStale(r, StaleRulesWithPrevious(live, ps, previous)); err != nil {
+		return err
 	}
 	for _, cmd := range RenderCommands(ps, ifaceByTable) {
 		fields := strings.Fields(cmd)

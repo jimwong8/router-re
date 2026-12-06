@@ -24,7 +24,17 @@ func (c *captureRunner) Run(name string, args ...string) (string, error) {
 	// → 旧成员永远不被删除，而这个测试恰恰要验证"旧成员被删"。
 	// 这类替身与实现不同步是测试自己变成 bug 源的典型。
 	if name == "ip" && args[0] == "-j" && args[len(args)-2] == "rule" && args[len(args)-1] == "show" {
+		// live 为空表示"这个假环境里内核没有任何规则"，必须是合法 JSON。
+		// 返回空串会让 ListRules 报 JSON 解析错误，而 ApplyPolicy 现在
+		// 在读不到现状时会（正确地）拒绝下发，于是本该成功的用例全变 500。
+		if c.live == "" {
+			return "[]", nil
+		}
 		return c.live, nil
+	}
+	// 其余 ip 命令（add/del）返回空即可；非 ip 命令也返回空。
+	if name != "ip" {
+		return "", nil
 	}
 	return "", nil
 }
