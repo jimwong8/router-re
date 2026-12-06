@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/acl"
+	"github.com/jimwong/router-re/mgmtd/internal/firewall"
 	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
-	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 	"github.com/jimwong/router-re/mgmtd/internal/qos"
 )
 
@@ -50,19 +50,36 @@ func (s *Server) handleGetGroups(w http.ResponseWriter, r *http.Request) {
 // 「只拦这 20 个网段」会变成「没有源条件」）。
 //
 // 读的是落盘规则里的组名，不是展开结果——展开结果里没有分组身份。
-func (s *Server) groupRefsInUse() map[string][]string {
-	var ps []portmap.Policy
-	s.loadJSON("policyroute", "rules", &ps)
+// 读不到分流规则现状时返回 error：调用方必须拒绝删除，不能把"读失败"当成"没有引用"
+// ——那等于放行一次可能破坏规则的删除（与 policy_store_ext 的对账原则一致）。
+func (s *Server) groupRefsInUse() (map[string][]string, error) {
+	rules, err := s.loadPolicyRules()
+	if err != nil {
+		return nil, err
+	}
+	var prNames []string
+	for _, rl := range rules {
+		for _, raw := range []string{rl.From, rl.To} {
+			if f := parseFieldQuiet(raw); f.IsRef() {
+				prNames = append(prNames, f.Group)
+			}
+		}
+		prNames = append(prNames, rl.FromGroups...)
+		prNames = append(prNames, rl.ToGroups...)
+	}
 	var aclRules []acl.Rule
 	s.loadJSON("acl", "rules", &aclRules)
-	var limits []qos.ClientLimit
-	limits = s.clientLimitsFromStore()
+	limits := s.clientLimitsFromStore()
+	// 防火墙规则允许 src/dst 写 @group:<名>；之前不在阻断范围里，删组后该规则
+	// 会失去集合定义（下发时才 422）。与 /objects/groups/usage 的口径保持一致。
+	fwRules := s.defaultFirewallRulesForApply()
 
 	return netgroup.CollectRefs(
-		netgroup.Ref{Owner: "分流规则", Names: portmap.PolicyGroupRefs(ps)},
+		netgroup.Ref{Owner: "分流规则", Names: prNames},
 		netgroup.Ref{Owner: "ACL 规则", Names: acl.GroupRefs(aclRules)},
 		netgroup.Ref{Owner: "终端限速", Names: qos.GroupRefs(limits)},
-	)
+		netgroup.Ref{Owner: "防火墙规则", Names: firewall.GroupRefs(fwRules)},
+	), nil
 }
 
 func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +100,13 @@ func (s *Server) handleSetGroups(w http.ResponseWriter, r *http.Request) {
 	// 限速按名字引用的分组不允许删掉。删了以后那条规则会失去来源定义，而下发
 	// 路径又会把它当成「不限制源」，等于悄悄把定向分流/定向拦截放大成默认
 	// 路由劫持或全量拦截——必须显式阻断，并说清楚是谁在引用。
-	refs := s.groupRefsInUse()
+	refs, err := s.groupRefsInUse()
+	if err != nil {
+		// 读不到引用现状就放行删除，等于用"不知道"冒充"没被引用"。
+		s.logAudit(r, "objects.groups.set", "", "fail", "read refs: "+err.Error())
+		writeJSON(w, 500, errBody(11109, "read group refs failed", err.Error()))
+		return
+	}
 	oldByName := make(map[string]bool, len(req.Groups))
 	for _, g := range s.loadGroups() {
 		oldByName[g.Name] = true

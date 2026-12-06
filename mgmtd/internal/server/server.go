@@ -5054,10 +5054,44 @@ func (s *Server) handleSetDHCPServer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, errBody(10011, "dhcp runner not initialized", ""))
 		return
 	}
+	// 先按原始 JSON 解一份，用来判断调用方到底带没带 options 字段。
+	// 这一步不能省：ServerConfig 里 Options 是普通切片，请求体省略字段时
+	// 解出来就是 nil/空，直接落盘等于把已配的自定义选项清空。
+	// 「DHCP 服务端」表单只提交基本字段，用户点一次保存就把 60/43/66/67/121
+	// 全弄丢——而且看起来毫无异常。
+	rawBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var fieldPresence map[string]json.RawMessage
+	_ = json.Unmarshal(rawBody, &fieldPresence)
+	optionsRaw, hasOptions := fieldPresence["options"]
+	// "options": null 与「不带 options 键」语义不同：null 既不是"保留"也不是"清空"，
+	// 多半是调用方序列化 bug。静默当作空数组会把已配选项弄丢，这里直接拒绝。
+	if hasOptions && strings.TrimSpace(string(optionsRaw)) == "null" {
+		writeJSON(w, 422, errBody(10012, "invalid body", "options must be an array, not null (omit the field to keep current options, or send [] to clear)"))
+		return
+	}
+
 	var cfg dhcp.ServerConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	if err := json.Unmarshal(rawBody, &cfg); err != nil {
 		writeJSON(w, 422, errBody(10012, "invalid body", err.Error()))
 		return
+	}
+	// 请求体没带 options → 沿用上一份配置里的选项（"这次没提到"不等于"清空"）。
+	// 真要清空请走 POST /api/v1/dhcp/options {"options":[]}，那里语义明确。
+	// 读不到上一份配置时必须停手：继续下去等于用空 options 覆盖，与静默清空无异。
+	if !hasOptions {
+		prevRaw, err := s.store.Get("dhcp", dhcpServerStoreKey)
+		if err != nil {
+			writeJSON(w, 500, errBody(10529, "read previous dhcp config failed", err.Error()))
+			return
+		}
+		if prevRaw != "" {
+			var prev dhcp.ServerConfig
+			if err := json.Unmarshal([]byte(prevRaw), &prev); err != nil {
+				writeJSON(w, 500, errBody(10529, "previous dhcp config is corrupt", err.Error()))
+				return
+			}
+			cfg.Options = prev.Options
+		}
 	}
 	// 空对象判断：Interface 为空视为无效。
 	if cfg.Interface == "" {

@@ -81,10 +81,19 @@
       </div>
     </el-card>
 
+    <!--
+      合并后的唯一「DHCP 服务端配置」卡片。
+      原来这里有两张几乎一样的卡片（「DHCP 服务端」POST /dhcp/server 与
+      「DHCP 配置」POST /dhcp/config），两套表单各自维护 form/configForm，
+      容易一边改了另一边没改，且底部还多了一张重复的 dnsmasq 预览。
+      现在统一为一份表单：保存走 buildPayload() → /api/v1/dhcp/server，
+      domain / static_leases / options 全部随请求体提交，后端写同一个
+      store 键、下发同一份 dnsmasq 配置。
+    -->
     <el-card shadow="never" style="margin-bottom:16px">
       <template #header>
         <div style="display:flex; justify-content:space-between; align-items:center">
-          <span>DHCP 服务端</span>
+          <span>DHCP 服务端配置</span>
           <el-button type="primary" size="small" :loading="saving" @click="apply">保存下发</el-button>
         </div>
       </template>
@@ -95,7 +104,6 @@
           <PresetInput v-model="form.range_end" :presets="PRIVATE_IPS" placeholder="结束" style="width:38%; margin-left:8px" /></el-form-item>
         <el-form-item label="子网掩码"><PresetInput v-model="form.netmask" :presets="NETMASKS" placeholder="如 255.255.255.0" /></el-form-item>
         <el-form-item label="租期"><PresetInput v-model="form.lease_time" :presets="LEASE_TIMES" placeholder="如 12h / 30m" />
-          <span class="el-form-item__error" v-if="false"></span>
           <span style="color:#909399; font-size:12px">格式: 数字+单位(s/m/h/d)</span>
         </el-form-item>
         <el-form-item label="网关"><el-input v-model="form.gateway" /></el-form-item>
@@ -130,38 +138,77 @@
           </tbody>
         </table>
       </div>
-    </el-card>
 
-
-    <el-card shadow="never" style="margin-bottom:16px">
-      <template #header>
-        <div style="display:flex; justify-content:space-between; align-items:center">
-          <span>DHCP 配置（/api/v1/dhcp/config）</span>
-          <el-button type="primary" size="small" :loading="configSaving" @click="saveDhcpConfig">保存下发</el-button>
+      <!-- 自定义 DHCP 选项（60/43/66/67/121…）。
+           之前页面上只能配内置的网关/DNS，IPTV 机顶盒、PXE 启动这类依赖
+           厂商自定义选项的场景只能手改 dnsmasq 配置。这里按 code/type/value/tag
+           逐条编辑，随 buildPayload() 一起提交；后端 ValidateConfig 会校验
+           code 1-254、值长度与类型，非法项返回 422 并指出第几项。 -->
+      <div style="margin-top:16px">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px">
+          <span>自定义 DHCP 选项</span>
+          <el-button type="primary" link size="small" @click="addOption">添加选项</el-button>
         </div>
-      </template>
-      <el-form :model="configForm" label-width="110px">
-        <el-form-item label="接口"><PresetInput v-model="configForm.interface" :presets="IFACES" placeholder="如 lan" /></el-form-item>
-        <el-form-item label="地址池"><PresetInput v-model="configForm.range_start" :presets="PRIVATE_IPS" placeholder="起始" style="width:38%" />
-          <PresetInput v-model="configForm.range_end" :presets="PRIVATE_IPS" placeholder="结束" style="width:38%; margin-left:8px" /></el-form-item>
-        <el-form-item label="子网掩码"><PresetInput v-model="configForm.netmask" :presets="NETMASKS" placeholder="如 255.255.255.0" /></el-form-item>
-        <el-form-item label="租期"><PresetInput v-model="configForm.lease_time" :presets="LEASE_TIMES" placeholder="如 12h / 30m" />
-          <span style="color:#909399; font-size:12px; margin-left:8px">格式: 数字+单位(s/m/h/d)</span></el-form-item>
-        <el-form-item label="网关"><el-input v-model="configForm.gateway" /></el-form-item>
-        <el-form-item label="DNS（逗号分隔）"><PresetInput v-model="configForm.dns" :presets="DNS_LINES" placeholder="如 223.5.5.5,114.114.114.114" /></el-form-item>
-        <el-form-item label="域名"><el-input v-model="configForm.domain" placeholder="如 router.local" /></el-form-item>
-        <el-form-item label="启用">
-          <el-switch v-model="configForm.enabled" />
-        </el-form-item>
-      </el-form>
-      <div v-if="configDnsmasq" style="margin-top:12px">
+        <div style="color:#909399; font-size:12px; line-height:1.5; margin-bottom:6px">
+          常用：66 TFTP 服务器名、67 启动文件名、43 厂商自定义(hex)、60 厂商类别、121 无分类路由。
+          自定义 3（网关）/ 6（DNS）会覆盖上面的内置值。
+        </div>
+        <div v-if="!form.customOptions.length" style="color:#909399; font-size:12px; padding:4px 4px 6px">暂无自定义选项（不会生成 dhcp-option 行）</div>
+        <table style="width:100%; border-collapse:collapse">
+          <thead>
+            <tr>
+              <th style="text-align:left;padding:4px;width:110px">选项号</th>
+              <th style="text-align:left;padding:4px">值</th>
+              <th style="text-align:left;padding:4px;width:150px">标签 tag（可选）</th>
+              <th style="text-align:left;padding:4px;width:70px">操作</th>
+              <th style="text-align:left;padding:4px;width:170px">类型</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, idx) in form.customOptions" :key="idx">
+              <td>
+                <el-input-number
+                  v-model="row.code"
+                  :min="1"
+                  :max="254"
+                  :controls="false"
+                  size="small"
+                  style="width:100%"
+                  placeholder="如 66"
+                />
+              </td>
+              <td>
+                <el-input v-model="row.value" size="small" placeholder="如 pxelinux.0 / tftp://192.168.1.2/pxelinux.0" />
+              </td>
+              <td>
+                <el-input v-model="row.tag" size="small" placeholder="可选，只发给打了该 tag 的客户端" />
+              </td>
+              <td>
+                <el-button type="danger" link size="small" @click="removeOption(row)">删除</el-button>
+              </td>
+              <td>
+                <select v-model="row.type" class="dhcp-opt-select">
+                  <option value="">自动</option>
+                  <option value="string">string</option>
+                  <option value="ip">ip</option>
+                  <option value="ipv4list">ipv4list</option>
+                  <option value="hex">hex</option>
+                  <option value="cidr_gw_list">cidr_gw_list(121)</option>
+                </select>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <el-alert v-if="dnsmasqPreviewError" :title="'dnsmasq 预览加载失败：' + dnsmasqPreviewError" type="warning" :closable="false" style="margin-top:12px" />
+      <div v-if="dnsmasqText" style="margin-top:16px">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px">
           <span>生成的 dnsmasq 配置</span>
-          <el-button type="primary" link size="small" @click="copyConfigText(configDnsmasq)">复制</el-button>
+          <el-button type="primary" link size="small" :loading="copying" @click="copyConfig">复制</el-button>
         </div>
-        <pre style="background:#1e1e1e; color:#d4d4d4; padding:12px; border-radius:4px; min-height:80px; white-space:pre-wrap; word-break:break-all">{{ configDnsmasq }}</pre>
+        <pre style="background:#1e1e1e; color:#d4d4d4; padding:12px; border-radius:4px; min-height:80px; white-space:pre-wrap; word-break:break-all">{{ dnsmasqText }}</pre>
       </div>
-      <el-alert v-if="configError" :title="configError" type="error" :closable="false" style="margin:12px 0" />
     </el-card>
 
     <el-card shadow="never" style="margin-bottom:16px">
@@ -193,16 +240,6 @@
       </el-descriptions>
     </el-card>
 
-    <el-card shadow="never">
-      <template #header>
-        <div style="display:flex; justify-content:space-between; align-items:center">
-          <span>生成的 dnsmasq 配置</span>
-          <el-button type="primary" link size="small" :loading="copying" @click="copyConfig">复制</el-button>
-        </div>
-      </template>
-      <pre style="background:#1e1e1e; color:#d4d4d4; padding:12px; border-radius:4px; min-height:80px; white-space:pre-wrap; word-break:break-all">{{ dnsmasqText }}</pre>
-    </el-card>
-
     <el-dialog v-model="bindVisible" title="加入静态分配" width="460px">
       <el-form label-width="90px">
         <el-form-item label="名称"><el-input v-model="bindForm.name" placeholder="如 客厅电视，用作主机名" /></el-form-item>
@@ -229,6 +266,24 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 interface StaticLease { mac: string; ip: string; hostname: string }
+
+// 与后端 dhcp.DHCPOption 的 JSON 字段一一对应。
+// type 为空时由后端按 code 归一（66/67/43/60… → string，121 → cidr_gw_list，其余 → ip）。
+interface DhcpOption {
+  code?: number;
+  type?: string;
+  value: string;
+  tag?: string;
+}
+
+// 表单里的选项行：字段都取具体值（不是可选），避免 el-input 的 v-model
+// 与 `string | undefined` 之间的类型不匹配；提交时再收敛成 DhcpOption。
+interface OptionRow {
+  code: number | undefined;
+  type: string;
+  value: string;
+  tag: string;
+}
 
 // Lease 与后端 dhcp.Lease 的 JSON 字段一一对应。
 // remaining_sec / state / is_static / interface 是 Leases() 的派生字段。
@@ -257,6 +312,7 @@ interface ServerCfg {
   dns: string;
   domain: string;
   static_leases: StaticLease[];
+  customOptions: OptionRow[];
   enabled: boolean;
 }
 
@@ -270,6 +326,7 @@ const form = ref<ServerCfg>({
   dns: '',
   domain: '',
   static_leases: [],
+  customOptions: [],
   enabled: false,
 });
 const status = ref<Record<string, string>>({});
@@ -278,24 +335,28 @@ const dhcpV6Form = ref({ v6_range_start: "", v6_range_end: "", v6_prefix_len: 64
 const dnsmasqText = ref('');
 const saving = ref(false);
 const copying = ref(false);
-const configSaving = ref(false);
-const configDnsmasq = ref('');
-const configError = ref('');
-const configForm = ref<ServerCfg>({
-  interface: 'lan',
-  range_start: '',
-  range_end: '',
-  netmask: '255.255.255.0',
-  lease_time: '12h',
-  gateway: '',
-  dns: '',
-  domain: '',
-  static_leases: [],
-  enabled: false,
-});
 
 function toDnsArray(dns: string): string[] {
   return dns ? dns.split(',').map((s) => s.trim()).filter(Boolean) : [];
+}
+
+// 把 UI 里的选项行转成请求体。完全空白的行（没填 code/type/value/tag）直接丢弃，
+// 避免用户点「添加选项」后忘了填就整份保存报 422；填了一部分的照常提交，
+// 让后端的逐项校验给出「第几项哪个 code 不合法」的精确提示。
+function toOptionsPayload(): DhcpOption[] {
+  return (form.value.customOptions || [])
+    .filter((o) =>
+      (o.code !== undefined && o.code !== null && String(o.code).trim() !== '') ||
+      (o.value || '').trim() !== '' ||
+      (o.tag || '').trim() !== '' ||
+      (o.type || '') !== '',
+    )
+    .map((o) => ({
+      code: Number(o.code),
+      type: o.type || undefined,
+      value: (o.value || '').trim(),
+      tag: (o.tag || '').trim() || undefined,
+    }));
 }
 
 function buildPayload(): Record<string, any> {
@@ -310,76 +371,41 @@ function buildPayload(): Record<string, any> {
     dns: toDnsArray(c.dns),
     domain: c.domain,
     static_leases: c.static_leases,
+    // 显式携带 options：请求体省略 options 时后端会沿用上一份（这不是 bug），
+    // 但页面既然显示了选项列表，保存就应当以页面为准——包括清空为空数组。
+    options: toOptionsPayload(),
     enabled: c.enabled,
   };
 }
 
-async function loadDhcpConfig() {
-  configError.value = '';
+function addOption() {
+  if (!form.value.customOptions) form.value.customOptions = [];
+  form.value.customOptions.push({ code: undefined, type: '', value: '', tag: '' });
+}
+
+// 按对象引用删除而不是按下标：内联事件处理器拿不到 v-for 的 idx（vue-tsc 报 TS2304），
+// 且删错下标会连带删掉相邻行。
+function removeOption(o: OptionRow) {
+  const i = form.value.customOptions.indexOf(o);
+  if (i >= 0) form.value.customOptions.splice(i, 1);
+}
+
+// 只读 dnsmasq 预览：GET /dhcp/config 返回 {config, dnsmasq}。表单本身仍以
+// GET /dhcp/server 为准（含 domain/static_leases/options）。
+const dnsmasqPreviewError = ref('');
+async function loadDnsmasqPreview() {
   try {
     const res = await api.get('/api/v1/dhcp/config');
-    const cfg = res.data?.config;
-    if (cfg) {
-      configForm.value = {
-        interface: cfg.interface || '',
-        range_start: cfg.range_start || '',
-        range_end: cfg.range_end || '',
-        netmask: cfg.netmask || '',
-        lease_time: cfg.lease_time || '',
-        gateway: cfg.gateway || '',
-        dns: (cfg.dns || []).join(','),
-        domain: cfg.domain || '',
-        static_leases: cfg.static_leases || [],
-        enabled: !!cfg.enabled,
-      };
-      configDnsmasq.value = res.data?.dnsmasq || '';
-    }
+    dnsmasqText.value = res.data?.dnsmasq || '';
+    dnsmasqPreviewError.value = '';
   } catch (e: any) {
-    configError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
-    ElMessage.error(configError.value);
+    // 预览失败只影响这块只读展示，表单仍由 loadConfig() 独立加载；
+    // 但必须显式提示，不能让用户以为「当前配置为空」。
+    dnsmasqPreviewError.value =
+      e?.response?.data?.message || e?.response?.data?.detail || e.message || '加载预览失败';
   }
 }
 
-async function saveDhcpConfig() {
-  configSaving.value = true;
-  configError.value = '';
-  try {
-    const c = configForm.value;
-    const payload = {
-      interface: c.interface,
-      range_start: c.range_start,
-      range_end: c.range_end,
-      netmask: c.netmask,
-      lease_time: c.lease_time,
-      gateway: c.gateway,
-      dns: toDnsArray(c.dns),
-      domain: c.domain,
-      static_leases: c.static_leases,
-      enabled: c.enabled,
-    };
-    const res = await api.post('/api/v1/dhcp/config', payload);
-    const d = res.data || {};
-    configDnsmasq.value = d.dnsmasq || '';
-    if (d.applied) {
-      ElMessage.success('下发成功');
-    } else {
-      ElMessage.error(d.detail || '下发失败');
-    }
-  } catch (e: any) {
-    configError.value = e?.response?.data?.detail || e?.response?.data?.message || e.message;
-    ElMessage.error(configError.value);
-  } finally {
-    configSaving.value = false;
-  }
-}
-
-function copyConfigText(text: string) {
-  navigator.clipboard.writeText(text || '').then(() => {
-    ElMessage.success('已复制到剪贴板');
-  }).catch(() => {
-    ElMessage.error('复制失败');
-  });
-}
 async function loadConfig() {
   try {
     const res = await api.get('/api/v1/dhcp/server');
@@ -395,9 +421,14 @@ async function loadConfig() {
         dns: (cfg.dns || []).join(','),
         domain: cfg.domain || '',
         static_leases: cfg.static_leases || [],
+        customOptions: (cfg.options || []).map((o: DhcpOption) => ({
+          code: o.code,
+          type: o.type || '',
+          value: o.value || '',
+          tag: o.tag || '',
+        })),
         enabled: !!cfg.enabled,
       };
-      dnsmasqText.value = res.data?.dnsmasq || '';
     }
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
@@ -417,7 +448,7 @@ async function apply() {
       ElMessage.error(d.detail || '下发失败');
     }
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || e.message);
+    ElMessage.error(e?.response?.data?.message || e?.response?.data?.detail || e.message);
   } finally {
     saving.value = false;
   }
@@ -714,7 +745,7 @@ async function saveBindFromLease() {
   bindSaving.value = true;
   try {
     // 复用已有静态租约接口：POST /api/v1/dhcp/server 提交整份配置
-    // （含 static_leases），后端校验后下发 dnsmasq 并持久化。
+    // （含 static_leases，现在也含 options），后端校验后下发 dnsmasq 并持久化。
     const res = await api.post('/api/v1/dhcp/server', buildPayload());
     const d = res.data || {};
     dnsmasqText.value = d.dnsmasq || dnsmasqText.value;
@@ -752,7 +783,7 @@ async function copyConfig() {
 }
 
 onMounted(() => {
-  loadConfig(); loadDhcpV6(); loadStatus(); loadDhcpConfig(); loadLeases(); loadPoolUsage();
+  loadConfig(); loadDhcpV6(); loadStatus(); loadDnsmasqPreview(); loadLeases(); loadPoolUsage();
   // 剩余租期按秒变化，切页手动刷新很难看出来，60 秒轮询一次。
   // 接口只读一个文件，开销可忽略；卸载时清掉，避免定时器越积越多。
   // 池用量跟租约同源，用同一个节拍刷新，否则「租约表新增一条、进度条不动」。
@@ -765,4 +796,18 @@ onUnmounted(() => {
 
 <style scoped>
 pre { font-family: ui-monospace, SFMono-Regular, "Courier New", monospace; }
+/* 原生 select：与 el-input small 尺寸对齐。
+   v-for 行里用原生 select 而非 el-select，是因为 vue-tsc 对「组件带插槽子节点」
+   会丢失同层后续兄弟节点的 v-for 作用域（TS2304）。 */
+.dhcp-opt-select {
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 12px;
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-regular);
+}
 </style>

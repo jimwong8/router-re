@@ -38,7 +38,10 @@ func TestGroupRefsCoverAclAndQos(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	refs := s.groupRefsInUse()
+	refs, err := s.groupRefsInUse()
+	if err != nil {
+		t.Fatalf("groupRefsInUse: %v", err)
+	}
 	if strings.Join(refs["办公网段"], ",") != "ACL 规则" {
 		t.Fatalf("acl ref not collected: %+v", refs)
 	}
