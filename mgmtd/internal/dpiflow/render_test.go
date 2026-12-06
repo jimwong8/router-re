@@ -34,22 +34,24 @@ func TestRenderNftMarkRules_marksPorts(t *testing.T) {
 	if !strings.Contains(out, "table inet router_dpi {\n") {
 		t.Fatalf("missing table inet router_dpi:\n%s", out)
 	}
-	if !strings.Contains(out, "tcp dport { 80, 8080 } meta mark set 0x20") {
-		t.Fatalf("missing http mark 0x20:\n%s", out)
+	// 编号 128 起（app_ports 区间），组合进 dpi 位域：0x20000|128 = 0x20080 = 131200。
+	// 必须是完整 mark，否则 HTB 的 `handle <mark>/0x200FF fw` 命中不了。
+	if !strings.Contains(out, "tcp dport { 80, 8080 } meta mark set 131200") {
+		t.Fatalf("missing http mark 0x20080=131200:\n%s", out)
 	}
-	if !strings.Contains(out, "tcp dport { 3306 } meta mark set 0x21") {
-		t.Fatalf("missing mysql mark 0x21:\n%s", out)
+	if !strings.Contains(out, "tcp dport { 3306 } meta mark set 131201") {
+		t.Fatalf("missing mysql mark 0x20081=131201:\n%s", out)
 	}
 }
 
 func TestRenderNftMarkRules_sorted(t *testing.T) {
 	// 应用名不直接出现在输出（只出 mark/端口），用 mark 顺序验证排序：
-	// aapp(10) → 0x20 在前，zapp(90) → 0x21 在后。
+	// aapp(10) → 编号 128 在前，zapp(90) → 编号 129 在后。
 	out := RenderNftMarkRules(map[string][]int{"zapp": {90}, "aapp": {10}})
-	i20 := strings.Index(out, "{ 10 } meta mark set 0x20")
-	i21 := strings.Index(out, "{ 90 } meta mark set 0x21")
+	i20 := strings.Index(out, "{ 10 } meta mark set 131200")
+	i21 := strings.Index(out, "{ 90 } meta mark set 131201")
 	if i20 < 0 || i21 < 0 || i20 > i21 {
-		t.Fatalf("mark 0x20 (aapp) should come before 0x21 (zapp):\n%s", out)
+		t.Fatalf("mark 128 (aapp) should come before 129 (zapp):\n%s", out)
 	}
 }
 

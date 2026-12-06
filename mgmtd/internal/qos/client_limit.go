@@ -17,9 +17,9 @@ import (
 // 曾经用 ClientMarkBase=0x100（bit 8）做区分，但 0x100 不在 MarkMask 里，
 // 内核 `skb->mark & mask` 会把它抹掉，两条链的过滤器塌成同一个 id。
 const (
-	// ClientMarkMax 是 per-client 规则数上限。编号 1-199 留给客户端，
-	// 200-255 给应用限速（dpi.markAppLo），不重叠。
-	ClientMarkMax = 199
+	// ClientMarkMax 是 per-client 规则数上限。编号 1-127 留给客户端，
+	// 128-199 给 app_ports（dpiflow），200-255 给应用限速（dpi.markAppLo），不重叠。
+	ClientMarkMax = 127
 )
 
 // clientMark 计算第 i 条 per-client 规则的 fwmark。
