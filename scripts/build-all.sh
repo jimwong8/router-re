@@ -3,6 +3,10 @@
 # 两个目录必须一起同步：server/webdist 给 mgmtd，cloud/web 给 router-cloud，
 # 只同步前者时云端控制台会继续用旧包，界面和源码对不上。
 set -e
+# pipefail 必须有：下面 `npm run build 2>&1 | tail -2` 这种写法，
+# 没有 pipefail 时 set -e 只看管道最后一个命令（tail 总是成功），
+# 构建失败会被当成成功继续往下走——部署出去的是旧前端，而脚本说"完成"。
+set -o pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 VERSION=${1:-$(git rev-parse --short HEAD)}
@@ -24,8 +28,13 @@ if ! node scripts/check-fake-data.mjs; then
 fi
 fi
 
+# 无论上面是否跳过检查，都必须进 web 目录再 build。
+# 之前 cd 只在 if 分支里，SKIP_FAKE_DATA_CHECK=1 时 npm 在仓库根跑，
+# 那里没有 package.json，构建失败却被管道吞掉，脚本继续"成功"。
+cd "$ROOT/web"
 echo "== 构建前端"
 npm run build 2>&1 | tail -2
+cd "$ROOT"
 
 echo "== 同步到 mgmtd 内嵌目录"
 rm -rf "$ROOT/mgmtd/internal/server/webdist"
