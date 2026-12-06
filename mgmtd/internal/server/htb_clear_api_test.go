@@ -227,6 +227,25 @@ func TestDPIRulesEmptyArraySkipsQdiscWhenClientLimitsLive(t *testing.T) {
 	if out["tc"] != "kept" {
 		t.Fatalf("tc action should be 'kept', got %v", out["tc"])
 	}
+	// 关键：根保住了，但**应用限速自己的类必须真的被删**。
+	//
+	// 曾经这里只发 `tc:"kept"` 就 return，1:200 留在内核里 —— 用户在界面上
+	// 点了「清空应用限速」，nft 表删了，tc 类还在限速。真机验证抓到的。
+	deleted := false
+	for _, run := range r.runs {
+		if strings.Contains(run, "class del") && strings.Contains(run, "1:200") {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatalf("根被保留时仍必须删掉应用限速自己的类 1:200; runs=%v", r.runs)
+	}
+	// 且绝不能碰终端限速的 1:2。
+	for _, run := range r.runs {
+		if strings.Contains(run, "class del") && strings.Contains(run, "1:2 ") {
+			t.Fatalf("删到了终端限速的类 1:2: %s", run)
+		}
+	}
 }
 
 func TestDPIRulesEmptyArrayRejectsLoopback(t *testing.T) {

@@ -1665,17 +1665,29 @@ func (s *Server) clearDPIRules(w http.ResponseWriter, r *http.Request, iface str
 		}
 	}
 
-	// 2) htb 根 qdisc：只删本系统的 1: htb。
+	// 2) htb 类与根 qdisc。
 	//
-	// 根 qdisc 是共用的：应用限速类 1:200-1:255、终端限速（qos）类 1:1-1:127
-	// 都挂在 handle 1: 下。如果终端限速还活着（根类 1:1 之外还有 1:1-1:127 的类），
-	// 删根会把它的类一起清掉。此时不删根 —— 没有清空就如实报告，
-	// 让用户先撤销终端限速，而不是悄悄把别人的配置删掉。
+	// 先删本区间（1:200-1:255）的过滤器与类 —— 这一步与「根要不要删」无关，
+	// 无论根被谁共用，应用限速自己的类都必须真的被撤销。
+	//
+	// 曾经这里在 `htbBusyWithClientLimits` 为真时直接 `tc:"kept"` 并跳过一切，
+	// 结果根保住了、应用限速的类 1:200 也保住了：用户在界面上点了「清空应用
+	// 限速」，nft 表没了，但 tc 里的类还在跑 —— 真机验证抓到的。
+	//
+	// 根 qdisc 是三方共用的：应用限速 1:200-1:255、应用端口 1:128-1:199、
+	// 终端限速 1:2-1:127。删根会把别人的类一起清掉，所以：
+	//   - 先删自己的类（肯定要删）；
+	//   - 再判断根上还有没有别人的类，没有才删根。
 	tcAction, tcDetail := "none", ""
 	qdiscRemoved := false
+	if _, err := htb.RemoveClasses(runner, iface); err != nil {
+		s.logAudit(r, "dpi.rules.set", "clear", "fail", "tc classes: "+err.Error())
+		writeJSON(w, 500, errBody(10596, "dpi clear failed", "tc: "+err.Error()))
+		return
+	}
 	if busy, busyDetail := s.htbBusyWithClientLimits(iface); busy {
 		tcAction = "kept"
-		tcDetail = busyDetail
+		tcDetail = busyDetail + "；应用限速的类已删除"
 	} else {
 		changed, detail, err := htb.ClearOwnRootQdisc(runner, iface)
 		if err != nil {
