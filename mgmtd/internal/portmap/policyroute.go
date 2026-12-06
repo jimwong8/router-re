@@ -311,12 +311,19 @@ func StaleRulesWithPrevious(live []map[string]string, wanted, previous []Policy)
 		if !ours {
 			continue // 不是我们下发的 priority，绝不动
 		}
-		// `ip -j rule show` 的 lookup 条目带 lookup 字段；die-by-default 的
-		// local/main 等条目没有，不碰。
-		if row["lookup"] == "" {
+		// 表号字段名在两个版本里不同：`ip -j rule show` 在 iproute2 6.1
+		// 上输出的是 "table":"100"，而代码原来只认 "lookup"。取不到就
+		// continue，于是**每条规则都被跳过、stale 恒为 0** —— 界面删了规则、
+		// 内核里还在跑，而且没有任何报错。
+		// 两个名字都认；local/main/default 这类命名表 Atoi 失败，自然跳过。
+		tblStr := row["lookup"]
+		if tblStr == "" {
+			tblStr = row["table"]
+		}
+		if tblStr == "" {
 			continue
 		}
-		tbl, err := strconv.Atoi(row["lookup"])
+		tbl, err := strconv.Atoi(tblStr)
 		if err != nil || !tables[tbl] {
 			continue // 同 priority 但指向别的 table：不是本集合的规则
 		}

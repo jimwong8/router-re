@@ -125,8 +125,8 @@ func (r *argvRunner) RunWithInput(input, name string, args ...string) (string, e
 // 内核里一条都不删 —— 界面显示已清空、实际还在分流（真机抓到过）。
 func TestStaleRulesWithPreviousDeletesOnClear(t *testing.T) {
 	live := []map[string]string{
-		{"priority": "3000", "src": "203.0.113.0", "srclen": "24", "lookup": "100"},
-		{"priority": "5270", "lookup": "52"}, // 别人的（sing-box），绝不能碰
+		{"priority": "3000", "src": "203.0.113.0", "srclen": "24", "table": "100"},
+		{"priority": "5270", "table": "52"}, // 别人的（sing-box），绝不能碰
 	}
 	previous := []Policy{{ID: 1, Table: 100, Priority: 3000, SrcCIDRs: []string{"203.0.113.0/24"}}}
 
@@ -166,10 +166,11 @@ func TestStaleRulesWithPreviousUnion(t *testing.T) {
 // 被当作幂等忽略）——清空后内核里规则还在跑。
 func TestStaleRulesMatchesRealIPRuleJSON(t *testing.T) {
 	live := []map[string]string{
-		// 真机形态：src 是地址、srclen 是长度
-		{"priority": "3000", "src": "203.0.113.0", "srclen": "24", "lookup": "100"},
-		// dst 同理
-		{"priority": "3100", "src": "all", "dst": "198.51.100.0", "dstlen": "24", "lookup": "200"},
+		// 真机形态（iproute2 6.1 实测）：地址拆成 src+srclen、表号字段叫 table
+		// 而不是 lookup。三个坑叠在一起——少了任何一个都会算出 stale=0，
+		// 于是「清空」只清 store、内核不动。
+		{"priority": "3000", "src": "203.0.113.0", "srclen": "24", "table": "100"},
+		{"priority": "3100", "src": "all", "dst": "198.51.100.0", "dstlen": "24", "table": "200"},
 	}
 	wanted := []Policy{
 		{ID: 1, Table: 100, Priority: 3000, SrcCIDRs: []string{"203.0.113.0/24"}},
