@@ -159,3 +159,37 @@ func TestStaleRulesWithPreviousUnion(t *testing.T) {
 		t.Fatalf("只该删 previous 里那条（3100 仍在 wanted 中），得到 %v", stale)
 	}
 }
+
+// 真机 `ip -j -s rule` 把前缀拆成 addr + len 两个字段，
+// 对账的键必须还原成 CIDR 才能和规则里的 "10.0.0.0/24" 比对上。
+// 还原不了就会：每次保存全删全加，且删除命令缺 /len（内核回 No such file，
+// 被当作幂等忽略）——清空后内核里规则还在跑。
+func TestStaleRulesMatchesRealIPRuleJSON(t *testing.T) {
+	live := []map[string]string{
+		// 真机形态：src 是地址、srclen 是长度
+		{"priority": "3000", "src": "203.0.113.0", "srclen": "24", "lookup": "100"},
+		// dst 同理
+		{"priority": "3100", "src": "all", "dst": "198.51.100.0", "dstlen": "24", "lookup": "200"},
+	}
+	wanted := []Policy{
+		{ID: 1, Table: 100, Priority: 3000, SrcCIDRs: []string{"203.0.113.0/24"}},
+		{ID: 2, Table: 200, Priority: 3100, DstCIDRs: []string{"198.51.100.0/24"}},
+	}
+	// 规则没变，不该有任何 stale
+	if got := StaleRulesWithPrevious(live, wanted, wanted); len(got) != 0 {
+		t.Fatalf("规则未变时不该产生 stale（否则每次保存都全删全加），得到 %v", got)
+	}
+	// 清空时必须两条都删，且带 /len
+	stale := StaleRulesWithPrevious(live, nil, wanted)
+	if len(stale) != 2 {
+		t.Fatalf("清空时两条都该删，得到 %d: %v", len(stale), stale)
+	}
+	for _, s := range stale {
+		if s[1] != "" && !strings.Contains(s[1], "/") {
+			t.Fatalf("删除坐标必须是 CIDR（缺 /len 删不掉）：%v", s)
+		}
+		if s[2] != "" && !strings.Contains(s[2], "/") {
+			t.Fatalf("删除坐标必须是 CIDR（缺 /len 删不掉）：%v", s)
+		}
+	}
+}

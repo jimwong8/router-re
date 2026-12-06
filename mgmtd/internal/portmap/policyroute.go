@@ -320,7 +320,8 @@ func StaleRulesWithPrevious(live []map[string]string, wanted, previous []Policy)
 		if err != nil || !tables[tbl] {
 			continue // 同 priority 但指向别的 table：不是本集合的规则
 		}
-		src, dst := row["src"], row["dst"]
+		src := liveCIDR(row, "src", "srclen")
+		dst := liveCIDR(row, "dst", "dstlen")
 		key := ruleKey(prio, src, dst, tbl)
 		if want[key] || seen[key] {
 			continue
@@ -329,6 +330,29 @@ func StaleRulesWithPrevious(live []map[string]string, wanted, previous []Policy)
 		stale = append(stale, [3]string{prio, src, dst})
 	}
 	return stale
+}
+
+// liveCIDR 把 `ip -j rule show` 的一行还原成 CIDR 形式。
+//
+// 关键：iproute2 的 JSON 把前缀拆成两个字段——`src`/`dst` 是**地址**，
+// `srclen`/`dstlen` 是**长度**，不是完整的 "10.0.0.0/24"。
+// 直接拿 row["src"] 和规则里的 "10.0.0.0/24" 比永远不相等，于是对账把
+// 每条规则都判成 stale：
+//
+//	① 每次保存都先全删再全加（路由短暂中断）；
+//	② 删除命令变成 `ip rule del from 203.0.113.0`（缺 /24），内核回
+//	   No such file 被当作幂等忽略 —— 规则永远删不掉。
+//
+// 真机上的表现就是「store 已清空、ip rule 里还在跑」。
+func liveCIDR(row map[string]string, addrKey, lenKey string) string {
+	addr := row[addrKey]
+	if addr == "" || addr == "all" {
+		return ""
+	}
+	if l := row[lenKey]; l != "" {
+		return addr + "/" + l
+	}
+	return addr
 }
 
 // ruleKey 是 (priority, src, dst, table) 的字符串化，只用于比较是否同一状态。
@@ -453,12 +477,12 @@ func MissingCounterRules(live []map[string]string, wanted []Policy) [][3]string 
 		if _, has := row["packets"]; has {
 			continue
 		}
-		key := ruleKey(prio, row["src"], row["dst"], tbl)
+		key := ruleKey(prio, liveCIDR(row, "src", "srclen"), liveCIDR(row, "dst", "dstlen"), tbl)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		out = append(out, [3]string{prio, row["src"], row["dst"]})
+		out = append(out, [3]string{prio, liveCIDR(row, "src", "srclen"), liveCIDR(row, "dst", "dstlen")})
 	}
 	return out
 }
