@@ -119,3 +119,43 @@ func (r *argvRunner) Run(name string, args ...string) (string, error) {
 func (r *argvRunner) RunWithInput(input, name string, args ...string) (string, error) {
 	return r.Run(name, args...)
 }
+
+// 清空规则时 wanted 为空，只能靠 previous 划定"哪些 priority 归我们管"。
+// 不传 previous 的话，所有 live 规则都被判成"别人的、绝不能动"，
+// 内核里一条都不删 —— 界面显示已清空、实际还在分流（真机抓到过）。
+func TestStaleRulesWithPreviousDeletesOnClear(t *testing.T) {
+	live := []map[string]string{
+		{"priority": "3000", "src": "203.0.113.0", "srclen": "24", "lookup": "100"},
+		{"priority": "5270", "lookup": "52"}, // 别人的（sing-box），绝不能碰
+	}
+	previous := []Policy{{ID: 1, Table: 100, Priority: 3000, SrcCIDRs: []string{"203.0.113.0/24"}}}
+
+	// 清空：wanted 为空
+	stale := StaleRulesWithPrevious(live, nil, previous)
+	if len(stale) != 1 {
+		t.Fatalf("清空时必须且只能删自己那条，得到 %d 条: %v", len(stale), stale)
+	}
+	if stale[0][0] != "3000" {
+		t.Fatalf("应删 priority 3000，实际 %v", stale[0])
+	}
+
+	// 不传 previous 的旧行为：一条都不删（这正是 bug 现场）
+	if got := StaleRulesWithPrevious(live, nil, nil); len(got) != 0 {
+		t.Fatalf("没有 previous 时无法判断归属，不该删任何东西，得到 %v", got)
+	}
+}
+
+// previous 与 wanted 同时存在时，两边的 priority 都算"我们的"。
+func TestStaleRulesWithPreviousUnion(t *testing.T) {
+	live := []map[string]string{
+		{"priority": "3000", "src": "203.0.113.0", "lookup": "100"}, // 只在 previous 里
+		{"priority": "3100", "lookup": "200"},
+	}
+	wanted := []Policy{{ID: 2, Table: 200, Priority: 3100}}
+	previous := []Policy{{ID: 1, Table: 100, Priority: 3000, SrcCIDRs: []string{"203.0.113.0/24"}}}
+
+	stale := StaleRulesWithPrevious(live, wanted, previous)
+	if len(stale) != 1 || stale[0][0] != "3000" {
+		t.Fatalf("只该删 previous 里那条（3100 仍在 wanted 中），得到 %v", stale)
+	}
+}

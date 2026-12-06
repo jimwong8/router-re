@@ -152,14 +152,33 @@ func (s *Server) stagePolicyRules(rules []policyroute.Rule) ([]policyroute.Rule,
 }
 
 // applyPolicyRules 下发。runner 为 nil 表示只保存不下发（测试环境）。
-func (s *Server) applyPolicyRules(resolved []portmap.Policy, tableIfaces map[int]string) (bool, error) {
+//
+// previous 是「本次保存之前，内核里可能有我们的哪些规则」——清空时必须给，
+// 否则 ApplyPolicy 无从判断那些 live 规则归谁管，一条都不删。
+func (s *Server) applyPolicyRules(resolved, previous []portmap.Policy, tableIfaces map[int]string) (bool, error) {
 	if s.aclApplier == nil {
 		return false, nil
 	}
-	if err := portmap.ApplyPolicy(s.aclApplier, resolved, tableIfaces); err != nil {
+	if err := portmap.ApplyPolicyWithPrevious(s.aclApplier, resolved, previous, tableIfaces); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// expandStoredPolicies 把落盘规则展开成下发形态，只用于「对账范围」——
+// 告诉 ApplyPolicy 上次我们往内核里放过哪些 priority，好让清空时能删干净。
+//
+// 展开失败不影响保存流程：对账少算一条最多是留下一条旧规则（用户能看到
+// 规则还在），比因为"算不出对账范围"而拒绝保存要好。
+func (s *Server) expandStoredPolicies(rules []policyroute.Rule) []portmap.Policy {
+	if len(rules) == 0 {
+		return nil
+	}
+	resolved, err := policyroute.ExpandGroups(rules, s.loadGroups())
+	if err != nil {
+		return nil
+	}
+	return resolved
 }
 
 // composeRules 把「本页提交的规则」与「另一页此前保存的规则」合成完整集合。
@@ -214,7 +233,11 @@ func (s *Server) replacePolicyRules(submitted []policyroute.Rule, tableIfaces ma
 	if err != nil {
 		return false, nil, nil, err
 	}
-	applied, err = s.applyPolicyRules(resolved, mergedIfaces)
+	// previous = 保存前内核里可能存在的规则（由旧 store 展开）。
+	// 清空时必须传，否则对账找不到"我们上次下发过哪些 priority"，
+	// 内核里的旧规则一条都删不掉 —— 界面显示已清空、实际还在分流。
+	previous := s.expandStoredPolicies(stored)
+	applied, err = s.applyPolicyRules(resolved, previous, mergedIfaces)
 	if err != nil {
 		return false, nil, nil, err
 	}
@@ -236,6 +259,7 @@ func (s *Server) deletePolicyRuleFrom(id int, source string) (pageRules []policy
 	if err != nil {
 		return nil, false, false, err
 	}
+	before := all // 删除前的全量，用来给对账提供"上次下发过哪些 priority"
 	keep := make([]policyroute.Rule, 0, len(all))
 	var victim *policyroute.Rule
 	for i := range all {
@@ -264,7 +288,7 @@ func (s *Server) deletePolicyRuleFrom(id int, source string) (pageRules []policy
 	if serr != nil {
 		return nil, false, false, fmt.Errorf("删除后剩余规则无法下发: %w", serr)
 	}
-	applied, aerr := s.applyPolicyRules(resolved, s.policyTableIfaces())
+	applied, aerr := s.applyPolicyRules(resolved, s.expandStoredPolicies(before), s.policyTableIfaces())
 	if aerr != nil {
 		return nil, false, false, aerr
 	}

@@ -268,8 +268,19 @@ func mergeCIDRs(first string, rest []string) []string {
 // 条目——其它 priority 的规则不属于我们，碰了就是误删。
 // src/dst 只比较 "from"/"to" 字段，值为前缀或 "default"。
 func StaleRules(live []map[string]string, wanted []Policy) [][3]string {
+	return StaleRulesWithPrevious(live, wanted, nil)
+}
+
+// StaleRulesWithPrevious 在 StaleRules 的基础上加上「上次下发过的规则」。
+//
+// 为什么需要它：StaleRules 只用本次要下发的规则（wanted）来划定"哪些 priority
+// 归我们管"。清空规则时 wanted 是空的，于是所有 live 规则都被判成"别人的、
+// 绝不能动"，内核里一条都不删 —— 界面显示已清空、nft/ip rule 里还在跑，
+// 这正是真机上抓到的"清空只清了一半"。
+// previous 提供"我们上次下发过哪些 priority"，清空时据此对账删除。
+func StaleRulesWithPrevious(live []map[string]string, wanted, previous []Policy) [][3]string {
 	// 本次每个 priority 的期望状态（src|dst|table 组合）。
-	tabs := make(map[string]map[int]bool, len(wanted))
+	tabs := make(map[string]map[int]bool, len(wanted)+len(previous))
 	want := make(map[string]bool)
 	for _, p := range wanted {
 		prio := strconv.Itoa(p.Priority)
@@ -282,6 +293,15 @@ func StaleRules(live []map[string]string, wanted []Policy) [][3]string {
 				want[ruleKey(prio, src, dst, p.Table)] = true
 			}
 		}
+	}
+	// 上次下发过的 priority 也归我们管：清空时 wanted 为空，
+	// 只靠它才能把旧规则从内核里删掉。
+	for _, p := range previous {
+		prio := strconv.Itoa(p.Priority)
+		if tabs[prio] == nil {
+			tabs[prio] = make(map[int]bool, 1)
+		}
+		tabs[prio][p.Table] = true
 	}
 	var stale [][3]string
 	seen := make(map[string]bool)
@@ -457,6 +477,12 @@ func MissingCounterRules(live []map[string]string, wanted []Policy) [][3]string 
 // 第 2 步是组引用的正确性前提：组的成员改了以后，旧前缀必须真的从内核里消失，
 // 否则「改组分 → 重新下发」只是把新的加上去，旧的继续分流。
 func ApplyPolicy(r execx.Runner, ps []Policy, ifaceByTable map[int]string) error {
+	return ApplyPolicyWithPrevious(r, ps, nil, ifaceByTable)
+}
+
+// ApplyPolicyWithPrevious 与 ApplyPolicy 相同，但额外知道「上次下发过什么」，
+// 使清空（ps 为空）时也能把旧规则从内核删掉。见 StaleRulesWithPrevious。
+func ApplyPolicyWithPrevious(r execx.Runner, ps, previous []Policy, ifaceByTable map[int]string) error {
 	if err := ValidatePolicy(ps); err != nil {
 		return err
 	}
@@ -464,7 +490,7 @@ func ApplyPolicy(r execx.Runner, ps []Policy, ifaceByTable map[int]string) error
 		return err
 	}
 	if live, err := ListRules(r); err == nil {
-		if err := pruneStale(r, StaleRules(live, ps)); err != nil {
+		if err := pruneStale(r, StaleRulesWithPrevious(live, ps, previous)); err != nil {
 			return err
 		}
 	}
