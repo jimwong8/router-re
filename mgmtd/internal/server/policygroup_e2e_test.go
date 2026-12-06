@@ -172,3 +172,41 @@ func TestRenameReferencedGroupAllowed(t *testing.T) {
 		t.Fatalf("editing a referenced group's items must succeed, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
+
+// TestClearPolicyRulesDeletesKernel 清空必须真的把内核里的 ip rule 删掉。
+//
+// 真机上出现过：POST {"rules":[]} 返回 applied:true、store 变 0，
+// 但 ip rule 里规则还在跑（继续按旧策略分流）。原因有两层：
+//
+//	① StaleRules 用本次要下发的规则划定"归属"，清空时为空 → 一条都不删
+//	② ip -j rule show 把前缀拆成 addr+len，键比对不上 → 删除坐标缺 /24
+//
+// 这个测试用真机 JSON 形态（src + srclen）覆盖两层。
+func TestClearPolicyRulesDeletesKernel(t *testing.T) {
+	// live 里已有上一次下发的规则（真机 JSON 形态）。
+	r := &captureRunner{live: `[{"priority":3000,"src":"203.0.113.0","srclen":24,"lookup":"100"}]`}
+	s := newGroupTestServer(t, r)
+
+	// 先让 store 里也有这条（模拟"已经配过并下发"）。
+	body := `{"rules":[{"id":1,"priority":3000,"from":"203.0.113.0/24","table":100,"enabled":true}]}`
+	s.handleSetPolicyRouteRulesExt(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/v1/policyroute/rules", strings.NewReader(body)))
+	r.cmds = nil // 清掉上一步的命令记录
+
+	// 清空
+	rr := httptest.NewRecorder()
+	s.handleSetPolicyRouteRulesExt(rr, httptest.NewRequest("POST", "/api/v1/policyroute/rules", strings.NewReader(`{"rules":[]}`)))
+	if rr.Code != 200 {
+		t.Fatalf("清空应返回 200，得到 %d: %s", rr.Code, rr.Body.String())
+	}
+
+	got := r.joined()
+	if !strings.Contains(got, "ip rule del") {
+		t.Fatalf("清空必须下发 ip rule del，实际命令：\n%s", got)
+	}
+	if !strings.Contains(got, "from 203.0.113.0/24") {
+		t.Fatalf("删除坐标必须是完整 CIDR（缺 /24 内核会回 No such file 并被视为幂等）：\n%s", got)
+	}
+	if !strings.Contains(got, "priority 3000") {
+		t.Fatalf("删除命令要带 priority：\n%s", got)
+	}
+}

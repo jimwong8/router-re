@@ -165,20 +165,27 @@ func (s *Server) applyPolicyRules(resolved, previous []portmap.Policy, tableIfac
 	return true, nil
 }
 
-// expandStoredPolicies 把落盘规则展开成下发形态，只用于「对账范围」——
-// 告诉 ApplyPolicy 上次我们往内核里放过哪些 priority，好让清空时能删干净。
+// storedPolicyScope 把落盘规则转成"对账范围"，只保留 priority 与 table。
 //
-// 展开失败不影响保存流程：对账少算一条最多是留下一条旧规则（用户能看到
-// 规则还在），比因为"算不出对账范围"而拒绝保存要好。
-func (s *Server) expandStoredPolicies(rules []policyroute.Rule) []portmap.Policy {
-	if len(rules) == 0 {
-		return nil
+// 为什么不复用 ExpandGroups：对账只关心「哪些 priority/table 归我们管」，
+// 与源/目的的具体前缀无关。之前用 ExpandGroups 有两个问题：
+//   - 它对规则做分组展开和一堆校验，任何一条失败就整体返回错误，
+//     而我们当时把错误吞成 nil → previous 为空 → 清空时一条都删不掉；
+//   - 展开是 N×M 的笛卡尔积，对账根本用不上。
+//
+// 只填 ID/Table/Priority：StaleRulesWithPrevious 只用这三个字段构造
+// tabs[priority][table] 的归属表。宁可少填字段，也不要因为展开失败
+// 让"清空"失效 —— 那正是真机上 store 空了、内核还在按旧策略分流的成因。
+func storedPolicyScope(rules []policyroute.Rule) []portmap.Policy {
+	out := make([]portmap.Policy, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, portmap.Policy{
+			ID:       r.ID,
+			Table:    r.Table,
+			Priority: r.Priority,
+		})
 	}
-	resolved, err := policyroute.ExpandGroups(rules, s.loadGroups())
-	if err != nil {
-		return nil
-	}
-	return resolved
+	return out
 }
 
 // composeRules 把「本页提交的规则」与「另一页此前保存的规则」合成完整集合。
@@ -236,7 +243,7 @@ func (s *Server) replacePolicyRules(submitted []policyroute.Rule, tableIfaces ma
 	// previous = 保存前内核里可能存在的规则（由旧 store 展开）。
 	// 清空时必须传，否则对账找不到"我们上次下发过哪些 priority"，
 	// 内核里的旧规则一条都删不掉 —— 界面显示已清空、实际还在分流。
-	previous := s.expandStoredPolicies(stored)
+	previous := storedPolicyScope(stored)
 	applied, err = s.applyPolicyRules(resolved, previous, mergedIfaces)
 	if err != nil {
 		return false, nil, nil, err
@@ -288,7 +295,7 @@ func (s *Server) deletePolicyRuleFrom(id int, source string) (pageRules []policy
 	if serr != nil {
 		return nil, false, false, fmt.Errorf("删除后剩余规则无法下发: %w", serr)
 	}
-	applied, aerr := s.applyPolicyRules(resolved, s.expandStoredPolicies(before), s.policyTableIfaces())
+	applied, aerr := s.applyPolicyRules(resolved, storedPolicyScope(before), s.policyTableIfaces())
 	if aerr != nil {
 		return nil, false, false, aerr
 	}
