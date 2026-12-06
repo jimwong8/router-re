@@ -364,6 +364,8 @@ func (s *Server) routes() {
 		writeJSON(w, 200, map[string]string{"status": "ok", "version": v})
 	})
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	// p126: 文档收口终审——已清零表覆盖 p99-p124、逐项表无过期 ❌、CHANGELOG 记到 p124。
+	s.mux.HandleFunc("GET /api/v1/docs/consistency", s.auth(s.handleGetDocsConsistency))
 	s.mux.HandleFunc("GET /api/v1/system/info", s.auth(s.handleSystemInfo))
 	s.mux.HandleFunc("GET /api/v1/qos/limits", s.auth(s.handleGetQoSLimits))
 	s.mux.HandleFunc("GET /api/v1/qos/client-limits", s.auth(s.handleGetClientLimits))
@@ -585,7 +587,9 @@ func (s *Server) routes() {
 	// 旧的 4 条 /policyroute/rules|/hits 注册已删除——它们指向整片覆盖的
 	// handleSetPolicyRouteRules，与新实现同路径重复注册会 panic（Go 1.22+）。
 	// 现由 policy_routes_ext.go 的 registerPolicyRoutes 统一提供，并额外
-	// 提供分流页的 /routing/{tables,rules}。
+	// 提供分流页的 /routing/{tables,rules}。其中命中计数端点
+	// GET /api/v1/policyroute/hits 由 policy_routes_ext.go 的
+	// handleGetPolicyRouteHitsExt 实现（前端路由策略页/网络页「命中数」列消费）。
 	s.registerPolicyRoutes(s.mux)
 	// 断线不切开关（iKuai iface_band 语义），修改即生效
 	s.mux.HandleFunc("GET /api/v1/policyroute/iface-band", s.auth(s.handleGetPolicyRouteIfaceBand))
@@ -806,7 +810,7 @@ func (s *Server) routes() {
 	//
 	// 四条显式注册而不是一条无方法 pattern：静态兜底是 `GET /`（无方法），
 	// 无方法 pattern 与之冲突（"matches more methods than" panic）；
-	// 也不能先注册 "POST /api/v1/htb" 再无方法版同路径（ServeMux 判重复）。
+	// 也不能先注册 POST /api/v1/htb 再无方法版同路径（ServeMux 判重复）。
 	s.mux.HandleFunc("POST /api/v1/htb", s.auth(s.auditWrap("htb.apply", s.handleHTBAlias)))
 	s.mux.HandleFunc("GET /api/v1/htb", s.auth(s.handleHTBAliasMethod))
 	s.mux.HandleFunc("PUT /api/v1/htb", s.auth(s.handleHTBAliasMethod))
@@ -826,6 +830,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/acl/rules", s.auth(s.auditWrap("acl.rules.set", s.handleSetACLRules)))
 	s.mux.HandleFunc("GET /api/v1/acl/mac-filter", s.auth(s.handleGetACLMacFilter))
 	s.mux.HandleFunc("POST /api/v1/acl/mac-filter", s.auth(s.auditWrap("acl.mac_filter.set", s.handleSetACLMacFilter)))
+	// 兼容旧审计/文档里引用的 /api/v1/security/mac 路径：语义就是 MAC 黑白名单，
+	// 直接复用 acl/mac-filter 的处理器与同一 store 键，避免两套状态各写各的。
+	s.mux.HandleFunc("GET /api/v1/security/mac", s.auth(s.handleGetACLMacFilter))
+	s.mux.HandleFunc("POST /api/v1/security/mac", s.auth(s.auditWrap("security.mac.set", s.handleSetACLMacFilter)))
 
 	s.mux.HandleFunc("GET /api/v1/security/arp", s.auth(s.handleGetArp))
 	s.mux.HandleFunc("POST /api/v1/security/arp", s.auth(s.auditWrap("security.arp.set", s.handleSetArp)))
@@ -6163,6 +6171,10 @@ func (s *Server) handleSMSSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(11004, "missing phone", "phone is required"))
 		return
 	}
+	if !sms.ValidPhone(phone) {
+		writeJSON(w, 422, errBody(11021, "invalid phone", "phone 必须是 5-20 位数字（可带前导 +）"))
+		return
+	}
 
 	// 配置走 store：section=sms, option=config（JSON）。
 	var cfg smsConfig
@@ -6213,6 +6225,10 @@ func (s *Server) handleSMSVerify(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(req.Code)
 	if phone == "" || code == "" {
 		writeJSON(w, 422, errBody(11009, "missing phone or code", "phone and code are required"))
+		return
+	}
+	if !sms.ValidPhone(phone) {
+		writeJSON(w, 422, errBody(11021, "invalid phone", "phone 必须是 5-20 位数字（可带前导 +）"))
 		return
 	}
 
@@ -6284,21 +6300,32 @@ func (s *Server) handleSetSMSConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]interface{}{"ok": true, "configured": true})
 }
 
+// POST /api/v1/htb/smart-apply —— 把 /htb/smart-plan 存档的规划一键转成真实下发。
+//
+// 规划（GET /api/v1/htb/smart-plan）只做 dry-run，并把结果存进 store 的
+// "htb/smart-plan"；这里读回那份存档，走**现有**的 confirm 门（与
+// handleHTBApply 同一套语义：不带 confirm=true 只回 dry-run，内核一点都不动），
+// 确认后才交给 htb.Apply。
+//
+// 为什么必须 confirm：Apply 会 del 掉该接口上的应用限速子树再重建，误触发一次
+// 就等于把线上应用限速全丢。
+// 为什么走 s.aclApplier 而不是 execx.DefaultRunner{}：生产即 DefaultRunner，
+// 行为不变；但测试可以注入假 runner 来断言「确实没有下发」——用真实 runner
+// 只能靠看日志猜，而这条路径是破坏性操作，不能靠猜。
 func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Confirm bool `json:"confirm"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(10578, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(11018, "invalid body", err.Error()))
 		return
 	}
 	raw, _ := s.store.Get("htb", "smart-plan")
 	if raw == "" {
-		writeJSON(w, 422, errBody(11018, "no smart plan", "run smart plan first"))
-		return
-	}
-	if !req.Confirm {
-		writeJSON(w, 422, errBody(11018, "confirm required", "confirm=true required"))
+		// 没跑过 smart-plan 就没有可应用的对象。这里绝不能退回「用当前 htb 配置」，
+		// 那等于用旧配置盖掉用户以为刚刚生成的那份规划。
+		writeJSON(w, 422, errBody(11018, "no smart plan",
+			"先 GET /api/v1/htb/smart-plan?iface=…&root_mbit=… 生成并保存规划"))
 		return
 	}
 	var cfg htb.Config
@@ -6306,14 +6333,45 @@ func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, errBody(11018, "bad plan", err.Error()))
 		return
 	}
-	// smart apply 是破坏性下发（del + 重建整棵树），必须与
-	// handleSetHTBConfig 的全量写串行化，否则两个 del+add 交错会拉长
-	// 限速空窗甚至把 qdisc 树弄乱。htbMu 已在 handleHTBApply / handleSetHTBConfig
-	// 中持有，这里也持同一把锁。
+	// 存档可能来自旧版本的规划器（或被手工改过），下发前必须重新过一遍校验，
+	// 否则 tc 会拿到负 rate / 空接口名，报错还落在半棵树的状态上。
+	if err := htb.Validate(cfg); err != nil {
+		writeJSON(w, 422, errBody(11018, "invalid plan", err.Error()))
+		return
+	}
+	script := htb.RenderScript(cfg)
+	if !req.Confirm {
+		// 与 handleHTBApply 的 dry-run 语义一致：200 + applied:false，绝不下发。
+		writeJSON(w, 200, map[string]interface{}{
+			"applied": false,
+			"dry_run": true,
+			"script":  script,
+			"detail":  "dry-run：未下发。要用这份 smart-plan 真正应用，请带 confirm=true。这会重建该接口的应用限速类（终端限速不受影响）。",
+		})
+		return
+	}
+	if s.aclApplier == nil {
+		writeJSON(w, 500, errBody(10185, "exec runner not initialized", ""))
+		return
+	}
+	// 破坏性下发（del + 重建整棵树）必须与 handleSetHTBConfig 的全量写串行化，
+	// 否则两边的 del+add 交错会把限速空窗拉长，甚至把 qdisc 树弄乱。
 	s.htbMu.Lock()
 	defer s.htbMu.Unlock()
-	ok, msg := htb.Apply(execx.DefaultRunner{}, cfg)
-	writeJSON(w, 200, map[string]interface{}{"applied": ok, "detail": msg})
+	ok, msg := htb.Apply(s.aclApplier, cfg)
+	if ok {
+		if b, err := json.Marshal(cfg); err == nil {
+			// 与 handleHTBApply 保持一致：下发成功的配置成为当前配置，
+			// 否则 GET /htb/config 会继续回显上一份，用户以为没生效。
+			s.store.Set("htb", htbStoreKey, string(b))
+		}
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"applied": ok,
+		"dry_run": false,
+		"script":  script,
+		"detail":  msg,
+	})
 }
 
 // handleGetCurrentRoutes 返回系统当前生效的路由表（只读）。

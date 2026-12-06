@@ -88,6 +88,14 @@
             <el-table-column prop="dst_cidr" label="目的" width="150" />
             <el-table-column prop="table" label="表号" width="80" />
             <el-table-column prop="priority" label="优先级" width="90" />
+            <el-table-column label="命中数" width="110">
+              <template #default="{ row }">
+                <!-- hits === -1 表示内核没提供计数（规则未下发 / counter 未开），
+                     显示「—」并把原因放进 tooltip；0 才是"确实没命中"，两者不能混。 -->
+                <span v-if="row.hits === undefined || row.hits === -1" :title="row.hits_reason || '内核未提供计数'">—</span>
+                <span v-else>{{ row.hits }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="启用" width="90">
               <template #default="{ row }">
                 <el-switch v-model="row.enabled" />
@@ -145,6 +153,9 @@ interface PrRule {
   table: number;
   priority: number;
   enabled: boolean;
+  /** 内核 ip rule 计数；-1 = 读不到（不是 0）。 */
+  hits?: number;
+  hits_reason?: string;
 }
 
 interface PrLiveRow {
@@ -217,7 +228,28 @@ async function loadPr() {
   prError.value = '';
   try {
     const res = await api.get('/api/v1/policyroute/rules');
-    prRules.value = (res.data?.rules || []) as PrRule[];
+    let list = (res.data?.rules || []) as PrRule[];
+    // 命中计数不在规则体里：真实值来自内核 ip rule 的 counter，单独一个端点。
+    // present=false 表示读不到，保留 -1（界面显示「—」），绝不用 0 冒充。
+    try {
+      const hres = await api.get('/api/v1/policyroute/hits');
+      const hitsMap: Record<string, { v: number; why: string }> = {};
+      for (const h of (hres.data?.hits || [])) {
+        const k = String(h?.priority ?? h?.rule?.priority ?? h?.rule?.id ?? '');
+        if (!k) continue;
+        hitsMap[k] = {
+          v: h?.present ? (h?.packets ?? 0) : -1,
+          why: h?.present ? '' : (h?.evidence || ''),
+        };
+      }
+      list = list.map((r: any) => {
+        const hit = hitsMap[String(r.priority ?? r.id)];
+        return { ...r, hits: hit ? hit.v : -1, hits_reason: hit?.why || '' };
+      });
+    } catch {
+      list = list.map((r: any) => ({ ...r, hits: -1, hits_reason: '命中计数接口不可用' }));
+    }
+    prRules.value = list;
   } catch (e: any) {
     prError.value = e?.response?.data?.message || e.message;
   }
@@ -248,6 +280,8 @@ async function savePr() {
     prRules.value = (res.data?.rules || []) as PrRule[];
     prLive.value = (res.data?.live || []) as PrLiveRow[];
     ElMessage.success('策略路由已下发');
+    // 响应里的规则不带命中数；重新拉一次把内核计数并回来。
+    await loadPr();
   } catch (e: any) {
     prError.value = e?.response?.data?.message || e.message;
   } finally {

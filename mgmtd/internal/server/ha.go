@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +57,18 @@ func (s *Server) handleSetHAConfig(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
 		writeJSON(w, 400, errBody(10995, "invalid body", err.Error()))
 		return
+	}
+	// peer_url 会被 handleHASync 直接拼上 /api/v1/ha/import 去 POST。
+	// 存进来的若不是 http(s) URL，同步期只会得到一堆 502，而配置接口当时
+	// 却返回 200——错误被推迟到最不好排查的时刻。这里当场拒掉。
+	cfg.PeerURL = strings.TrimSpace(cfg.PeerURL)
+	if cfg.PeerURL != "" {
+		u, perr := url.Parse(cfg.PeerURL)
+		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			writeJSON(w, 422, errBody(11020, "invalid peer_url",
+				"peer_url 必须是 http(s)://host[:port] 形式"))
+			return
+		}
 	}
 	globalHAState.mu.Lock()
 	globalHAState.PeerURL = cfg.PeerURL

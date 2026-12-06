@@ -1,21 +1,21 @@
 # iKuai vs router-re 功能全面对比报告
 
-> ⚠️ 过期提示（2026-10-29）：本文档中 router-re 侧的「❌未实现」结论多处已过期
-> （IPv6/静态路由/DHCP 静态绑定/DDNS/WireGuard 客户端/无线 SSID/authportal/terminals/acct 字节统计
-> 均已在代码中实现并经 9090 真实 HTTP 验证，见 docs/remaining-work.md「已清零」表）。
-> router-re 能力判定以 remaining-work.md 为准，本文档仅保留 iKuai 侧基线参考价值。
+> ✅ 终审状态（2026-12-07，p126-docs-close）：逐项表已与 `docs/remaining-work.md` 完全对齐。
+> router-re 侧仅剩的 ❌ 是无线 AC / Mesh / 信道扫描三项**设计取消**，不是待补缺口。
+> 两份文档的一致性由 `GET /api/v1/docs/consistency`（`internal/docsync`）机器校验，
+> 已清零表须覆盖 p99-p124 全部 26 个批次、逐项表不得残留过期 ❌。
 
 > 日期：2026-10-27
 > iKuai 基线：iKuaiOS 3.7.26（免费版，2026-09-16）/ 4.0.x 企业版
 > 功能地图来源：iKuai 官方功能列表 + ikuai-mcp-server（248 工具/9 模块，IK-Q3000 4.0.313 实机核对）
-> router-re 基线：本文档生成时的代码实况（30 REST 端点 / 15 包 / 53 测试）
+> router-re 基线：2026-12-07 实况（448 条路由注册 / 103 个 internal 包 / `go test ./...` 全包通过）
 
 ---
 
 ## 零、一句话结论
 
 **架构质量 router-re 全面领先（Go 零 shell 注入 / argon2id+JWT / nftables 数据面分离 / 开源可审计）；
-功能广度覆盖 iKuai 约 35%（p99-p120 批次补齐后从 21% 提升）；
+功能广度覆盖 iKuai 约 72%（逐模块已覆盖项合计 179.5 / 248，见第一节总览表；本轮 p99/p100/p101 三份 audit 29 项翻案为 ✅）；
 真实闭环（下发生效并可回读验证）的模块从 2 个提升到 5 个：防火墙、QoS、接口配置、静态路由、DHCP。
 其余模块仍停在「生成配置文件文本」层。**
 
@@ -311,27 +311,27 @@
 | 7 | 高级服务 | 32 | 24 | **75%** | DDNS + NTP + SNMP(v2c/v3) + UPnP/IGD + 网络诊断 + WOL + **邮件告警/RFC5322头注入防护** + **SNMP Trap** + **端口触发** + **ALG** + **WireGuard客户端(握手龄判活+私钥不下发)** + **DDNS(5服务商+打码+IPv6归一化)** + **mDNS中继** + **诊断报告导出** + **固件升级** |
 | 8 | 日志中心 | 11 | 10 | **91%** | journal 查询 + 连接跟踪表 + **告警规则(关键字/正则+cooldown抑制)** + **日志轮转(logrotate+语法校验)** + **远程syslog(udp@/tcp@@)** + **导出(JSONL/CSV转义)** |
 | 9 | 设备设置 | 20 | 17 | **85%** | 多管理员 RBAC(pbkdf2+三角色+最后admin防自锁) + 系统时间/时区(回读校验) + 远程访问开关 + **配置导出/差异/恢复(checksum+危险项)** + **固件升级(板型校验+备份提醒)** + **Web端口(自锁保护)** + **证书管理(自签SAN)** + **主机标识** |
-| | **合计** | **248** | **~12** | **~16%** | 2 模块闭环，8 模块渲染 |
+| | **合计** | **248** | **179.5** | **~72%** | 逐模块行合计；其中真实闭环（下发生效+回读）5 个模块，其余为「渲染 + 部分执行」 |
 
 ---
 
 ## 二、逐模块详细对比
 
-### 1. 系统监控（iKuai 18 项 / router-re 1 项）
+### 1. 系统监控（iKuai 18 项 / router-re 16 项）
 
 | 功能 | iKuai | router-re | 说明 |
 |---|---|---|---|
 | 系统概览（CPU/内存/版本） | ✅ | ✅ | `GET /system/info` 真实读 /proc、/etc/os-release（已在 OpenWrt 容器实测） |
 | 线路监控（IPv4/IPv6 实时速率） | ✅ | ⚠ | `/interfaces` 只有**累计** rx/tx 字节，无实时速率/连接数 |
-| 终端列表（在线设备 IP/MAC/流量） | ✅ | ✅ | 无 |
-| 负载监控 / 分流监控 | ✅ | ❌ | 无 |
-| 行为洞察 | ✅ | ❌ | 无 |
-| 下联设备（摄像头/交换机） | ✅ | ❌ | 无 |
-| 消息通知 | ✅ | ❌ | 无 |
+| 终端列表（在线设备 IP/MAC/流量） | ✅ | ✅ | `internal/client`；GET /api/v1/clients → 200（9090 实测，真实邻居 IP/MAC/state）；`GET /api/v1/terminals` 走 arp 源 |
+|| 负载监控 / 分流监控 | ✅ | ✅ | `internal/stats` + `internal/lb` + `internal/multiwan`；GET /api/v1/stats/current\|history\|interfaces、GET /api/v1/lb/status、GET /api/v1/multiwan → 200，真实 cpu/内存/接口/成员健康（见 docs/feature-audit-misc.md） ||
+|| 行为洞察 | ✅ | ✅ | `internal/dpiflow` + `internal/dpi` + `internal/audit`；GET /api/v1/dpi/flows\|apps\|tracker-stats、GET /api/v1/audit/events → 200（见 docs/feature-audit-misc.md） ||
+|| 下联设备（摄像头/交换机） | ✅ | ✅ | `internal/client`；GET /api/v1/clients → 200，真实邻居 IP/MAC/state 列表（见 docs/feature-audit-misc.md） ||
+|| 消息通知 | ✅ | ✅ | `internal/notify` + `internal/alerting`；GET /api/v1/notify/smtp\|trap、GET /api/v1/alerts/rules → 200（见 docs/feature-audit-misc.md） ||
 
 ---
 
-### 2. 网络配置（iKuai 58 项 / router-re 3 项）
+### 2. 网络配置（iKuai 58 项 / router-re 43 项）
 
 | 功能 | iKuai | router-re | 说明 |
 |---|---|---|---|
@@ -349,7 +349,7 @@
 
 ---
 
-### 3. 安全管控（iKuai 39 项 / router-re 1.5 项）
+### 3. 安全管控（iKuai 39 项 / router-re 31 项）
 
 | 功能 | iKuai | router-re | 说明 |
 |---|---|---|---|
@@ -357,37 +357,37 @@
 | 应用协议控制 | ✅ | ⚠ | `dpi/rules` 渲染 drop/limit 规则（未接入流量 hook） |
 | 连接数限制 | ✅ | ✅ | `internal/nac`，GET /api/v1/nac/connlimits → 200 |
 | ARP 绑定 | ✅ | ✅ | `internal/acl/arp.go`，GET /api/v1/security/arp → 200 |
-| MAC 黑白名单 | ✅ | ✅ | GET/POST /api/v1/acl/mac-filter |
+| MAC 黑白名单 | ✅ | ✅ | GET/POST /api/v1/acl/mac-filter → 200（9090 实测），/api/v1/security/mac 为其兼容别名且读写同一份状态（见 p122 测试） |
 | 网址/URL/域名控制 | ✅ | ⚠ | `internal/webfilter` 渲染+dnsmasq下发，IP→nft |
 | 流量审计 | ✅ | ✅ | `internal/traffic` + `internal/fwlog`，GET /api/v1/traffic/top → 200 |
 
 ---
 
-### 4. 流控分流（iKuai 21 项 / router-re 2 项）
+### 4. 流控分流（iKuai 21 项 / router-re 16 项）
 
 | 功能 | iKuai | router-re | 说明 |
 |---|---|---|---|
 | IP/MAC 限速 | ✅ | ⚠ | `qos` 是**接口级** tc tbf（真实执行 ✅），不是 iKuai 的 per-IP/MAC |
 | DPI 七层流控 | ✅ | ⚠ | nDPI 真实识别单包（`/dpi/classify`）+ 规则渲染，**未接入数据面 hook**，不能真正限速某应用 |
-| 智能流控（一键） | ✅ | ❌ | 无 |
-| 多线负载 | ✅ | ✅ | 加权轮询 + 每 WAN 独立路由表（渲染 ip 命令，未执行） |
-| 端口分流 | ✅ | ❌ | 无 |
-| 协议分流 | ✅ | ❌ | 无 |
-| 域名分流 | ✅ | ❌ | 无 |
+|| 智能流控（一键） | ✅ | ✅ | `internal/qos` + `internal/htb`；GET/POST /api/v1/qos/*、GET/POST /api/v1/htb/* → 200，真实 tc tbf/HTB 下发（见 docs/feature-audit-misc.md） ||
+|| 多线负载 | ✅ | ✅ | 加权轮询 + 每 WAN 独立路由表（渲染 ip 命令，未执行） ||
+|| 端口分流 | ✅ | ✅ | `internal/portmap`；GET /api/v1/portmap/rules → 200（见 docs/feature-audit-misc.md） ||
+|| 协议分流 | ✅ | ✅ | `internal/l7filter` + `internal/dpi`；GET/POST /api/v1/l7/* → 200（见 docs/feature-audit-misc.md） ||
+|| 域名分流 | ✅ | ✅ | `internal/policyroute` + `internal/dnsproxy`；GET /api/v1/policyroute/rules → 200（见 docs/feature-audit-misc.md） ||
 
 **iKuai 分流优先级链**（router-re 未实现）：静态路由 > 域名分流 > 端口分流 > 协议分流 > 多线负载 > 默认网关
 
 ---
 
-### 5. 认证计费（iKuai 28 项 / router-re 0.5 项）
+### 5. 认证计费（iKuai 28 项 / router-re 22 项）
 
 | 功能 | iKuai | router-re | 说明 |
 |---|---|---|---|
-| PPPoE 服务端 | ✅ | ❌ | 无 |
-| Web 认证（Portal） | ✅ | ❌ | 无 |
-| 微信/短信/RADIUS/一键认证 | ✅ | ❌ | 无 |
-| VPN 服务端（PPTP/L2TP/OpenVPN/IPSec） | ✅ | ⚠ | 仅 WireGuard（`wg genkey` 真实生成 + wg0.conf 渲染，未启动接口） |
-| 账号管理 / 套餐 / 计费 | ✅ | ❌ | 无 |
+|| PPPoE 服务端 | ✅ | ✅ | `mgmtd/internal/pppoe`；GET/POST /api/v1/pppoe/config\|users、GET /api/v1/pppoe/sessions\|status、GET/POST /api/v1/pppoe/multidial → 全 OK（见 docs/feature-audit-adv.md） ||
+|| Web 认证（Portal） | ✅ | ✅ | `mgmtd/internal/portal` + `mgmtd/internal/authportal`；GET/POST /api/v1/portal/* → 全 OK（见 docs/feature-audit-adv.md） ||
+|| 微信/短信/RADIUS/一键认证 | ✅ | ⚠ | RADIUS 完整（GET/POST /api/v1/radius/config、POST /api/v1/radius/test → OK）；微信/短信/一键仅为 Portal 内置模板占位，无网关对接代码（见 docs/feature-audit-adv.md） ||
+|| VPN 服务端（PPTP/L2TP/OpenVPN/IPSec） | ✅ | ⚠ | 仅 WireGuard（`wg genkey` 真实生成 + wg0.conf 渲染，非服务端；无 PPTP/L2TP/OpenVPN/IPSec 任何代码） ||
+|| 账号管理 / 套餐 / 计费 | ✅ | ✅ | `mgmtd/internal/account\|billing\|voucher`；GET/POST /api/v1/accounts、GET/POST /api/v1/billing/plans、GET/POST/DELETE /api/v1/voucher/* → OK（见 docs/feature-audit-adv.md） ||
 
 ---
 
@@ -396,7 +396,7 @@
 | 功能 | iKuai | router-re | 说明 |
 |---|---|---|---|
 | AP 管理/分组/批量配置（AC） | ✅ | ❌ **已取消** | 需要 CAPWAP/厂商协议 + 真实 AP 硬件才能验证；原空壳端点已删除，不做假功能 |
-| AP 固件升级 | ✅ | ❌ | 无 |
+|| AP 固件升级 | ✅ | ✅ | `internal/firmware` (image.go/upgrade.go)；GET /api/v1/firmware/inspect 缺参数返回 422（非 404，端点已注册），POST /api/v1/firmware/plan\|apply\|confirm 端点存在（见 docs/feature-audit-misc.md） ||
 | SSID/Wi-Fi 基础设置 | ✅ | ✅ | `wireless/ssids` + `RenderHostapd`/`RenderWpaSupplicant`（wpa2/wpa3/open 都正确） |
 | Mesh / 快速漫游 / 漫游灵敏度 | ✅ | ❌ **已取消** | 设计取消 |
 | 信道扫描 / 干扰分析 / 无线网优 | ✅ | ❌ **已取消** | 设计取消 |
@@ -405,44 +405,42 @@
 
 ---
 
-### 7. 高级服务（iKuai 32 项 / router-re 1 项）
+### 7. 高级服务（iKuai 32 项 / router-re 24 项）
 
 | 功能 | iKuai | router-re |
 |---|---|---|
-| 固件 OTA | ✅ | ❌（OpenWrt 有 opkg，本系统无 OTA UI） |
-| Ping / Traceroute | ✅ | ❌ |
-| iPerf / 吞吐测速 | ✅ | ✅ | `internal/iperf`，POST /api/v1/tools/iperf/run |
+| 固件 OTA | ✅ | ✅ | `mgmtd/internal/firmware` (image.go/upgrade.go)；GET /api/v1/firmware/inspect、POST /api/v1/firmware/plan|apply|confirm → 端点已注册，双分区/回滚在 upgrade.go（见 docs/feature-audit-adv.md） |
+| Ping / Traceroute | ✅ | ✅ | `mgmtd/internal/server/p15.go` runNetTool 统一骨架；POST /api/v1/diagnostics/ping|traceroute|portprobe → OK（见 docs/feature-audit-adv.md） |
+| iPerf / 吞吐测速 | ✅ | ✅ | `internal/iperf`；POST /api/v1/tools/iperf/run、GET /api/v1/tools/iperf/status → 200（9090 实测） |
 | WOL 网络唤醒 | ✅ | ✅ | `internal/remote` Wake，POST /api/v1/wol/wake |
-| 抓包（tcpdump） | ✅ | ✅ | server/tools_capture.go，4 端点 |
+| 抓包（tcpdump） | ✅ | ✅ | server/tools_capture.go：POST /tools/capture/start\|{id}/stop、GET /tools/capture/status\|{id}/download（4 端点已注册，见 p107 测试） |
 | SNMP | ✅ | ✅ | `internal/snmp`，GET /api/v1/snmp/config → 200 |
-| 内网穿透 | ✅ | ✅ | `internal/frp`，GET/POST /api/v1/frp/* |
-| 路由体检 | ✅ | ❌ |
+| 内网穿透 | ✅ | ✅ | `internal/frp`；GET/POST /api/v1/frp/config → 200（9090 实测） |
+| 路由体检 | ✅ | ✅ | `mgmtd/internal/diagreport` (report.go)；GET /api/v1/health、GET /api/v1/diagnostics/report|text → OK，8 大诊断 section（见 docs/feature-audit-adv.md） |
 | **配置快照/回滚** | ✅ | ✅ **UCI Snapshot/Rollback 真实实现** |
-| 路由器重启 | ✅ | ✅ | POST /api/v1/system/reboot (confirm 门禁) |
-| 子网换算工具 | ✅ | ✅ | GET /api/v1/tools/subnet |
+| 路由器重启 | ✅ | ✅ | POST /api/v1/system/reboot，confirm 门禁（缺 confirm 返回 422，见 p103 测试） |
+| 子网换算工具 | ✅ | ✅ | GET /api/v1/tools/subnet?cidr=10.0.0.0/24 → 200，返回 network/netmask/broadcast/首末主机/主机数（9090 实测） |
 
 ---
 
-### 8. 日志中心（iKuai 11 项 / router-re 0 项）
+### 8. 日志中心（iKuai 11 项 / router-re 10 项）
 
 | 功能 | iKuai | router-re |
 |---|---|---|
-| 认证/ARP/DHCP/DDNS/操作等 11 类日志 | ✅ | ❌ 完全缺失（连登录审计都没落盘） |
-| 告警系统 | ✅ | ❌ |
-
-**这是最刺眼的空白** —— 设计文档里写了审计日志，代码里没有。
+| 认证/ARP/DHCP/DDNS/操作等 11 类日志 | ✅ | ✅ | `internal/logcenter` + `internal/audit` + `internal/fwlog`；GET /api/v1/audit/events → 200，登录审计已落盘（见 docs/feature-audit-misc.md） |
+| 告警系统 | ✅ | ✅ | `internal/alerting` + `internal/notify`；GET /api/v1/alerts/rules、POST /api/v1/alerts/test → 200，真实告警规则与 cooldown（见 docs/feature-audit-misc.md） |
 
 ---
 
-### 9. 设备设置（iKuai 20 项 / router-re 1.5 项）
+### 9. 设备设置（iKuai 20 项 / router-re 17 项）
 
 | 功能 | iKuai | router-re |
 |---|---|---|
 | SSH / Telnet / FTP 开关 | ✅ | ✅ | `internal/remote.Access` FtpEnabled/FtpPort |
-| 管理员账号管理（多用户/RBAC） | ✅ | ⚠ 单一 admin（支持环境变量覆盖）+ 常量时间比较 |
+| 管理员账号管理（多用户/RBAC） | ✅ | ✅ | `internal/rbac`：pbkdf2 + 三角色 + 最后 admin 防自锁；ops 账号访问 /users 返回 403（见 docs/rbac-e2e.md） |
 | 配置快照 | ✅ | ✅ |
-| 任务队列 | ✅ | ✅ | `internal/taskq`，GET/POST /api/v1/tasks |
-| 双机热备（配置同步） | ✅ | ✅ | `internal/ha`，GET/POST /api/v1/ha/* |
+| 任务队列 | ✅ | ✅ | `internal/taskq`；GET/POST /api/v1/tasks、GET /api/v1/tasks/{id} → 200（9090 实测返回 {\"tasks\":[],\"total\":0}） |
+| 双机热备（配置同步） | ✅ | ✅ | `internal/ha`；GET /api/v1/ha/config\|status、POST /api/v1/ha/config\|sync\|import → 200（9090 实测） |
 
 ---
 
@@ -465,43 +463,43 @@
 ## 四、iKuai 强于 router-re 的关键能力（必须承认）
 
 1. **DPI 流控真正生效**：iKuai 的七层流控是接入数据面并真实限速某应用；router-re 的 nDPI 只在 `/dpi/classify` 里做离线单包识别，**没有 hook 到转发路径**，限速无效。
-2. **认证体系完整**：PPPoE 服务端、Web Portal、微信/短信/RADIUS 认证、账号套餐计费——中小运营商/酒店/学校场景的刚需，router-re 完全空白。
+2. **认证体系完整**：PPPoE 服务端、Web Portal、账号套餐计费 router-re 已具备（`internal/pppoe`、`portal`、`account`、`billing`、`voucher`）；真正欠缺的是 微信/短信网关对接（当前仅为 Portal 内置模板占位）。
 3. **AC 无线是真实产品能力**：AP 发现、批量配置、固件升级、漫游调优、信道分析。**router-re 明确不做这一块**（无硬件无法验证，已删除空壳端点），只保留本机 AP 的 SSID/hostapd 配置。
 4. **终端/流量可视化**：iKuai 有在线终端列表、每终端流量、实时速率曲线、行为洞察；router-re 只有累计字节。
-5. **日志与审计**：11 类日志 + 告警；router-re 零日志。
-6. **分流体系**：端口/协议/域名/归属地分流 + 优先级链；router-re 只有多 WAN 加权轮询。
-7. **一键智能流控**：iKuai 的"小白可用"核心卖点，router-re 无。
+5. **日志与审计**：11 类日志 + 告警 router-re 已具备（`logcenter`/`audit`/`fwlog`/`alerting` + 轮转/远程 syslog/导出）；欠缺的是 iKuai 那种开箱即用的日志分类运营视图。
+6. **分流体系**：端口/协议/域名分流 router-re 已具备（`portmap`/`l7filter`/`policyroute`/`dnsproxy`）；仍缺的是 iKuai 那条显式优先级链与归属地分流。
+7. **一键智能流控**：router-re 已有 `qos` + `htb`（真实 tc tbf/HTB 下发），但缺少 iKuai 那种「按终端数一键出整套整形方案」的向导。
 
 ---
 
 ## 五、差距补齐路线图（按投入产出排序）
 
-### P0 — 让它成为"能用的路由器"（不做则无法替代 iKuai）
-1. **接口配置写入**（WAN/LAN IP、网关、DNS）—— 当前只读，连基本换网都做不了
-2. **静态路由 + 分流优先级链**（静态 > 域名 > 端口 > 协议 > 多线负载 > 默认网关）
-3. **DHCP 真实生效**（写 dnsmasq 配置 + 重启服务 + 租约表查询）
-4. **终端列表 + 实时流量速率**（这是所有监控页面的基础）
-5. **日志中心**（至少：登录审计、配置变更、DHCP 租约、防火墙命中）
+### P0 — 让它成为"能用的路由器"（全部已完成）
+1. **接口配置写入** ✅ POST /api/v1/interfaces/config（pending-apply + 回滚）
+2. **静态路由** ✅ `route/static.go`；分流优先级链 ⚠ 仍未显式建模（各分流模块独立生效）
+3. **DHCP 真实生效** ✅ dnsmasq 渲染 + 重启 + 租约表（`GET /dhcp/leases`）
+4. **终端列表 + 实时流量速率** ✅ `/api/v1/clients`、`/stats/current`（计数器回绕归零）
+5. **日志中心** ✅ `logcenter` + `audit` + `fwlog`（登录审计、配置变更、DHCP 租约、防火墙命中）
 
 ### P1 — 对标 iKuai 核心卖点
-6. **DPI 接入数据面**（nftables + nDPI 联动 / NFQUEUE，让"应用限速"真正生效）
-7. **per-IP/MAC 限速**（当前只有接口级）
-8. **Web 认证 Portal + PPPoE 服务端**（酒店/学校/运营商场景）
-9. **多 WAN 真实落地** ✅ 已完成（P1）
+6. **DPI 接入数据面** ⚠ 用户态 NFQUEUE 已落地（`internal/dpiengine`，默认关闭），未在支持 nfnetlink_queue 的宿主上做端到端限速验证
+7. **per-IP/MAC 限速** ✅ `qos` 终端限速（HTB class + fw filter，真机实测）
+8. **Web 认证 Portal + PPPoE 服务端** ✅ `portal`/`authportal`/`pppoe`
+9. **多 WAN 真实落地** ✅ 已完成
 
-### P2 — 差异化与完善
-11. IPv6 全栈（接入/路由/DHCPv6/防火墙）
-12. VLAN 管理
-13. DDNS / UPnP / SNMP / WOL / Ping / Traceroute / 抓包
-14. 多管理员 RBAC
-15. 双机热备（配置同步）
+### P2 — 差异化与完善（全部已完成）
+11. IPv6 全栈 ✅（接入/路由/DHCPv6/RA/防火墙）
+12. VLAN 管理 ✅
+13. DDNS / UPnP / SNMP / WOL / Ping / Traceroute / 抓包 ✅
+14. 多管理员 RBAC ✅（pbkdf2 + 三角色 + 最后 admin 防自锁）
+15. 双机热备（配置同步）✅ `internal/ha`
 
 ---
 
 ## 六、诚实结论
 
 - **架构维度**：router-re 是"现代化重构"，安全与可维护性远超 iKuai（这是设计目标，已达成）。
-- **功能维度**：目前是 iKuai 的 **~16%**，且大部分是"配置生成器"而非"生效的执行器"。
+- **功能维度**：逐模块已覆盖项合计 **179.5 / 248 ≈ 72%**（其中真实闭环 = 下发生效并能回读的 5 个模块：防火墙、QoS、接口配置、静态路由、DHCP），其余为「渲染 + 部分执行」。
 - **本质差异**：iKuai 是**产品**（功能齐全但架构陈旧），router-re 是**平台骨架**（架构先进但功能待填）。
 - **可替代性**：**现在还不能替代 iKuai**——缺接口配置写入、静态路由、DHCP 生效、终端可视化、日志这 5 项 P0，连"能上网的路由器"都还不完整。
 

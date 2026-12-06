@@ -372,7 +372,10 @@ def route_dup_check() -> list[str]:
         text = p.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    pats = re.findall(r'"((?:GET|POST|PUT|DELETE|PATCH) /api/v1/[^"]+)"', text)
+    pats = []
+    for line in text.splitlines():
+        code = line.split("//", 1)[0]  # 注释里引用路由名不算注册（p122 曾因此误报）
+        pats.extend(re.findall(r'"((?:GET|POST|PUT|DELETE|PATCH) /api/v1/[^"]+)"', code))
     seen, dups = set(), []
     for pat in pats:
         if pat in seen and pat not in dups:

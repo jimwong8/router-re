@@ -1,43 +1,230 @@
 # Field Contract Report
 
-PASS: 126
-FAIL: 36
+前后端字段契约全量扫描（p121-bidi-sync）。
 
-## Missing fields (frontend reads, backend may not return)
+PASS: 530
+FAIL: 212
+缺失: 212
 
-- /api/v1/vpn/client: `peers`
-- /api/v1/vpn/client: `peer_count`
-- /api/v1/vpn/client: `live_error`
-- /api/v1/vpn/client: `has_config`
-- /api/v1/cert: `days_left`
-- /api/v1/cert: `warning`
-- /api/v1/cert: `valid`
-- /api/v1/conntrack/terminals: `items`
-- /api/v1/system/services: `items`
-- /api/v1/ips/rules: `fail`
-- /api/v1/ips/rules: `hits`
-- /api/v1/ips/test: `hits`
-- /api/v1/interfaces: `hostname`
-- /api/v1/interfaces: `os_version`
-- /api/v1/interfaces: `mem_total_kb`
-- /api/v1/interfaces: `cpu_model`
-- /api/v1/interfaces: `mem_avail_kb`
-- /api/v1/interfaces: `cpu_cores`
-- /api/v1/system/services/action: `active_after`
-- /api/v1/system/services/action: `items`
-- /api/v1/system/services/action: `processes`
-- /api/v1/system/processes: `items`
-- /api/v1/system/processes: `processes`
-- /api/v1/system/info: `hostname`
-- /api/v1/system/info: `os_version`
-- /api/v1/system/info: `mem_total_kb`
-- /api/v1/system/info: `cpu_model`
-- /api/v1/system/info: `mem_avail_kb`
-- /api/v1/system/info: `cpu_cores`
-- /api/v1/online: `byte_counting`
-- /api/v1/online: `conntrack_entries`
-- /api/v1/online: `byte_counting_note`
-- /api/v1/online/kick: `byte_counting_note`
-- /api/v1/conntrack/acct: `byte_counting_note`
-- /api/v1/firmware/plan: `steps`
-- /api/v1/firmware/plan: `risks`
+## 缺失字段（前端读取，但对应后端 handler 的 writeJSON 未返回）
+
+| # | 端点 | 字段 | 前端位置 |
+|---|---|---|---|
+| 1 | GET /api/v1/technitium | `enabled` | web/src/views/Technitium.vue:249 |
+| 2 | POST /api/v1/vpn/client | `detail` | web/src/views/VpnClient.vue:241 |
+| 3 | GET /api/v1/dpi/engine/status | `max_queue_len` | web/src/views/Dpi.vue:410 |
+| 4 | GET /api/v1/dpi/engine/status | `queue_num` | web/src/views/Dpi.vue:410 |
+| 5 | POST /api/v1/qos/limits | `commands` | web/src/views/Qos.vue:445 |
+| 6 | GET /api/v1/htb/smart-plan | `members` | web/src/views/Qos.vue:466 |
+| 7 | GET /api/v1/htb/smart-plan | `plan` | web/src/views/Qos.vue:466 |
+| 8 | GET /api/v1/htb/config | `ceil_mbit` | web/src/views/Qos.vue:541 |
+| 9 | GET /api/v1/htb/config | `classes` | web/src/views/Qos.vue:541 |
+| 10 | GET /api/v1/htb/config | `default_class` | web/src/views/Qos.vue:541 |
+| 11 | GET /api/v1/htb/config | `enabled` | web/src/views/Qos.vue:541 |
+| 12 | GET /api/v1/htb/config | `iface` | web/src/views/Qos.vue:541 |
+| 13 | GET /api/v1/htb/config | `match_dst_ips` | web/src/views/Qos.vue:541 |
+| 14 | GET /api/v1/htb/config | `match_dst_ips_str` | web/src/views/Qos.vue:541 |
+| 15 | GET /api/v1/htb/config | `match_ports` | web/src/views/Qos.vue:541 |
+| 16 | GET /api/v1/htb/config | `match_ports_str` | web/src/views/Qos.vue:541 |
+| 17 | GET /api/v1/htb/config | `name` | web/src/views/Qos.vue:541 |
+| 18 | GET /api/v1/htb/config | `priority` | web/src/views/Qos.vue:541 |
+| 19 | GET /api/v1/htb/config | `rate_mbit` | web/src/views/Qos.vue:541 |
+| 20 | GET /api/v1/htb/config | `root_rate_mbit` | web/src/views/Qos.vue:541 |
+| 21 | GET /api/v1/dhcp/server | `dns` | web/src/views/Dhcp.vue:411 |
+| 22 | GET /api/v1/dhcp/server | `domain` | web/src/views/Dhcp.vue:411 |
+| 23 | GET /api/v1/dhcp/server | `enabled` | web/src/views/Dhcp.vue:411 |
+| 24 | GET /api/v1/dhcp/server | `gateway` | web/src/views/Dhcp.vue:411 |
+| 25 | GET /api/v1/dhcp/server | `interface` | web/src/views/Dhcp.vue:411 |
+| 26 | GET /api/v1/dhcp/server | `lease_time` | web/src/views/Dhcp.vue:411 |
+| 27 | GET /api/v1/dhcp/server | `netmask` | web/src/views/Dhcp.vue:411 |
+| 28 | GET /api/v1/dhcp/server | `options` | web/src/views/Dhcp.vue:411 |
+| 29 | GET /api/v1/dhcp/server | `range_end` | web/src/views/Dhcp.vue:411 |
+| 30 | GET /api/v1/dhcp/server | `range_start` | web/src/views/Dhcp.vue:411 |
+| 31 | GET /api/v1/dhcp/server | `static_leases` | web/src/views/Dhcp.vue:411 |
+| 32 | GET /api/v1/dhcp/v6 | `enable_ra` | web/src/views/Dhcp.vue:459 |
+| 33 | GET /api/v1/dhcp/v6 | `v6_prefix_len` | web/src/views/Dhcp.vue:459 |
+| 34 | GET /api/v1/dhcp/v6 | `v6_range_end` | web/src/views/Dhcp.vue:459 |
+| 35 | GET /api/v1/dhcp/v6 | `v6_range_start` | web/src/views/Dhcp.vue:459 |
+| 36 | GET /api/v1/dhcp/pool-usage | `lease_source` | web/src/views/Dhcp.vue:531 |
+| 37 | GET /api/v1/dhcp/pool-usage | `note` | web/src/views/Dhcp.vue:531 |
+| 38 | GET /api/v1/dhcp/pool-usage | `pools` | web/src/views/Dhcp.vue:531 |
+| 39 | POST /api/v1/dhcp/leases/reclaim | `note` | web/src/views/Dhcp.vue:636 |
+| 40 | POST /api/v1/docker/compose/action | `output` | web/src/views/Docker.vue:599 |
+| 41 | POST /api/v1/docker/containers/create | `output` | web/src/views/Docker.vue:685 |
+| 42 | POST /api/v1/docker/volumes | `output` | web/src/views/Docker.vue:709 |
+| 43 | GET /api/v1/logs/by-category | `entries` | web/src/views/LogCategories.vue:90 |
+| 44 | GET /api/v1/logs/by-category | `note` | web/src/views/LogCategories.vue:90 |
+| 45 | GET /api/v1/logs/by-category | `source` | web/src/views/LogCategories.vue:90 |
+| 46 | GET /api/v1/linkcheck/targets | `states` | web/src/views/LinkCheck.vue:152 |
+| 47 | GET /api/v1/linkcheck/targets | `targets` | web/src/views/LinkCheck.vue:152 |
+| 48 | GET /api/v1/linkcheck/status | `down` | web/src/views/LinkCheck.vue:156 |
+| 49 | GET /api/v1/linkcheck/status | `states` | web/src/views/LinkCheck.vue:156 |
+| 50 | GET /api/v1/linkcheck/status | `up` | web/src/views/LinkCheck.vue:156 |
+| 51 | POST /api/v1/linkcheck/targets | `targets` | web/src/views/LinkCheck.vue:207 |
+| 52 | POST /api/v1/linkcheck/probe | `ok` | web/src/views/LinkCheck.vue:221 |
+| 53 | POST /api/v1/linkcheck/probe | `reason` | web/src/views/LinkCheck.vue:221 |
+| 54 | POST /api/v1/linkcheck/probe | `state` | web/src/views/LinkCheck.vue:221 |
+| 55 | POST /api/v1/radius/config | `servers` | web/src/views/Radius.vue:97 |
+| 56 | POST /api/v1/voucher/redeem | `detail` | web/src/views/Voucher.vue:209 |
+| 57 | GET /api/v1/vpn/easytier/config | `listeners` | web/src/views/VpnServers.vue:541 |
+| 58 | GET /api/v1/vpn/easytier/config | `peers` | web/src/views/VpnServers.vue:541 |
+| 59 | GET /api/v1/vpn/easytier/config | `proxy_networks` | web/src/views/VpnServers.vue:541 |
+| 60 | GET /api/v1/vpn/openvpn/status | `clients` | web/src/views/VpnServers.vue:635 |
+| 61 | GET /api/v1/vpn/tailscale/config | `advertise_routes` | web/src/views/VpnServers.vue:719 |
+| 62 | POST /api/v1/vpn/tailscale/preview | `config` | web/src/views/VpnServers.vue:794 |
+| 63 | POST /api/v1/vpn/tailscale/preview | `psk_set` | web/src/views/VpnServers.vue:794 |
+| 64 | GET /api/v1/ips/rules | `stats` | web/src/views/Ips.vue:164 |
+| 65 | POST /api/v1/ips/rules | `detail` | web/src/views/Ips.vue:207 |
+| 66 | POST /api/v1/ips/rules | `detail` | web/src/views/Ips.vue:224 |
+| 67 | POST /api/v1/upnp/config | `miniupnpd` | web/src/views/Upnp.vue:186 |
+| 68 | GET /api/v1/system/services | `available` | web/src/views/Services.vue:227 |
+| 69 | GET /api/v1/system/services | `has_more` | web/src/views/Services.vue:227 |
+| 70 | GET /api/v1/system/services | `hint` | web/src/views/Services.vue:227 |
+| 71 | GET /api/v1/system/services | `items` | web/src/views/Services.vue:227 |
+| 72 | GET /api/v1/system/services | `reason` | web/src/views/Services.vue:227 |
+| 73 | GET /api/v1/system/services | `services` | web/src/views/Services.vue:227 |
+| 74 | GET /api/v1/system/services | `total` | web/src/views/Services.vue:227 |
+| 75 | GET /api/v1/system/services | `units` | web/src/views/Services.vue:227 |
+| 76 | GET /api/v1/system/processes | `items` | web/src/views/Services.vue:281 |
+| 77 | GET /api/v1/system/processes | `processes` | web/src/views/Services.vue:281 |
+| 78 | GET /api/v1/system/processes | `top` | web/src/views/Services.vue:281 |
+| 79 | GET /api/v1/system/processes | `total` | web/src/views/Services.vue:281 |
+| 80 | GET /api/v1/services/status | `services` | web/src/views/Services.vue:335 |
+| 81 | GET /api/v1/system/info | `cpu_cores` | web/src/views/Dashboard.vue:253 |
+| 82 | GET /api/v1/system/info | `cpu_model` | web/src/views/Dashboard.vue:253 |
+| 83 | GET /api/v1/system/info | `hostname` | web/src/views/Dashboard.vue:253 |
+| 84 | GET /api/v1/system/info | `mem_avail_kb` | web/src/views/Dashboard.vue:253 |
+| 85 | GET /api/v1/system/info | `mem_total_kb` | web/src/views/Dashboard.vue:253 |
+| 86 | GET /api/v1/system/info | `os_version` | web/src/views/Dashboard.vue:253 |
+| 87 | GET /api/v1/stats/current | `conntrack_count` | web/src/views/Dashboard.vue:273 |
+| 88 | GET /api/v1/stats/current | `cpu_percent` | web/src/views/Dashboard.vue:273 |
+| 89 | GET /api/v1/stats/current | `load1` | web/src/views/Dashboard.vue:273 |
+| 90 | GET /api/v1/stats/current | `load15` | web/src/views/Dashboard.vue:273 |
+| 91 | GET /api/v1/stats/current | `load5` | web/src/views/Dashboard.vue:273 |
+| 92 | GET /api/v1/stats/current | `rx_bytes` | web/src/views/Dashboard.vue:273 |
+| 93 | GET /api/v1/stats/current | `tx_bytes` | web/src/views/Dashboard.vue:273 |
+| 94 | POST /api/v1/online/kick | `message` | web/src/views/OnlineUsers.vue:130 |
+| 95 | GET /api/v1/conntrack/acct | `byte_counting_note` | web/src/views/OnlineUsers.vue:146 |
+| 96 | GET /api/v1/conntrack/acct | `note` | web/src/views/OnlineUsers.vue:146 |
+| 97 | GET /api/v1/services/filesvc/* | `password` | web/src/views/FileServices.vue:152 |
+| 98 | GET /api/v1/iptv/config | `channels` | web/src/views/Iptv.vue:138 |
+| 99 | GET /api/v1/iptv/config | `config` | web/src/views/Iptv.vue:138 |
+| 100 | GET /api/v1/iptv/config | `idle_timeout_sec` | web/src/views/Iptv.vue:138 |
+| 101 | GET /api/v1/iptv/config | `listen` | web/src/views/Iptv.vue:138 |
+| 102 | GET /api/v1/iptv/status | `relays` | web/src/views/Iptv.vue:158 |
+| 103 | GET /api/v1/iptv/status | `total_clients` | web/src/views/Iptv.vue:158 |
+| 104 | POST /api/v1/diagnostics/ping | `result` | web/src/views/NetworkTools.vue:277 |
+| 105 | POST /api/v1/diagnostics/traceroute | `result` | web/src/views/NetworkTools.vue:302 |
+| 106 | POST /api/v1/diagnostics/portprobe | `result` | web/src/views/NetworkTools.vue:327 |
+| 107 | POST /api/v1/tools/iperf/run | `error` | web/src/views/NetworkTools.vue:449 |
+| 108 | GET /api/v1/snmp/config | `communities` | web/src/views/Snmp.vue:145 |
+| 109 | GET /api/v1/snmp/config | `contact` | web/src/views/Snmp.vue:145 |
+| 110 | GET /api/v1/snmp/config | `enabled` | web/src/views/Snmp.vue:145 |
+| 111 | GET /api/v1/snmp/config | `location` | web/src/views/Snmp.vue:145 |
+| 112 | GET /api/v1/snmp/config | `port` | web/src/views/Snmp.vue:145 |
+| 113 | GET /api/v1/snmp/config | `snmpd` | web/src/views/Snmp.vue:145 |
+| 114 | GET /api/v1/snmp/config | `trap_targets` | web/src/views/Snmp.vue:145 |
+| 115 | GET /api/v1/snmp/config | `v3_users` | web/src/views/Snmp.vue:145 |
+| 116 | POST /api/v1/snmp/query | `sysDescr` | web/src/views/Snmp.vue:194 |
+| 117 | GET /api/v1/pppoe/config | `applied` | web/src/views/Pppoe.vue:208 |
+| 118 | GET /api/v1/pppoe/config | `detail` | web/src/views/Pppoe.vue:208 |
+| 119 | POST /api/v1/pppoe/config | `options_text` | web/src/views/Pppoe.vue:224 |
+| 120 | POST /api/v1/pppoe/config | `secrets_text` | web/src/views/Pppoe.vue:224 |
+| 121 | GET /api/v1/security/ddos | `config` | web/src/views/SecurityPlus.vue:658 |
+| 122 | GET /api/v1/security/ddos | `source` | web/src/views/SecurityPlus.vue:658 |
+| 123 | GET /api/v1/policy/timeschedule | `count` | web/src/views/SecurityPlus.vue:750 |
+| 124 | GET /api/v1/policy/timeschedule | `now` | web/src/views/SecurityPlus.vue:750 |
+| 125 | GET /api/v1/policy/timeschedule | `rules` | web/src/views/SecurityPlus.vue:750 |
+| 126 | GET /api/v1/policy/timeschedule | `timezone` | web/src/views/SecurityPlus.vue:750 |
+| 127 | POST /api/v1/arp/bindings | `failed` | web/src/views/SecurityPlus.vue:1178 |
+| 128 | POST /api/v1/arp/bindings | `ok` | web/src/views/SecurityPlus.vue:1178 |
+| 129 | POST /api/v1/arp/bindings | `results` | web/src/views/SecurityPlus.vue:1178 |
+| 130 | GET /api/v1/firewall/log/analysis | `available` | web/src/views/SecurityPlus.vue:1365 |
+| 131 | GET /api/v1/firewall/log/analysis | `count` | web/src/views/SecurityPlus.vue:1365 |
+| 132 | GET /api/v1/firewall/log/analysis | `reason` | web/src/views/SecurityPlus.vue:1365 |
+| 133 | GET /api/v1/firewall/log/analysis | `suggestions` | web/src/views/SecurityPlus.vue:1365 |
+| 134 | GET /api/v1/firewall/log/analysis | `summary` | web/src/views/SecurityPlus.vue:1365 |
+| 135 | GET /api/v1/firewall/log/analysis | `suspicious` | web/src/views/SecurityPlus.vue:1365 |
+| 136 | GET /api/v1/firewall/log/analysis | `top_talkers` | web/src/views/SecurityPlus.vue:1365 |
+| 137 | GET /api/v1/firewall/log/suggestions | `applied` | web/src/views/SecurityPlus.vue:1387 |
+| 138 | GET /api/v1/firewall/log/suggestions | `available` | web/src/views/SecurityPlus.vue:1387 |
+| 139 | GET /api/v1/firewall/log/suggestions | `note` | web/src/views/SecurityPlus.vue:1387 |
+| 140 | GET /api/v1/firewall/log/suggestions | `reason` | web/src/views/SecurityPlus.vue:1387 |
+| 141 | GET /api/v1/firewall/log/suggestions | `suggestions` | web/src/views/SecurityPlus.vue:1387 |
+| 142 | GET /api/v1/bond | `miimon` | web/src/views/NetworkAdvanced.vue:268 |
+| 143 | GET /api/v1/bond | `mode` | web/src/views/NetworkAdvanced.vue:268 |
+| 144 | GET /api/v1/bond | `mtu` | web/src/views/NetworkAdvanced.vue:268 |
+| 145 | GET /api/v1/bond | `name` | web/src/views/NetworkAdvanced.vue:268 |
+| 146 | GET /api/v1/bond | `slaves` | web/src/views/NetworkAdvanced.vue:268 |
+| 147 | GET /api/v1/iface/tune | `mtu` | web/src/views/NetworkAdvanced.vue:332 |
+| 148 | GET /api/v1/iface/tune | `txqueuelen` | web/src/views/NetworkAdvanced.vue:332 |
+| 149 | GET /api/v1/route/bgp | `detail` | web/src/views/NetworkAdvanced.vue:502 |
+| 150 | POST /api/v1/route/bgp | `detail` | web/src/views/NetworkAdvanced.vue:532 |
+| 151 | GET /api/v1/route/ospf | `detail` | web/src/views/NetworkAdvanced.vue:567 |
+| 152 | POST /api/v1/route/ospf | `detail` | web/src/views/NetworkAdvanced.vue:591 |
+| 153 | GET /api/v1/mirror | `direction` | web/src/views/NetworkAdvanced.vue:623 |
+| 154 | GET /api/v1/mirror | `enabled` | web/src/views/NetworkAdvanced.vue:623 |
+| 155 | GET /api/v1/mirror | `source_iface` | web/src/views/NetworkAdvanced.vue:623 |
+| 156 | GET /api/v1/mirror | `target_iface` | web/src/views/NetworkAdvanced.vue:623 |
+| 157 | POST /api/v1/mirror | `cleanup` | web/src/views/NetworkAdvanced.vue:642 |
+| 158 | POST /api/v1/mirror | `cleanup` | web/src/views/NetworkAdvanced.vue:662 |
+| 159 | GET /api/v1/portal/templates | `builtin` | web/src/views/AuthPortal.vue:114 |
+| 160 | GET /api/v1/portal/templates | `current` | web/src/views/AuthPortal.vue:114 |
+| 161 | POST /api/v1/portal/template | `detail` | web/src/views/AuthPortal.vue:142 |
+| 162 | POST /api/v1/portal/template | `saved` | web/src/views/AuthPortal.vue:142 |
+| 163 | GET /api/v1/ddns/ip | `source` | web/src/views/Ddns.vue:303 |
+| 164 | POST /api/v1/vpn/wireguard/config | `text` | web/src/views/Vpn.vue:95 |
+| 165 | POST /api/v1/vpn/wireguard/config | `wg_config` | web/src/views/Vpn.vue:95 |
+| 166 | GET /api/v1/dns/config | `bogus_priv` | web/src/views/Dns.vue:233 |
+| 167 | GET /api/v1/dns/config | `cache_size` | web/src/views/Dns.vue:233 |
+| 168 | GET /api/v1/dns/config | `domain_needed` | web/src/views/Dns.vue:233 |
+| 169 | GET /api/v1/dns/config | `enabled` | web/src/views/Dns.vue:233 |
+| 170 | GET /api/v1/dns/config | `force_proxy` | web/src/views/Dns.vue:233 |
+| 171 | GET /api/v1/dns/config | `force_proxy_ip` | web/src/views/Dns.vue:233 |
+| 172 | GET /api/v1/dns/config | `upstreams` | web/src/views/Dns.vue:233 |
+| 173 | GET /api/v1/wan/links | `tc_commands` | web/src/views/MultiWan.vue:311 |
+| 174 | POST /api/v1/wan/links | `routes` | web/src/views/MultiWan.vue:326 |
+| 175 | POST /api/v1/wan/links | `tc_commands` | web/src/views/MultiWan.vue:326 |
+| 176 | POST /api/v1/multiwan/probe | `fail_count` | web/src/views/MultiWan.vue:451 |
+| 177 | POST /api/v1/multiwan/probe | `name` | web/src/views/MultiWan.vue:451 |
+| 178 | POST /api/v1/multiwan/probe | `recover_count` | web/src/views/MultiWan.vue:451 |
+| 179 | POST /api/v1/multiwan/probe | `up` | web/src/views/MultiWan.vue:451 |
+| 180 | GET /api/v1/dns/multiline | `enabled` | web/src/views/DnsMultiLine.vue:104 |
+| 181 | GET /api/v1/dns/multiline | `lines` | web/src/views/DnsMultiLine.vue:104 |
+| 182 | POST /api/v1/policyroute/rules | `live` | web/src/views/Network.vue:247 |
+| 183 | GET /api/v1/dpi/mark-rules | `listing` | web/src/views/DpiFlow.vue:180 |
+| 184 | POST /api/v1/wireless/ssids | `hostapd_conf` | web/src/views/Wireless.vue:102 |
+| 185 | POST /api/v1/wireless/ssids | `wpa_conf` | web/src/views/Wireless.vue:102 |
+| 186 | POST /api/v1/wireless/ssids | `wpa_supplicant` | web/src/views/Wireless.vue:102 |
+| 187 | GET /api/v1/acl/mac-filter | `nft` | web/src/views/Nac.vue:315 |
+| 188 | POST /api/v1/acl/mac-filter | `detail` | web/src/views/Nac.vue:335 |
+| 189 | GET /api/v1/sdwan/mesh | `local` | web/src/views/MultiSite.vue:351 |
+| 190 | GET /api/v1/sdwan/mesh | `mesh` | web/src/views/MultiSite.vue:351 |
+| 191 | GET /api/v1/sdwan/mesh | `name` | web/src/views/MultiSite.vue:351 |
+| 192 | GET /api/v1/sdwan/mesh | `psk` | web/src/views/MultiSite.vue:351 |
+| 193 | GET /api/v1/sdwan/mesh | `sites` | web/src/views/MultiSite.vue:351 |
+| 194 | GET /api/v1/sdwan/mesh | `transport` | web/src/views/MultiSite.vue:351 |
+| 195 | GET /api/v1/sdwan/plan | `error` | web/src/views/MultiSite.vue:394 |
+| 196 | GET /api/v1/sdwan/plan | `ok` | web/src/views/MultiSite.vue:394 |
+| 197 | GET /api/v1/sdwan/plan | `plan` | web/src/views/MultiSite.vue:394 |
+| 198 | POST /api/v1/sdwan/apply | `error` | web/src/views/MultiSite.vue:415 |
+| 199 | POST /api/v1/sdwan/apply | `gre` | web/src/views/MultiSite.vue:415 |
+| 200 | POST /api/v1/sdwan/apply | `ipsec` | web/src/views/MultiSite.vue:415 |
+| 201 | POST /api/v1/sdwan/apply | `length` | web/src/views/MultiSite.vue:415 |
+| 202 | POST /api/v1/sdwan/apply | `ok` | web/src/views/MultiSite.vue:415 |
+| 203 | POST /api/v1/sdwan/apply | `routes` | web/src/views/MultiSite.vue:415 |
+| 204 | POST /api/v1/sdwan/apply | `skipped` | web/src/views/MultiSite.vue:415 |
+| 205 | POST /api/v1/tunnel/gre/apply | `applied` | web/src/views/MultiSite.vue:510 |
+| 206 | POST /api/v1/tunnel/gre/apply | `disabled` | web/src/views/MultiSite.vue:510 |
+| 207 | POST /api/v1/tunnel/ipsec/apply | `conns` | web/src/views/MultiSite.vue:608 |
+| 208 | POST /api/v1/tunnel/ipsec/apply | `error` | web/src/views/MultiSite.vue:608 |
+| 209 | POST /api/v1/tunnel/ipsec/apply | `ok` | web/src/views/MultiSite.vue:608 |
+| 210 | POST /api/v1/firmware/plan | `image` | web/src/views/Firmware.vue:213 |
+| 211 | POST /api/v1/firmware/plan | `risks` | web/src/views/Firmware.vue:213 |
+| 212 | POST /api/v1/firmware/plan | `steps` | web/src/views/Firmware.vue:213 |
+
+## 说明
+
+- 后端按 `server.go` 路由 → handler → `writeJSON` 成功响应体归属，不混用全局 key。
+- struct 响应通过 JSON tag / 类型声明解析；错误体 `errBody` 不计入契约。
+- 前端只统计绑定到本调用响应的 `*.data` 变量字段，避免相邻调用串字段。

@@ -45,8 +45,21 @@ func Validate(c *Config) error {
 	if strings.HasPrefix(c.Host, "-") {
 		return fmt.Errorf("host must not start with '-' (possible argument injection)")
 	}
-	if strings.ContainsAny(c.Host, " \t;|&$`><\"'\\\n\r") {
+	if strings.ContainsAny(c.Host, " 	;|&$`><\"'\\\n\r") {
 		return fmt.Errorf("host contains illegal characters")
+	}
+	// 主机名/IP 只允许 ASCII 字母数字与 . - : _（IPv6 冒号、下划线内网名）。
+	// 之前只挡了 shell 元字符，1MB 的 A 或 emoji 都能过校验，接着被拼进
+	// iperf3 argv 去跑，必然失败——而 handler 把「工具失败」映射成 500，
+	// 于是一段畸形输入看起来像服务端 bug。这里在入口就用 422 拒掉。
+	if len(c.Host) > 253 {
+		return fmt.Errorf("host too long (%d > 253)", len(c.Host))
+	}
+	for _, r := range c.Host {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '.' || r == '-' || r == ':' || r == '_') {
+			return fmt.Errorf("host contains invalid character %q", r)
+		}
 	}
 	if c.Port == 0 {
 		c.Port = 5201

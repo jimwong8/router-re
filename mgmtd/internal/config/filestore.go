@@ -60,6 +60,26 @@ func NewFileStore(path string) (*FileStore, error) {
 	for k, v := range raw {
 		f.data[k] = v
 	}
+	// 幂等的 legacy key 迁移：构造函数阶段对象未共享，无需持锁。
+	migrated := false
+	for oldK, newK := range legacyKeyMigrations {
+		oldVal, hasOld := f.data[oldK]
+		if !hasOld {
+			continue
+		}
+		if _, hasNew := f.data[newK]; hasNew {
+			// new 已存在：不覆盖、不清理，保留 old 供人工确认。
+			continue
+		}
+		f.data[newK] = oldVal
+		delete(f.data, oldK)
+		migrated = true
+	}
+	if migrated {
+		if err := f.writeLocked(); err != nil {
+			return nil, fmt.Errorf("filestore: legacy key migration: %w", err)
+		}
+	}
 	return f, nil
 }
 
@@ -152,6 +172,17 @@ func (f *FileStore) Rollback(snap string) error {
 func (f *FileStore) Commit() error { return nil }
 
 var _ Store = (*FileStore)(nil)
+
+// legacyKeyMigrations 登记 store key 改名时的 old→new 迁移。
+// 加载 config.json 后自动执行；仅当 old 存在且 new 缺失时 move（防覆盖），
+// new 已存在则不动（不覆盖、不清理）。迁移后立即落盘，二次启动 old 已消失，幂等。
+//
+// 未来改 store key 名时在此登记 old→new；
+// dpi.dpi/engine、dpi.dpi/mark-rules、policyroute.policyroute/table_ifaces
+// 的双前缀是当前合法格式（constant 落盘恰好拼出双前缀），勿登记。
+var legacyKeyMigrations = map[string]string{
+	"dhcp.dhcp/server": "dhcp.server",
+}
 
 // checkWritable 在启动时验证「这个路径真的能保存」，而不是等第一次 Set 失败。
 //

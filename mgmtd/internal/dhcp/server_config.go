@@ -38,6 +38,13 @@ func Apply(r execx.Runner, c ServerConfig, confPath string) error {
 			return fmt.Errorf("mkdir %s: %w", dir, err)
 		}
 	}
+	// 写之前先留一份旧的：重启失败要能退回去，否则新配置留在磁盘上，
+	// 上层 handler 只回滚 store，磁盘与 store 就分叉了。
+	old, hadOld := []byte(nil), false
+	if b, err := os.ReadFile(confPath); err == nil {
+		old, hadOld = b, true
+	}
+
 	content := c.RenderDnsmasq()
 	if err := os.WriteFile(confPath, []byte(content), 0644); err != nil {
 		return fmt.Errorf("write dnsmasq config %s: %w", confPath, err)
@@ -47,7 +54,16 @@ func Apply(r execx.Runner, c ServerConfig, confPath string) error {
 	// 两个都失败时返回合并错误。复用 restartDnsmasq，与 Applier.ApplyServer
 	// 保持同一套重启策略，避免两处实现分叉。
 	if err := restartDnsmasq(r); err != nil {
-		return fmt.Errorf("dnsmasq restart failed: %w", err)
+		if hadOld {
+			if werr := os.WriteFile(confPath, old, 0644); werr != nil {
+				return fmt.Errorf("dnsmasq restart failed: %w (conf rollback failed: %v)", err, werr)
+			}
+			return fmt.Errorf("dnsmasq restart failed: %w (conf rolled back to previous content)", err)
+		}
+		if rerr := os.Remove(confPath); rerr != nil && !os.IsNotExist(rerr) {
+			return fmt.Errorf("dnsmasq restart failed: %w (conf rollback failed: %v)", err, rerr)
+		}
+		return fmt.Errorf("dnsmasq restart failed: %w (conf rollback: new file removed, previous none)", err)
 	}
 	return nil
 }
