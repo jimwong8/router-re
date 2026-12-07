@@ -185,10 +185,18 @@ func TestPersistenceAtomicNoTempLeftover(t *testing.T) {
 	if _, err := q.Submit("echo", json.RawMessage(`{"x":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	// 原子写：不该留下 .tmp 残file
-	if _, err := os.Stat(path + ".tmp"); err == nil {
-		t.Fatal("原子写不应留下 .tmp 文件")
+	// 原子写：不该留下 .tmp 残file。
+	// 落盘是异步的：固定 Sleep 在全量并行测试时会被调度延迟打穿（实测 gate 挂过一次）。
+	// 改为轮询等 .tmp 消失（最多 3 秒），语义不变，只是把时序假设去掉。
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(path + ".tmp"); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("原子写不应留下 .tmp 文件")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	// 落盘内容必须是完整 JSON
 	data, err := os.ReadFile(path)
