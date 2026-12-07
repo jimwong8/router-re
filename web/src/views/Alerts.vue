@@ -4,7 +4,15 @@
       <template #header>
         <div style="display:flex; justify-content:space-between; align-items:center">
           <span>告警规则</span>
-          <div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+            <el-select v-model="exportLevel" size="small" placeholder="等级" style="width:110px" :disabled="exporting">
+              <el-option label="全部" value="" />
+              <el-option label="严重" value="critical" />
+              <el-option label="警告" value="warning" />
+              <el-option label="信息" value="info" />
+            </el-select>
+            <el-button size="small" :disabled="exporting" :loading="exporting" @click="exportAlerts('csv')">导出 CSV</el-button>
+            <el-button size="small" :disabled="exporting" :loading="exporting" @click="exportAlerts('jsonl')">导出 JSONL</el-button>
             <el-button size="small" :loading="loading" @click="load">刷新</el-button>
             <el-button type="primary" size="small" @click="openNew">新增规则</el-button>
           </div>
@@ -255,6 +263,65 @@ const testing = ref(false);
 const tested = ref(false);
 const rules = ref<Rule[]>([]);
 const matched = ref<Matched[]>([]);
+const exportLevel = ref('');
+const exporting = ref(false);
+
+function exportFileName(format: 'csv' | 'jsonl'): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+  return `alerts-${stamp}.${format === 'csv' ? 'csv' : 'jsonl'}`;
+}
+
+async function exportErrorDetail(e: any): Promise<string> {
+  const d = e?.response?.data;
+  if (d instanceof Blob) {
+    try {
+      const body = JSON.parse(await d.text());
+      return body.detail || body.message || '导出失败';
+    } catch {
+      return '导出失败';
+    }
+  }
+  return d?.message || d?.detail || e?.message || '导出失败';
+}
+
+async function exportAlerts(format: 'csv' | 'jsonl') {
+  exporting.value = true;
+  try {
+    const res = await api.get('/api/v1/alerts/export', {
+      params: { format, level: exportLevel.value || undefined },
+      responseType: 'blob',
+    });
+    const blob = res.data as Blob;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = exportFileName(format);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  } catch (e: any) {
+    ElMessage.error(await exportErrorDetail(e));
+  } finally {
+    exporting.value = false;
+  }
+}
+
+// 后端错误格式是 {code, message, detail}；detail 往往才是真正的原因
+// （比如正则编译失败会带出编译器的原文），必须一起显示，不能只弹 message。
+function showError(e: any, fallback: string) {
+  const d = e?.response?.data;
+  if (d?.detail) {
+    ElMessage.error(d.detail);
+  } else if (d?.message) {
+    ElMessage.error(d.message);
+  } else {
+    ElMessage.error(fallback);
+  }
+}
+
 const dialog = ref(false);
 const testUnit = ref('sshd.service');
 const testMessage = ref('Failed password for root');
@@ -268,17 +335,6 @@ function severityType(s: string) {
   if (s === 'critical') return 'danger';
   if (s === 'warning') return 'warning';
   return 'info';
-}
-
-// 后端错误格式是 {code, message, detail}；detail 往往才是真正的原因
-// （比如正则编译失败会带出编译器的原文），必须一起显示，不能只弹 message。
-function showError(e: any, fallback: string) {
-  const d = e?.response?.data;
-  if (d?.message) {
-    ElMessage.error(d.detail ? `${d.message}：${d.detail}` : d.message);
-  } else {
-    ElMessage.error(fallback);
-  }
 }
 
 async function load() {

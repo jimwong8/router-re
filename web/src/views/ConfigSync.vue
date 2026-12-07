@@ -123,7 +123,7 @@
 
       <el-form label-position="top" size="default">
         <el-form-item label="对端 URL">
-          <el-input v-model="ha.peer_url" placeholder="https://peer-router:8443" clearable />
+          <el-input v-model="ha.peer_url" :placeholder="'https://peer-router:8443'" clearable />
         </el-form-item>
         <el-form-item label="共享密钥（留空不修改）">
           <el-input v-model="ha.secret" type="password" show-password placeholder="不修改则留空" clearable />

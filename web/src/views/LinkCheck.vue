@@ -82,7 +82,7 @@
           <PresetInput v-model="form.host" :presets="HOSTS" placeholder="8.8.8.8 或 example.com" />
         </el-form-item>
         <el-form-item v-if="form.kind === 'http'" label="URL">
-          <PresetInput v-model="form.url" :presets="URLS" placeholder="https://example.com" />
+          <PresetInput v-model="form.url" :presets="URLS" :placeholder="'https://example.com'" />
         </el-form-item>
         <el-form-item label="间隔(s)">
           <el-input-number v-model="form.interval" :min="5" :max="300" />

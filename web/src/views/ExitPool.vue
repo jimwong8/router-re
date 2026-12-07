@@ -7,6 +7,8 @@
           <div class="actions">
             <el-button size="small" :loading="loading" @click="load">刷新</el-button>
             <el-button size="small" type="primary" :loading="refreshing" @click="refresh">从 vgpool 拉取</el-button>
+            <el-button size="small" :disabled="exporting" :loading="exporting" @click="exportExits('text')">导出文本</el-button>
+            <el-button size="small" :disabled="exporting" :loading="exporting" @click="exportExits('json')">导出 JSON</el-button>
           </div>
         </div>
       </template>
@@ -34,6 +36,7 @@
         <el-tab-pane label="IPv6" name="ipv6" />
       </el-tabs>
 
+      <div class="meta" style="margin-top: 4px;">当前共 {{ exits.length }} 条出口</div>
       <el-table :data="filteredExits" border size="small" style="width: 100%; margin-top: 8px;">
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column prop="exit_ip" label="出口 IP" min-width="160" />
@@ -62,7 +65,7 @@
           <el-switch v-model="config.enabled" />
         </el-form-item>
         <el-form-item label="出口池 API 地址">
-          <el-input v-model="config.source_url" placeholder="http://10.100.1.18:18082" />
+          <el-input v-model="config.source_url" :placeholder="'http://10.100.1.18:18082'" />
         </el-form-item>
         <el-form-item label="刷新间隔(秒)">
           <el-input-number v-model="config.refresh_sec" :min="0" :max="3600" />
@@ -88,6 +91,7 @@ import api from '../api';
 const loading = ref(false);
 const refreshing = ref(false);
 const saving = ref(false);
+const exporting = ref(false);
 const error = ref('');
 const exits = ref<any[]>([]);
 const config = ref<any>({ enabled: true, source_url: 'http://10.100.1.18:18082', refresh_sec: 60, ipv6_enabled: true });
@@ -162,6 +166,49 @@ async function saveConfig() {
 }
 
 onMounted(load);
+
+// 导出：GET /api/v1/exitpool/export?format=text|json（blob 下载）。
+// blob 响应下错误体也是 Blob，必须读文本再解析后端中文 detail。
+async function exportErrorDetail(e: any): Promise<string> {
+  const d = e?.response?.data;
+  if (d instanceof Blob) {
+    try {
+      const text = await d.text();
+      const j = JSON.parse(text);
+      return j.detail || j.message || text || '导出失败';
+    } catch {
+      return '导出失败';
+    }
+  }
+  return d?.detail || d?.message || e?.message || '导出失败';
+}
+
+async function exportExits(format: 'text' | 'json') {
+  exporting.value = true;
+  error.value = '';
+  try {
+    const res = await api.get('/api/v1/exitpool/export', {
+      params: { format },
+      responseType: 'blob',
+    });
+    const blob = res.data as Blob;
+    const now = new Date();
+    const p = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}`;
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `exits-${stamp}.${format === 'json' ? 'json' : 'txt'}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.URL.revokeObjectURL(url);
+  } catch (e: any) {
+    error.value = await exportErrorDetail(e);
+  } finally {
+    exporting.value = false;
+  }
+}
 </script>
 
 <style scoped>

@@ -326,18 +326,18 @@
             <span class="hint">只监听本机；暴露到公网等于交出节点管理权</span>
           </el-form-item>
           <el-form-item label="监听器">
-            <el-input v-model="etListeners" type="textarea" :rows="2" placeholder="tcp://0.0.0.0:11010" />
+            <el-input v-model="etListeners" type="textarea" :rows="2" :placeholder="'tcp://0.0.0.0:11010'" />
             <div class="hint">每行一个；支持 tcp:// udp:// ws:// wss:// quic:// wg:// 或裸端口</div>
           </el-form-item>
           <el-form-item label="对等节点">
-            <el-input v-model="etPeers" type="textarea" :rows="3" placeholder="tcp://public.easytier.cn:11010" />
+            <el-input v-model="etPeers" type="textarea" :rows="3" :placeholder="'tcp://public.easytier.cn:11010'" />
             <div class="hint">每行一个；填了公共节点才能在没有公网入口时自动发现对端</div>
           </el-form-item>
           <el-form-item label="代理网段">
             <el-input v-model="etProxy" type="textarea" :rows="2" placeholder="192.168.1.0/24 或 10.0.0.0/24->192.168.50.0/24" />
           </el-form-item>
           <el-form-item label="公共中继">
-            <el-input v-model="et.external_node" placeholder="tcp://public.easytier.cn:11010（可留空）" style="width:340px" />
+            <el-input v-model="et.external_node" :placeholder="'tcp://public.easytier.cn:11010（可留空）'" style="width:340px" />
           </el-form-item>
           <el-form-item label="角色">
             <el-checkbox v-model="et.enable_exit_node">作为出口节点（其他节点可经它上网）</el-checkbox>
@@ -411,7 +411,7 @@
             <el-checkbox v-model="ts.ssh">允许 Tailscale SSH 登录本机</el-checkbox>
           </el-form-item>
           <el-form-item label="控制面地址">
-            <el-input v-model="ts.login_server" placeholder="https://controlplane.tailscale.com（自建 headscale 时改这里）" style="width:420px" />
+            <el-input v-model="ts.login_server" :placeholder="'https://controlplane.tailscale.com（自建 headscale 时改这里）'" style="width:420px" />
           </el-form-item>
           <el-form-item label="重新认证">
             <el-checkbox v-model="ts.force_reauth">保存时强制重新走一次授权</el-checkbox>

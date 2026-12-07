@@ -219,6 +219,28 @@
       <el-alert v-if="classifyError" :title="'分类失败：' + classifyError" type="error" show-icon :closable="false" style="margin-top:8px" />
       <el-empty v-if="!classifyResult && !classifyError" description="未执行分类" :image-size="60" />
     </el-card>
+    <el-card shadow="never" style="margin-top: 16px">
+      <template #header>nft 渲染计划（仅生成，不下发）</template>
+      <el-button type="primary" :loading="planLoading" @click="loadPlan">生成 nft 规则</el-button>
+      <el-alert
+        v-if="planData && planData.applied === false"
+        title="仅生成，不下发"
+        type="warning"
+        show-icon
+        :closable="false"
+        style="margin-top: 12px"
+      />
+      <div v-if="planData && planData.rules_total === 0" style="margin-top: 12px">
+        <el-empty description="当前没有 DPI 规则" :image-size="60" />
+      </div>
+      <template v-if="planData && planData.rules_total > 0">
+        <p style="margin-top: 12px; color: #606266">规则条数：{{ planData.rules_total }}</p>
+        <p v-if="planData.note" style="color: #909399; font-size: 12px">{{ planData.note }}</p>
+        <pre v-if="planData.nft" class="cmd-output" style="max-height: 320px; overflow: auto">{{ planData.nft }}</pre>
+        <el-button v-if="planData.nft" size="small" style="margin-top: 8px" @click="copyPlan">复制</el-button>
+      </template>
+      <el-alert v-if="planError" :title="planError" type="error" show-icon :closable="false" style="margin-top: 12px" />
+    </el-card>
   </div>
 </template>
 
@@ -473,6 +495,37 @@ async function runClassify() {
     classifyError.value = msg;
   } finally {
     classifying.value = false;
+  }
+}
+
+// ---------- nft 渲染计划（/api/v1/dpi/plan） ----------
+const planLoading = ref(false);
+const planData = ref<any>(null);
+const planError = ref('');
+
+async function loadPlan() {
+  planLoading.value = true;
+  planData.value = null;
+  planError.value = '';
+  try {
+    const res = await api.get('/api/v1/dpi/plan');
+    planData.value = res.data;
+  } catch (e: any) {
+    const msg = e?.response?.data?.detail || e?.response?.data?.message || e.message;
+    ElMessage.error(msg);
+    planError.value = msg;
+  } finally {
+    planLoading.value = false;
+  }
+}
+
+async function copyPlan() {
+  const text = planData.value?.nft || '';
+  try {
+    await navigator.clipboard.writeText(text);
+    ElMessage.success('已复制');
+  } catch {
+    ElMessage.warning('复制失败，请手动选择文本');
   }
 }
 

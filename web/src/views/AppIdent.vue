@@ -338,7 +338,12 @@ function reportResult(d: any) {
     (skipped ? `，跳过 ${skipped} 条` : ''));
 }
 
-onMounted(() => { load(); probe(); });
+onMounted(async () => {
+  await load();
+  // 特征库没加载时后端对 lookup 返回 503（语义正确），无条件探测只会在控制台
+  // 留一条 503 噪音、页面还什么都不显示。所以先看库状态，有数据再探测。
+  if (st.apps > 0 || st.domains > 0) probe();
+});
 </script>
 
 <style scoped>

@@ -48,7 +48,7 @@
         </div>
         <div style="flex:1; min-width:280px">
           <div class="subtitle">从情报源拉取（仅 http/https）</div>
-          <el-input v-model="feedUrl" placeholder="https://feeds.example.com/threat.txt" />
+          <el-input v-model="feedUrl" :placeholder="'https://feeds.example.com/threat.txt'" />
           <el-button size="small" style="margin-top:8px" :loading="fetching" @click="doFetch">拉取并导入</el-button>
         </div>
       </div>

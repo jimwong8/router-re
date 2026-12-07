@@ -106,6 +106,38 @@ def _function_span(lines: list[str], name: str, max_lines: int = 120) -> tuple[i
     return None
 
 
+def _vue_template(text: str) -> str:
+    """取 .vue 最外层 <template>…</template> 的内容（含嵌套 v-slot）。
+
+    用贪婪匹配到最后一个 </template>：Vue 模板里 el-table/el-dialog 大量用
+    嵌套 `<template #default>`，非贪婪 (.*?) 会在第一个内层闭合就停，
+    把真正的 UI（表格列、按钮）全切掉 —— 审查者据此判「缺模板实现」。
+    """
+    m = re.search(r"<template(?:\s[^>]*)?>(.*)</template>", text, re.S)
+    return m.group(1) if m else ""
+
+
+def _go_func_index(lines: list[str], max_chars: int = 4000) -> str:
+    """生成紧凑的函数索引（L<行号>:函数名，空格分隔，单行）。
+
+    为什么压缩：server.go 有 200+ 函数，写成完整签名每条 80 字符就 16KB，
+    远超 MAX_FILE_CHARS=12000，会让送审内容撑爆验证模型上下文。
+    只留名字+行号，足以证明「函数存在」，约 20 字符/条。
+    """
+    names = []
+    for i, ln in enumerate(lines, 1):
+        m = re.match(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z0-9_]+)", ln)
+        if m:
+            names.append(f"L{i}:{m.group(1)}")
+    if not names:
+        return ""
+    s = "// [函数索引] " + " ".join(names)
+    if len(s) > max_chars:
+        suffix = " …(索引过长截断)"
+        s = s[: max(0, max_chars - len(suffix))] + suffix
+    return s
+
+
 def extract_for_review(p: Path, limit: int = MAX_FILE_CHARS,
                        keywords: list[str] | None = None) -> str:
     """按文件类型抽取送审内容。
@@ -123,20 +155,62 @@ def extract_for_review(p: Path, limit: int = MAX_FILE_CHARS,
     text = p.read_text(encoding="utf-8", errors="replace")
     lines = text.split("\n")
 
+    # .vue 特殊优先：UI 产出的验收核心是**模板整体**，不做关键词切片。
+    # 关键词命中 el-table 时若按行窗口切片，工具栏的 el-switch/el-button 会被
+    # 切掉，审查者照样判「缺模板实现」（v6-8/v6-16 反复踩）。所以 .vue 直接走
+    # 「模板优先」抽取，模板完整保留、script 按剩余预算给。
+    if p.suffix == ".vue":
+        tpl = _vue_template(text)
+        mscr = re.search(r"<script[^>]*>(.*?)</script>", text, re.S)
+        scr = mscr.group(1) if mscr else ""
+        if tpl:
+            head = "// [<template> 完整段（UI 验收核心）]\n"
+            mid = "\n\n// [<script> 段]\n"
+            fixed = len(head) + len(mid)
+            tpl_budget = min(len(tpl), max(0, limit - fixed))
+            scr_budget = max(0, limit - fixed - tpl_budget)
+            return head + tpl[:tpl_budget] + mid + scr[:scr_budget]
+        return text[:limit]
+
     # 策略 0（最高优先）：关键词是函数名 → 只送函数体，不论文件多小。
     #
     # 为什么小文件也要切：p16.go 只有 9KB，整份送进去，里面十个 handler 各自的
     # 错误码混在一起，审查者看到 10480/10481 就判"delete handler 没用 10482/10483"
     # —— 连续两次误判同一个任务。**"文件不长"不等于"审查者分得清"**。
+    #
+    # 关键：keywords 里可能混着**路由串**（"smart-apply"）和**函数名**
+    # （"handleHTBSmartApply"）。路由串不是函数名，_function_span 找不到，
+    # 若此时因为函数名命中就 whole-return，路由注册行永远不会被送审 →
+    # 审查者看不到注册就判"未注册路由"（p147 就这么误判的）。所以路由串
+    # 也要扫命中行窗口，并把它引用的 handler 一并带上，最终与函数体合并。
     if keywords:
-        fn_spans = [s for s in (_function_span(lines, kw) for kw in keywords) if s]
-        if fn_spans:
-            fn_spans.sort()
+        spans: list[tuple[int, int]] = []
+        for kw in keywords:
+            fn_span = _function_span(lines, kw)
+            if fn_span:
+                spans.append(fn_span)
+                continue
+            for i, line in enumerate(lines):
+                if kw in line:
+                    spans.append((max(0, i - 8), min(len(lines), i + 60)))
+                    for h in re.findall(r"s\.(handle[A-Za-z0-9_]+)", line):
+                        span = _function_span(lines, h)
+                        if span:
+                            spans.append(span)
+                    break
+        if spans:
+            spans.sort()
+            merged: list[list[int]] = []
+            for lo, hi in spans:
+                if merged and lo <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], hi)
+                else:
+                    merged.append([lo, hi])
             out, used = [], 0
-            header = f"// {p.name}（仅送审指定函数，同文件其它函数未提供）\n"
+            header = f"// {p.name}（仅送审指定函数/路由片段，同文件其它函数未提供）\n"
             out.append(header)
             used += len(header)
-            for lo, hi in fn_spans:
+            for lo, hi in merged:
                 chunk = "\n".join(lines[lo:hi])
                 if used + len(chunk) > limit:
                     chunk = chunk[: max(0, limit - used)]
@@ -145,7 +219,17 @@ def extract_for_review(p: Path, limit: int = MAX_FILE_CHARS,
                     used += len(chunk)
                 if used >= limit:
                     break
-            return "\n".join(out)
+            body = "\n".join(out)
+            # Go 文件补函数索引头：切片只送命中关键词的函数体，相邻函数会漏掉
+            # （v6-6 handleGetIPv6WAN 紧挨 handleSet 就被漏判「未实现」）。
+            # 索引本身也占预算：索引上限取 min(4000, limit/3)，正文据剩余截断，
+            # 保证总长不超 limit（小 limit 时索引不能固定 4000 否则必然超限）。
+            if p.suffix == ".go":
+                idx = _go_func_index(lines, max_chars=min(4000, max(0, limit // 3)))
+                if idx:
+                    keep = max(0, limit - len(idx) - 1)
+                    body = idx + "\n" + body[:keep]
+            return body
 
     if len(text) <= limit:
         return text
@@ -194,39 +278,80 @@ def extract_for_review(p: Path, limit: int = MAX_FILE_CHARS,
                 if used >= limit:
                     break
             if out:
-                return "\n\n".join(out)
-
-    # 策略 B：.vue 模板与 script 各给一半
+                body = "\n\n".join(out)
+                # Go 文件：切片只送命中关键词的函数体，相邻函数（如 handleGet 紧挨
+                # handleSet）会漏掉 → 审查者看不到就说「未实现某 handler」，反复
+                # 误判（v6-6 handleGetIPv6WAN 就这么被漏的）。补一个**函数索引头**；
+                # 索引计入预算，正文据此截断，保证总长不超 limit（大文件 200+ 函数
+                # 若不压缩索引会 16KB+ 撑爆上下文）。
+                if p.suffix == ".go":
+                    idx = _go_func_index(lines, max_chars=min(4000, max(0, limit // 3)))
+                    if idx:
+                        keep = max(0, limit - len(idx) - 2)
+                        body = idx + "\n\n" + body[:keep]
+                # .vue 的关键符号几乎都在 <script> 里（api 路径、clearInterval、
+                # 状态名），策略 0 会把 <template> 整段漏掉 → 审查者看不到
+                # el-switch/el-button 就判「缺少模板实现」（v6-8 就这么误判的）。
+                # 模板是 UI 产出的验收核心，必须一并带上。
+                # 注意：Vue 模板里有大量嵌套 <template v-slot>，必须用**贪婪**
+                # 匹配取最外层闭合标签；非贪婪 (.*?) 会在第一个内层 </template>
+                # 就截断，把表格列等真正的 UI 全切掉（v6-16 又一次误判的根因）。
+                if p.suffix == ".vue":
+                    m = _vue_template(text)
+                    if m:
+                        th = "\n\n// [<template> 段]\n"
+                        room = max(0, limit - len(body) - len(th))
+                        tpl = m[:room]
+                        if tpl:
+                            body += th + tpl
+                return body
     if p.suffix == ".vue":
-        head = text[: limit // 2]
-        m = re.search(r"<script[^>]*>(.*?)</script>", text, re.S)
-        if m:
-            return f"{head}\n\n// ... [模板截断] ...\n\n// [<script> 段]\n{m.group(1)[: limit // 2]}"
-        return head
+        # 模板是 UI 验收核心，优先完整保留；script 再按剩余预算截。
+        # 用 _vue_template 取最外层（贪婪），避免嵌套 v-slot 被提前截断。
+        tpl = _vue_template(text)
+        mscr = re.search(r"<script[^>]*>(.*?)</script>", text, re.S)
+        scr = mscr.group(1) if mscr else ""
+        if tpl:
+            head = "// [<template> 完整段（UI 验收核心）]\n"
+            mid = "\n\n// [<script> 段]\n"
+            fixed = len(head) + len(mid)
+            tpl_budget = min(len(tpl), max(0, limit - fixed))
+            scr_budget = max(0, limit - fixed - tpl_budget)
+            return head + tpl[:tpl_budget] + mid + scr[:scr_budget]
+        return text[:limit]
 
-    # 策略 C：头 + 尾
+    # 策略 C：头 + 尾（省略标记行也要占预算，否则溢出 limit 几十分字符）
     half = limit // 2
-    return (text[:half]
-            + f"\n\n// ... [中间省略 {len(text) - limit} 字符] ...\n\n"
-            + text[-half:])
+    marker = f"\n\n// ... [中间省略 {len(text) - limit} 字符] ...\n\n"
+    avail = max(0, limit - len(marker))
+    h = avail // 2
+    return text[:h] + marker + text[-(avail - h):]
 
 # 空壳特征分两级。**误报比漏报更糟**：一个假 FAIL 会让人去"修"本来正确的代码。
 #
-# 硬空壳（判 FAIL）：这些只可能是"根本没做"
+# 硬空壳（判 FAIL）：这些只可能是"根本没做"。
+# 注意：裸 `not implemented` / 中文 `未实现|待实现` 不能进硬判定——实测它们
+# 几乎只出现在**说明性注释/字符串**里（"上传限速在 tc 层没有实现，要 ifb 才行"
+# 是诚实的功能边界说明，不是空壳）。p147 就因此被误判 FAIL 多次返工。
+# 真占位一定伴随 panic( 或 return nil // stub（见下两条）。
 HARD_STUB_PATTERNS = [
-    (r'panic\(\s*["\']not implemented', "panic not implemented"),
-    (r'panic\(\s*["\']TODO', "panic TODO"),
-    (r"\bnot\s+implemented\b", "not implemented"),
+    (r'panic\(\s*["\'`]not implemented', "panic not implemented"),
+    (r'panic\(\s*["\'`]TODO', "panic TODO"),
+    (r'panic\(\s*["\'`]\s*(未实现|待实现|尚未实现)', "panic 中文待实现"),
     (r"return\s+nil\s*//\s*(stub|placeholder|todo|not impl)", "return nil 占位"),
-    (r"待实现|未实现|尚未实现", "中文待实现"),
-    (r"TODO:\s*implement", "TODO: implement"),
 ]
 
-# 软提示（只记录、不判 FAIL）：合法代码里也会有 TODO，判死会误杀
+# 软提示（只记录、不判 FAIL）：合法代码里也会有 TODO / 功能边界说明，判死会误杀。
+# `TODO: implement` 在注释里（"// TODO: implement if needed"）也会出现，与裸
+# `not implemented` 同理不能硬判；真正的占位是 panic("TODO") / return nil // stub
+# （已在上面的硬规则里）。
 SOFT_STUB_PATTERNS = [
     (r"\bTODO\b", "TODO"),
     (r"\bFIXME\b", "FIXME"),
     (r"\bXXX\b", "XXX"),
+    (r"\bnot\s+implemented\b", "not implemented（说明语境，不判死）"),
+    (r"待实现|未实现|尚未实现", "中文待实现（说明语境，不判死）"),
+    (r"TODO:\s*implement", "TODO: implement（说明语境，不判死）"),
 ]
 
 # 注释语境下的 placeholder 才算空壳。

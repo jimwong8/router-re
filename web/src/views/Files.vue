@@ -25,7 +25,8 @@
       <el-alert v-if="forbidden" type="error" :closable="false" show-icon
         :title="forbidden" style="margin-bottom:12px" />
 
-      <el-table :data="entries" size="small" v-loading="loading" empty-text="这个目录是空的"
+      <el-table :data="entries" size="small" v-loading="loading"
+        :empty-text="forbidden ? '读取失败（见上方错误）' : '这个目录是空的'"
         @row-dblclick="onDblClick">
         <el-table-column label="名称" min-width="280">
           <template #default="{ row }">
@@ -98,7 +99,10 @@ async function load() {
     root.value = res.data?.root || root.value;
   } catch (e: any) {
     entries.value = [];
-    forbidden.value = e?.response?.data?.message || e?.message || '读取失败';
+    // api/index.ts 的响应拦截器已经把中文 detail 换到 message 上（detail 里留英文类别），
+    // 所以这里必须 message 优先，否则显示的是 "list files failed" 这种无信息量的类别名。
+    const d = e?.response?.data;
+    forbidden.value = d?.message || d?.detail || e?.message || '读取失败';
   } finally {
     loading.value = false;
   }

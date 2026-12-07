@@ -115,7 +115,7 @@
         <template #header>系统在线升级</template>
         <el-form label-width="130px">
           <el-form-item label="升级包 URL">
-            <el-input v-model="upgradeUrl" placeholder="http/https 绝对地址，如 https://example.com/firmware.bin" style="width:420px;" />
+            <el-input v-model="upgradeUrl" :placeholder="'http/https 绝对地址，如 https://example.com/firmware.bin'" style="width:420px;" />
             <div style="color:#909399; font-size:12px; margin-top:4px">仅接受 http/https 绝对地址，禁止本地 file 路径；不自动预填危险值</div>
           </el-form-item>
           <el-form-item label="SHA256 Checksum">

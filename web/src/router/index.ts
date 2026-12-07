@@ -46,6 +46,7 @@ import RoutingPolicy from '../views/RoutingPolicy.vue';
 import ConfigSync from '../views/ConfigSync.vue';
 import Diagnostics from '../views/Diagnostics.vue';
 import Alerts from '../views/Alerts.vue';
+import IkuaiImport from '../views/IkuaiImport.vue';
 import NetworkAdvanced from '../views/NetworkAdvanced.vue';
 import CertManage from '../views/CertManage.vue';
 import OnlineUsers from '../views/OnlineUsers.vue';
@@ -98,6 +99,17 @@ const routes = [
   { path: '/services', component: Services, meta: { requiresAuth: true } },
   { path: '/docker', component: Docker, meta: { requiresAuth: true } },
   { path: '/ipv6', component: Ipv6, meta: { requiresAuth: true } },
+  { path: '/ipv6/wan', component: () => import('../views/Ipv6Wan.vue'), meta: { requiresAuth: true } },
+  { path: '/ipv6/monitor', component: () => import('../views/Ipv6Monitor.vue'), meta: { requiresAuth: true } },
+  { path: '/ipv6/acl', component: () => import('../views/Ipv6Acl.vue'), meta: { requiresAuth: true } },
+  { path: '/ipv6/traffic', component: () => import('../views/Ipv6Traffic.vue'), meta: { requiresAuth: true } },
+  { path: '/ipv6/ndp-relay', component: () => import('../views/Ipv6NdpRelay.vue'), meta: { requiresAuth: true } },
+  { path: '/ipsec/role', component: () => import('../views/IpsecRole.vue'), meta: { requiresAuth: true } },
+  { path: '/wg/client', component: () => import('../views/WireGuardClient.vue'), meta: { requiresAuth: true } },
+  { path: '/backup', component: () => import('../views/BackupRestore.vue'), meta: { requiresAuth: true } },
+  { path: '/qos/live-rate', component: () => import('../views/QosLiveRate.vue'), meta: { requiresAuth: true } },
+  { path: '/firewall/groups', component: () => import('../views/FirewallGroups.vue'), meta: { requiresAuth: true } },
+  { path: '/acl/strict', component: () => import('../views/AclStrict.vue'), meta: { requiresAuth: true } },
   { path: '/exit-pool', component: ExitPool, meta: { requiresAuth: true } },
   { path: '/technitium', component: Technitium, meta: { requiresAuth: true } },
   { path: '/stats', component: Stats, meta: { requiresAuth: true } },
@@ -122,6 +134,7 @@ const routes = [
   { path: '/config-sync', component: ConfigSync, meta: { requiresAuth: true } },
   { path: '/diagnostics', component: Diagnostics, meta: { requiresAuth: true } },
   { path: '/alerts', component: Alerts, meta: { requiresAuth: true } },
+  { path: '/ikuai-import', component: IkuaiImport, meta: { requiresAuth: true } },
   { path: '/network-advanced', component: NetworkAdvanced, meta: { requiresAuth: true } },
   { path: '/cert', component: CertManage, meta: { requiresAuth: true } },
   { path: '/online-users', component: OnlineUsers, meta: { requiresAuth: true } },

@@ -128,7 +128,7 @@
             <el-form-item label="拦截列表 URL">
               <div class="fwd-list">
                 <div v-for="(u, i) in settings.block_list_urls" :key="i" class="fwd-row">
-                  <PresetInput v-model="settings.block_list_urls[i]" :presets="BLOCKLIST_URLS" placeholder="https://.../hosts.txt" style="width: 520px;" />
+                  <PresetInput v-model="settings.block_list_urls[i]" :presets="BLOCKLIST_URLS" placeholder="https:&#47;&#47;.../hosts.txt" style="width: 520px;" />
                   <el-button size="small" type="danger" @click="settings.block_list_urls.splice(i, 1)">删除</el-button>
                 </div>
                 <el-button size="small" @click="settings.block_list_urls.push('')">添加列表</el-button>
@@ -151,7 +151,7 @@
             <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px;"
               title="默认管理本机实例（127.0.0.1:5380）。仅当 Technitium 跑在别处时才改地址。" />
             <el-form-item label="启用模块"><el-switch v-model="cfg.enabled" /></el-form-item>
-            <el-form-item label="API 地址"><el-input v-model="cfg.base_url" placeholder="http://127.0.0.1:5380" /></el-form-item>
+            <el-form-item label="API 地址"><el-input v-model="cfg.base_url" placeholder="http:&#47;&#47;127.0.0.1:5380" /></el-form-item>
             <el-form-item label="用户名"><el-input v-model="cfg.username" placeholder="admin" /></el-form-item>
             <el-form-item label="密码">
               <el-input v-model="password" type="password" show-password

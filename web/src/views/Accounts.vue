@@ -1,349 +1,3 @@
-<template>
-  <div>
-    <el-tabs v-model="tab">
-      <el-tab-pane label="账号" name="accounts">
-        <!-- 统计卡片 -->
-        <el-row :gutter="12" style="margin-bottom:16px">
-          <el-col :span="6">
-            <el-card shadow="hover"><div class="stat-num">{{ summary.total_accounts }}</div><div class="stat-label">账号总数</div></el-card>
-          </el-col>
-          <el-col :span="6">
-            <el-card shadow="hover"><div class="stat-num" style="color:#3fb950">{{ summary.online }}</div><div class="stat-label">在线</div></el-card>
-          </el-col>
-          <el-col :span="6">
-            <el-card shadow="hover"><div class="stat-num" style="color:#f85149">{{ summary.expired }}</div><div class="stat-label">已过期</div></el-card>
-          </el-col>
-          <el-col :span="6">
-            <el-card shadow="hover"><div class="stat-num" style="color:#d29922">{{ summary.over_quota }}</div><div class="stat-label">超额</div></el-card>
-          </el-col>
-        </el-row>
-
-        <!-- 新建表单 -->
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>新建账号</template>
-          <el-form inline>
-            <el-form-item label="用户名"><el-input v-model="form.username" placeholder="3-32位" style="width:150px" /></el-form-item>
-            <el-form-item label="密码"><el-input v-model="form.password" placeholder="6-64位" style="width:150px" /></el-form-item>
-            <el-form-item label="类型">
-              <el-select v-model="form.type" style="width:120px">
-                <el-option label="PPPoE" value="pppoe" />
-                <el-option label="Portal" value="portal" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="套餐"><el-input v-model="form.profile" placeholder="默认" style="width:120px" /></el-form-item>
-            <el-form-item label="配额MB"><el-input-number v-model="form.quota_mb" :min="0" /></el-form-item>
-            <el-form-item label="有效天数"><el-input-number v-model="form.expire_days" :min="0" /></el-form-item>
-            <el-form-item><el-button type="primary" :loading="saving" @click="createAccount">创建</el-button></el-form-item>
-          </el-form>
-        </el-card>
-
-        <!-- 批量导入 -->
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>批量导入（CSV，每行一条）</template>
-          <div style="margin-bottom:8px; color:#666; font-size:13px">
-            格式：<code>username,password,type,profile,quota_mb,expire_days</code>
-            （type 为 pppoe 或 portal；quota_mb 为 0 表示不限；expire_days 为 0 表示永不过期；以 # 开头为注释）
-          </div>
-          <el-input v-model="importText" type="textarea" :rows="5" placeholder="user1,pass123,pppoe,basic,1024,30" />
-          <div style="margin-top:8px">
-            <el-button type="primary" :loading="importing" @click="doImport">导入</el-button>
-            <span v-if="importResult" style="margin-left:12px; color:#3fb950">
-              成功 {{ importResult.created }} 条<template v-if="importResult.errors && importResult.errors.length">，失败 {{ importResult.errors.length }} 条</template>
-            </span>
-          </div>
-          <el-alert v-if="importErrors.length" type="error" :closable="false" style="margin-top:8px">
-            <div v-for="(e, i) in importErrors" :key="i">{{ e }}</div>
-          </el-alert>
-        </el-card>
-
-        <!-- 账号表格 -->
-        <el-card shadow="never">
-          <template #header>
-            <div style="display:flex; justify-content:space-between; align-items:center">
-              <span>账号列表（{{ accounts.length }}）</span>
-              <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
-            </div>
-          </template>
-          <el-table :data="accounts" border style="width:100%">
-            <el-table-column prop="username" label="用户名" width="150" />
-            <el-table-column prop="type" label="类型" width="90" />
-            <el-table-column prop="profile" label="套餐" width="110">
-              <template #default="{ row }">{{ row.profile || '默认' }}</template>
-            </el-table-column>
-            <el-table-column label="已用配额" width="130">
-              <template #default="{ row }">
-                <span v-if="row.quota_mb > 0">{{ row.used_mb }} / {{ row.quota_mb }} MB</span>
-                <span v-else>{{ row.used_mb }} MB（不限）</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="到期" width="170">
-              <template #default="{ row }">
-                {{ row.expire_at ? new Date(row.expire_at * 1000).toLocaleString() : '永不过期' }}
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="110">
-              <template #default="{ row }">
-                <el-tag :type="statusType(statusOf(row))">{{ statusText(statusOf(row)) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="在线" width="80">
-              <template #default="{ row }">
-                <el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? '在线' : '离线' }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="250">
-              <template #default="{ row }">
-                <el-button size="small" @click="resetUsage(row)">重置用量</el-button>
-                <el-button size="small" @click="bindMac(row)">绑定MAC</el-button>
-                <el-button type="danger" size="small" @click="removeAccount(row)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-tab-pane>
-
-      <el-tab-pane label="套餐计费" name="billing">
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>新增套餐</template>
-          <el-form inline>
-            <el-form-item label="名称"><el-input v-model="planForm.name" placeholder="basic" style="width:130px" /></el-form-item>
-            <el-form-item label="价格(元)"><el-input-number v-model="planForm.price_yuan" :min="0" :precision="2" /></el-form-item>
-            <el-form-item label="天数"><el-input-number v-model="planForm.days" :min="0" /></el-form-item>
-            <el-form-item label="配额MB"><el-input-number v-model="planForm.quota_mb" :min="0" /></el-form-item>
-            <el-form-item><el-button type="primary" :loading="planSaving" @click="savePlans">保存套餐</el-button></el-form-item>
-          </el-form>
-        </el-card>
-
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>套餐列表（{{ plans.length }}）</template>
-          <el-table :data="plans" border style="width:100%">
-            <el-table-column prop="name" label="名称" />
-            <el-table-column prop="price_yuan" label="价格(元)" width="120" />
-            <el-table-column prop="days" label="天数" width="100" />
-            <el-table-column prop="quota_mb" label="配额MB" width="110" />
-          </el-table>
-        </el-card>
-
-        <el-card shadow="never">
-          <template #header>收入汇总</template>
-          <el-descriptions :column="2" border>
-            <el-descriptions-item label="账号总数">{{ summary.total_accounts }}</el-descriptions-item>
-            <el-descriptions-item label="在线">{{ summary.online }}</el-descriptions-item>
-            <el-descriptions-item label="已过期">{{ summary.expired }}</el-descriptions-item>
-            <el-descriptions-item label="超额">{{ summary.over_quota }}</el-descriptions-item>
-            <!-- 接口失败或字段缺失时 revenue 是 undefined，直接 .toFixed 会抛
-                 TypeError，整块收入汇总渲染不出来。 -->
-            <el-descriptions-item label="预计收入">
-              {{ money(summary.revenue) }} 元
-            </el-descriptions-item>
-          </el-descriptions>
-        </el-card>
-      </el-tab-pane>
-
-      <el-tab-pane label="流量计费/账单" name="accounting">
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>计费状态</template>
-          <el-alert v-if="acctError" type="error" :closable="false" show-icon :title="acctError" style="margin-bottom:10px" />
-          <el-descriptions :column="2" border>
-            <el-descriptions-item label="连接计费">
-              <el-tag :type="acctStatus.acct_enabled ? 'success' : 'danger'">
-                {{ acctStatus.acct_enabled ? '已启用' : '未启用' }}
-              </el-tag>
-            </el-descriptions-item>
-            <el-descriptions-item label="数据可用">
-              <el-tag :type="acctStatus.available ? 'success' : 'warning'">
-                {{ acctStatus.available ? '可用' : '不可用' }}
-              </el-tag>
-            </el-descriptions-item>
-            <el-descriptions-item label="连接总数">{{ acctStatus.conntrack_total }}</el-descriptions-item>
-            <el-descriptions-item label="带字节字段">{{ acctStatus.entries_with_bytes }}</el-descriptions-item>
-          </el-descriptions>
-          <div v-if="acctStatus.reason" style="margin-top:8px; color:#f56c6c; font-size:13px">{{ acctStatus.reason }}</div>
-        </el-card>
-
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>用量报表</template>
-          <el-table :data="acctReport" border style="width:100%">
-            <el-table-column prop="username" label="账号" width="150" />
-            <el-table-column prop="used_mb" label="已用(MB)" width="110" />
-            <el-table-column prop="quota_mb" label="配额(MB)" width="110">
-              <template #default="{ row }">{{ row.quota_mb > 0 ? row.quota_mb : '不限' }}</template>
-            </el-table-column>
-            <el-table-column prop="percent" label="使用率" width="100">
-              <template #default="{ row }">{{ row.percent }}%</template>
-            </el-table-column>
-            <el-table-column label="超量" width="90">
-              <template #default="{ row }">
-                <el-tag :type="row.exceeded ? 'danger' : 'success'" size="small">
-                  {{ row.exceeded ? '超额' : '正常' }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="last_seen" label="最近活跃" width="170">
-              <template #default="{ row }">
-                {{ row.last_seen ? new Date(row.last_seen * 1000).toLocaleString() : '-' }}
-              </template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-if="!acctReport.length" description="暂无用量数据" :image-size="60" />
-        </el-card>
-
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>账单管理</template>
-          <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center">
-            <el-button type="primary" :loading="generatingBills" @click="generateBills">生成账单</el-button>
-            <el-input-number v-model="periodDays" :min="1" :max="365" :step="1" style="width:120px" />
-            <span style="color:#666; font-size:13px">周期天数</span>
-          </div>
-          <el-alert v-if="billGenError" type="error" :closable="false" show-icon :title="billGenError" style="margin-bottom:10px" />
-          <el-alert v-if="skippedBills.length" type="warning" :closable="false" show-icon style="margin-bottom:10px">
-            <div v-for="(s, i) in skippedBills" :key="i">{{ s }}</div>
-          </el-alert>
-          <el-table :data="bills" border style="width:100%">
-            <el-table-column prop="id" label="账单ID" width="200" />
-            <el-table-column prop="username" label="账号" width="120" />
-            <el-table-column prop="plan_id" label="套餐" width="100" />
-            <el-table-column prop="amount" label="金额(元)" width="100">
-              <template #default="{ row }">{{ money(row.amount) }}</template>
-            </el-table-column>
-            <el-table-column prop="used_mb" label="已用(MB)" width="100" />
-            <el-table-column prop="quota_mb" label="配额(MB)" width="100">
-              <template #default="{ row }">{{ row.quota_mb > 0 ? row.quota_mb : '不限' }}</template>
-            </el-table-column>
-            <el-table-column prop="status" label="状态" width="90">
-              <template #default="{ row }">
-                <el-tag :type="row.status === 'paid' ? 'success' : row.status === 'overdue' ? 'danger' : row.status === 'waived' ? 'info' : 'warning'" size="small">
-                  {{ row.status }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="created_at" label="创建时间" width="170">
-              <template #default="{ row }">
-                {{ row.created_at ? new Date(row.created_at * 1000).toLocaleString() : '-' }}
-              </template>
-            </el-table-column>
-            <el-table-column prop="period_start" label="周期开始" width="170">
-              <template #default="{ row }">
-                {{ row.period_start ? new Date(row.period_start * 1000).toLocaleString() : '-' }}
-              </template>
-            </el-table-column>
-            <el-table-column prop="period_end" label="周期结束" width="170">
-              <template #default="{ row }">
-                {{ row.period_end ? new Date(row.period_end * 1000).toLocaleString() : '-' }}
-              </template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-if="!bills.length" description="暂无账单" :image-size="60" />
-        </el-card>
-      </el-tab-pane>
-
-      <!-- 登录方式 -->
-      <el-tab-pane label="登录方式" name="login">
-        <!-- SMS 卡片 -->
-        <el-card shadow="never" style="margin-bottom:16px">
-          <template #header>
-            <div style="display:flex; justify-content:space-between; align-items:center">
-              <span>短信验证码登录（SMS）</span>
-              <el-tag :type="smsConfigured ? 'success' : 'info'" size="small">
-                {{ smsConfigured ? '已配置' : '未配置' }}
-              </el-tag>
-            </div>
-          </template>
-          <el-alert v-if="smsError" type="error" :closable="false" show-icon :title="smsError" style="margin-bottom:10px" />
-          <el-form label-width="110px" label-position="left" size="small">
-            <el-form-item label="网关 URL">
-              <el-input v-model="smsConfig.url" placeholder="https://sms.example.com/send" />
-            </el-form-item>
-            <el-form-item label="请求方法">
-              <el-select v-model="smsConfig.method" style="width:120px">
-                <el-option label="POST" value="POST" />
-                <el-option label="GET" value="GET" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="正文模板">
-              <el-input v-model="smsConfig.body_template" type="textarea" :rows="3"
-                placeholder="您的验证码是 {{code}}，5分钟内有效" />
-            </el-form-item>
-            <el-form-item label="HTTP Headers">
-              <el-table :data="smsHeaders" border size="small" style="width:100%; margin-top:6px">
-                <el-table-column prop="key" label="Key" width="160" />
-                <el-table-column prop="value" label="Value" />
-                <el-table-column label="操作" width="80">
-                  <template #default="{ row }">
-                    <el-button size="small" type="danger" @click="removeHeader(row)">删</el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-              <div style="display:flex; gap:6px; margin-top:6px">
-                <el-input v-model="newHeaderKey" placeholder="key" style="width:120px" />
-                <el-input v-model="newHeaderValue" placeholder="value" style="width:160px" />
-                <el-button size="small" @click="addHeader">+</el-button>
-              </div>
-            </el-form-item>
-          </el-form>
-          <div style="display:flex; gap:8px; margin-top:12px">
-            <el-button type="primary" :loading="smsSaving" @click="saveSmsConfig">保存配置</el-button>
-            <el-button :loading="smsTesting" @click="testSms">测试发送</el-button>
-          </div>
-          <el-card shadow="never" style="margin-top:12px">
-            <template #header>验证码校验测试</template>
-            <el-form inline style="margin-bottom:8px">
-              <el-form-item label="手机号">
-                <el-input v-model="smsTestPhone" placeholder="13800138000" style="width:160px" />
-              </el-form-item>
-              <el-form-item label="验证码">
-                <el-input v-model="smsTestCode" placeholder="6位码" style="width:120px" />
-              </el-form-item>
-              <el-form-item>
-                <el-button type="primary" :loading="smsVerifying" @click="verifySms">校验验证码</el-button>
-              </el-form-item>
-            </el-form>
-          </el-card>
-        </el-card>
-
-        <!-- 微信卡片 -->
-        <el-card shadow="never">
-          <template #header>
-            <div style="display:flex; justify-content:space-between; align-items:center">
-              <span>微信登录</span>
-              <el-tag :type="wechatConfigured ? 'success' : 'info'" size="small">
-                {{ wechatConfigured ? '已配置' : '未配置' }}
-              </el-tag>
-            </div>
-          </template>
-          <el-alert v-if="wechatError" type="error" :closable="false" show-icon :title="wechatError" style="margin-bottom:10px" />
-          <el-form label-width="110px" label-position="left" size="small">
-            <el-form-item label="AppID">
-              <el-input v-model="wechatConfig.appid" placeholder="wx..." />
-            </el-form-item>
-            <el-form-item label="AppSecret">
-              <el-input v-model="wechatConfig.appsecret" type="password" show-password
-                :placeholder="wechatSecretSet ? '已设置（掩码，留空不修改）' : 'AppSecret'"
-                @input="onWechatSecretInput" />
-              <span class="hint" style="color:#909399">GET 返回掩码；仅在手动改动时提交，未改动时后端保留旧值</span>
-            </el-form-item>
-          </el-form>
-          <div style="display:flex; gap:8px; margin-top:12px">
-            <el-button type="primary" :loading="wechatSaving" @click="saveWechatConfig">保存配置</el-button>
-            <el-button :loading="wechatLogining" @click="wechatLogin">测试登录</el-button>
-          </div>
-          <el-card shadow="never" style="margin-top:12px">
-            <template #header>Code 换 OpenID 测试</template>
-            <el-form inline style="margin-bottom:8px">
-              <el-form-item label="微信 code">
-                <el-input v-model="wechatTestCode" placeholder="前端页面换取的 code" style="width:260px" />
-              </el-form-item>
-              <el-form-item>
-                <el-button type="primary" :loading="wechatVerifying" @click="verifyWechat">换取 openid</el-button>
-              </el-form-item>
-            </el-form>
-          </el-card>
-        </el-card>
-      </el-tab-pane>
-    </el-tabs>
-  </div>
-</template>
-
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue';
 // 金额缺失时显示 —，不要 undefined / TypeError
@@ -921,13 +575,438 @@ async function loadAccountingAll() {
   await Promise.all([loadAccountingStatus(), loadAccountingReport(), loadBills()]);
 }
 
+// ── conntrack 用量 ──
+const connTop = ref(20);
+const connLoading = ref(false);
+const connError = ref('');
+const connItems = ref<any[]>([]);
+const connTotal = ref(0);
+
+function humanBytes(n: number): string {
+  if (!n) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return v.toFixed(2) + ' ' + units[i];
+}
+
+async function loadConntrack() {
+  connLoading.value = true;
+  connError.value = '';
+  connItems.value = [];
+  connTotal.value = 0;
+  try {
+    const res = await api.get('/api/v1/accounting/conntrack', { params: { top: connTop.value } });
+    connItems.value = res.data?.items || res.data?.entries || [];
+    connTotal.value = res.data?.total_bytes || 0;
+  } catch (e: any) {
+    const d = e?.response?.data;
+    // api/index.ts 拦截器已把中文 detail 换到 message 上（detail 留英文类别），
+    // 这里必须 message 优先，否则提示条显示 "read failed" 这种无信息量的英文。
+    connError.value = d?.message || d?.detail || '加载失败';
+  } finally {
+    connLoading.value = false;
+  }
+}
+
 onMounted(() => {
   loadAll();
   loadSmsConfig();
   loadWechatConfig();
   loadAccountingAll();
+  loadConntrack();
 });
 </script>
+
+<template>
+  <div>
+    <el-tabs v-model="tab">
+      <el-tab-pane label="账号" name="accounts">
+        <!-- 统计卡片 -->
+        <el-row :gutter="12" style="margin-bottom:16px">
+          <el-col :span="6">
+            <el-card shadow="hover"><div class="stat-num">{{ summary.total_accounts }}</div><div class="stat-label">账号总数</div></el-card>
+          </el-col>
+          <el-col :span="6">
+            <el-card shadow="hover"><div class="stat-num" style="color:#3fb950">{{ summary.online }}</div><div class="stat-label">在线</div></el-card>
+          </el-col>
+          <el-col :span="6">
+            <el-card shadow="hover"><div class="stat-num" style="color:#f85149">{{ summary.expired }}</div><div class="stat-label">已过期</div></el-card>
+          </el-col>
+          <el-col :span="6">
+            <el-card shadow="hover"><div class="stat-num" style="color:#d29922">{{ summary.over_quota }}</div><div class="stat-label">超额</div></el-card>
+          </el-col>
+        </el-row>
+
+        <!-- 新建表单 -->
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>新建账号</template>
+          <el-form inline>
+            <el-form-item label="用户名"><el-input v-model="form.username" placeholder="3-32位" style="width:150px" /></el-form-item>
+            <el-form-item label="密码"><el-input v-model="form.password" placeholder="6-64位" style="width:150px" /></el-form-item>
+            <el-form-item label="类型">
+              <el-select v-model="form.type" style="width:120px">
+                <el-option label="PPPoE" value="pppoe" />
+                <el-option label="Portal" value="portal" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="套餐"><el-input v-model="form.profile" placeholder="默认" style="width:120px" /></el-form-item>
+            <el-form-item label="配额MB"><el-input-number v-model="form.quota_mb" :min="0" /></el-form-item>
+            <el-form-item label="有效天数"><el-input-number v-model="form.expire_days" :min="0" /></el-form-item>
+            <el-form-item><el-button type="primary" :loading="saving" @click="createAccount">创建</el-button></el-form-item>
+          </el-form>
+        </el-card>
+
+        <!-- 批量导入 -->
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>批量导入（CSV，每行一条）</template>
+          <div style="margin-bottom:8px; color:#666; font-size:13px">
+            格式：<code>username,password,type,profile,quota_mb,expire_days</code>
+            （type 为 pppoe 或 portal；quota_mb 为 0 表示不限；expire_days 为 0 表示永不过期；以 # 开头为注释）
+          </div>
+          <el-input v-model="importText" type="textarea" :rows="5" placeholder="user1,pass123,pppoe,basic,1024,30" />
+          <div style="margin-top:8px">
+            <el-button type="primary" :loading="importing" @click="doImport">导入</el-button>
+            <span v-if="importResult" style="margin-left:12px; color:#3fb950">
+              成功 {{ importResult.created }} 条<template v-if="importResult.errors && importResult.errors.length">，失败 {{ importResult.errors.length }} 条</template>
+            </span>
+          </div>
+          <el-alert v-if="importErrors.length" type="error" :closable="false" style="margin-top:8px">
+            <div v-for="(e, i) in importErrors" :key="i">{{ e }}</div>
+          </el-alert>
+        </el-card>
+
+        <!-- 账号表格 -->
+        <el-card shadow="never">
+          <template #header>
+            <div style="display:flex; justify-content:space-between; align-items:center">
+              <span>账号列表（{{ accounts.length }}）</span>
+              <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
+            </div>
+          </template>
+          <el-table :data="accounts" border style="width:100%">
+            <el-table-column prop="username" label="用户名" width="150" />
+            <el-table-column prop="type" label="类型" width="90" />
+            <el-table-column prop="profile" label="套餐" width="110">
+              <template #default="{ row }">{{ row.profile || '默认' }}</template>
+            </el-table-column>
+            <el-table-column label="已用配额" width="130">
+              <template #default="{ row }">
+                <span v-if="row.quota_mb > 0">{{ row.used_mb }} / {{ row.quota_mb }} MB</span>
+                <span v-else>{{ row.used_mb }} MB（不限）</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="到期" width="170">
+              <template #default="{ row }">
+                {{ row.expire_at ? new Date(row.expire_at * 1000).toLocaleString() : '永不过期' }}
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-tag :type="statusType(statusOf(row))">{{ statusText(statusOf(row)) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="在线" width="80">
+              <template #default="{ row }">
+                <el-tag :type="row.online ? 'success' : 'info'" size="small">{{ row.online ? '在线' : '离线' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="250">
+              <template #default="{ row }">
+                <el-button size="small" @click="resetUsage(row)">重置用量</el-button>
+                <el-button size="small" @click="bindMac(row)">绑定MAC</el-button>
+                <el-button type="danger" size="small" @click="removeAccount(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane label="套餐计费" name="billing">
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>新增套餐</template>
+          <el-form inline>
+            <el-form-item label="名称"><el-input v-model="planForm.name" placeholder="basic" style="width:130px" /></el-form-item>
+            <el-form-item label="价格(元)"><el-input-number v-model="planForm.price_yuan" :min="0" :precision="2" /></el-form-item>
+            <el-form-item label="天数"><el-input-number v-model="planForm.days" :min="0" /></el-form-item>
+            <el-form-item label="配额MB"><el-input-number v-model="planForm.quota_mb" :min="0" /></el-form-item>
+            <el-form-item><el-button type="primary" :loading="planSaving" @click="savePlans">保存套餐</el-button></el-form-item>
+          </el-form>
+        </el-card>
+
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>套餐列表（{{ plans.length }}）</template>
+          <el-table :data="plans" border style="width:100%">
+            <el-table-column prop="name" label="名称" />
+            <el-table-column prop="price_yuan" label="价格(元)" width="120" />
+            <el-table-column prop="days" label="天数" width="100" />
+            <el-table-column prop="quota_mb" label="配额MB" width="110" />
+          </el-table>
+        </el-card>
+
+        <el-card shadow="never">
+          <template #header>收入汇总</template>
+          <el-descriptions :column="2" border>
+            <el-descriptions-item label="账号总数">{{ summary.total_accounts }}</el-descriptions-item>
+            <el-descriptions-item label="在线">{{ summary.online }}</el-descriptions-item>
+            <el-descriptions-item label="已过期">{{ summary.expired }}</el-descriptions-item>
+            <el-descriptions-item label="超额">{{ summary.over_quota }}</el-descriptions-item>
+            <!-- 接口失败或字段缺失时 revenue 是 undefined，直接 .toFixed 会抛
+                 TypeError，整块收入汇总渲染不出来。 -->
+            <el-descriptions-item label="预计收入">
+              {{ money(summary.revenue) }} 元
+            </el-descriptions-item>
+          </el-descriptions>
+        </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane label="流量计费/账单" name="accounting">
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>计费状态</template>
+          <el-alert v-if="acctError" type="error" :closable="false" show-icon :title="acctError" style="margin-bottom:10px" />
+          <el-descriptions :column="2" border>
+            <el-descriptions-item label="连接计费">
+              <el-tag :type="acctStatus.acct_enabled ? 'success' : 'danger'">
+                {{ acctStatus.acct_enabled ? '已启用' : '未启用' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="数据可用">
+              <el-tag :type="acctStatus.available ? 'success' : 'warning'">
+                {{ acctStatus.available ? '可用' : '不可用' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="连接总数">{{ acctStatus.conntrack_total }}</el-descriptions-item>
+            <el-descriptions-item label="带字节字段">{{ acctStatus.entries_with_bytes }}</el-descriptions-item>
+          </el-descriptions>
+          <div v-if="acctStatus.reason" style="margin-top:8px; color:#f56c6c; font-size:13px">{{ acctStatus.reason }}</div>
+        </el-card>
+
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>用量报表</template>
+          <el-table :data="acctReport" border style="width:100%">
+            <el-table-column prop="username" label="账号" width="150" />
+            <el-table-column prop="used_mb" label="已用(MB)" width="110" />
+            <el-table-column prop="quota_mb" label="配额(MB)" width="110">
+              <template #default="{ row }">{{ row.quota_mb > 0 ? row.quota_mb : '不限' }}</template>
+            </el-table-column>
+            <el-table-column prop="percent" label="使用率" width="100">
+              <template #default="{ row }">{{ row.percent }}%</template>
+            </el-table-column>
+            <el-table-column label="超量" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.exceeded ? 'danger' : 'success'" size="small">
+                  {{ row.exceeded ? '超额' : '正常' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="last_seen" label="最近活跃" width="170">
+              <template #default="{ row }">
+                {{ row.last_seen ? new Date(row.last_seen * 1000).toLocaleString() : '-' }}
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!acctReport.length" description="暂无用量数据" :image-size="60" />
+        </el-card>
+
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>账单管理</template>
+          <div style="display:flex; gap:8px; margin-bottom:12px; align-items:center">
+            <el-button type="primary" :loading="generatingBills" @click="generateBills">生成账单</el-button>
+            <el-input-number v-model="periodDays" :min="1" :max="365" :step="1" style="width:120px" />
+            <span style="color:#666; font-size:13px">周期天数</span>
+          </div>
+          <el-alert v-if="billGenError" type="error" :closable="false" show-icon :title="billGenError" style="margin-bottom:10px" />
+          <el-alert v-if="skippedBills.length" type="warning" :closable="false" show-icon style="margin-bottom:10px">
+            <div v-for="(s, i) in skippedBills" :key="i">{{ s }}</div>
+          </el-alert>
+          <el-table :data="bills" border style="width:100%">
+            <el-table-column prop="id" label="账单ID" width="200" />
+            <el-table-column prop="username" label="账号" width="120" />
+            <el-table-column prop="plan_id" label="套餐" width="100" />
+            <el-table-column prop="amount" label="金额(元)" width="100">
+              <template #default="{ row }">{{ money(row.amount) }}</template>
+            </el-table-column>
+            <el-table-column prop="used_mb" label="已用(MB)" width="100" />
+            <el-table-column prop="quota_mb" label="配额(MB)" width="100">
+              <template #default="{ row }">{{ row.quota_mb > 0 ? row.quota_mb : '不限' }}</template>
+            </el-table-column>
+            <el-table-column prop="status" label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.status === 'paid' ? 'success' : row.status === 'overdue' ? 'danger' : row.status === 'waived' ? 'info' : 'warning'" size="small">
+                  {{ row.status }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="created_at" label="创建时间" width="170">
+              <template #default="{ row }">
+                {{ row.created_at ? new Date(row.created_at * 1000).toLocaleString() : '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="period_start" label="周期开始" width="170">
+              <template #default="{ row }">
+                {{ row.period_start ? new Date(row.period_start * 1000).toLocaleString() : '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="period_end" label="周期结束" width="170">
+              <template #default="{ row }">
+                {{ row.period_end ? new Date(row.period_end * 1000).toLocaleString() : '-' }}
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-empty v-if="!bills.length" description="暂无账单" :image-size="60" />
+        </el-card>
+      </el-tab-pane>
+
+      <!-- 登录方式 -->
+      <el-tab-pane label="登录方式" name="login">
+        <!-- SMS 卡片 -->
+        <el-card shadow="never" style="margin-bottom:16px">
+          <template #header>
+            <div style="display:flex; justify-content:space-between; align-items:center">
+              <span>短信验证码登录（SMS）</span>
+              <el-tag :type="smsConfigured ? 'success' : 'info'" size="small">
+                {{ smsConfigured ? '已配置' : '未配置' }}
+              </el-tag>
+            </div>
+          </template>
+          <el-alert v-if="smsError" type="error" :closable="false" show-icon :title="smsError" style="margin-bottom:10px" />
+          <el-form label-width="110px" label-position="left" size="small">
+            <el-form-item label="网关 URL">
+              <el-input v-model="smsConfig.url" :placeholder="'https://sms.example.com/send'" />
+            </el-form-item>
+            <el-form-item label="请求方法">
+              <el-select v-model="smsConfig.method" style="width:120px">
+                <el-option label="POST" value="POST" />
+                <el-option label="GET" value="GET" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="正文模板">
+              <el-input v-model="smsConfig.body_template" type="textarea" :rows="3"
+                placeholder="您的验证码是 {{code}}，5分钟内有效" />
+            </el-form-item>
+            <el-form-item label="HTTP Headers">
+              <el-table :data="smsHeaders" border size="small" style="width:100%; margin-top:6px">
+                <el-table-column prop="key" label="Key" width="160" />
+                <el-table-column prop="value" label="Value" />
+                <el-table-column label="操作" width="80">
+                  <template #default="{ row }">
+                    <el-button size="small" type="danger" @click="removeHeader(row)">删</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+              <div style="display:flex; gap:6px; margin-top:6px">
+                <el-input v-model="newHeaderKey" placeholder="key" style="width:120px" />
+                <el-input v-model="newHeaderValue" placeholder="value" style="width:160px" />
+                <el-button size="small" @click="addHeader">+</el-button>
+              </div>
+            </el-form-item>
+          </el-form>
+          <div style="display:flex; gap:8px; margin-top:12px">
+            <el-button type="primary" :loading="smsSaving" @click="saveSmsConfig">保存配置</el-button>
+            <el-button :loading="smsTesting" @click="testSms">测试发送</el-button>
+          </div>
+          <el-card shadow="never" style="margin-top:12px">
+            <template #header>验证码校验测试</template>
+            <el-form inline style="margin-bottom:8px">
+              <el-form-item label="手机号">
+                <el-input v-model="smsTestPhone" placeholder="13800138000" style="width:160px" />
+              </el-form-item>
+              <el-form-item label="验证码">
+                <el-input v-model="smsTestCode" placeholder="6位码" style="width:120px" />
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" :loading="smsVerifying" @click="verifySms">校验验证码</el-button>
+              </el-form-item>
+            </el-form>
+          </el-card>
+        </el-card>
+
+        <!-- 微信卡片 -->
+        <el-card shadow="never">
+          <template #header>
+            <div style="display:flex; justify-content:space-between; align-items:center">
+              <span>微信登录</span>
+              <el-tag :type="wechatConfigured ? 'success' : 'info'" size="small">
+                {{ wechatConfigured ? '已配置' : '未配置' }}
+              </el-tag>
+            </div>
+          </template>
+          <el-alert v-if="wechatError" type="error" :closable="false" show-icon :title="wechatError" style="margin-bottom:10px" />
+          <el-form label-width="110px" label-position="left" size="small">
+            <el-form-item label="AppID">
+              <el-input v-model="wechatConfig.appid" placeholder="wx..." />
+            </el-form-item>
+            <el-form-item label="AppSecret">
+              <el-input v-model="wechatConfig.appsecret" type="password" show-password
+                :placeholder="wechatSecretSet ? '已设置（掩码，留空不修改）' : 'AppSecret'"
+                @input="onWechatSecretInput" />
+              <span class="hint" style="color:#909399">GET 返回掩码；仅在手动改动时提交，未改动时后端保留旧值</span>
+            </el-form-item>
+          </el-form>
+          <div style="display:flex; gap:8px; margin-top:12px">
+            <el-button type="primary" :loading="wechatSaving" @click="saveWechatConfig">保存配置</el-button>
+            <el-button :loading="wechatLogining" @click="wechatLogin">测试登录</el-button>
+          </div>
+          <el-card shadow="never" style="margin-top:12px">
+            <template #header>Code 换 OpenID 测试</template>
+            <el-form inline style="margin-bottom:8px">
+              <el-form-item label="微信 code">
+                <el-input v-model="wechatTestCode" placeholder="前端页面换取的 code" style="width:260px" />
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" :loading="wechatVerifying" @click="verifyWechat">换取 openid</el-button>
+              </el-form-item>
+            </el-form>
+          </el-card>
+        </el-card>
+      </el-tab-pane>
+
+    </el-tabs>
+
+    <el-card shadow="never" style="margin-top:16px">
+      <template #header>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">
+          <span>连接用量（conntrack）</span>
+          <div style="display:flex; align-items:center; gap:8px">
+            <el-select v-model="connTop" size="small" style="width:90px" @change="loadConntrack">
+              <el-option label="10" :value="10" />
+              <el-option label="20" :value="20" />
+              <el-option label="50" :value="50" />
+            </el-select>
+            <el-button size="small" :loading="connLoading" @click="loadConntrack">刷新</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert v-if="connError" type="warning" :closable="false" show-icon style="margin-bottom:12px"
+        :title="connError" description="需要 root 权限或 conntrack 未加载" />
+
+      <div v-if="!connError && connItems.length === 0 && !connLoading" style="color:#909399; padding:12px 0">
+        当前没有连接记录
+      </div>
+
+      <el-table v-else :data="connItems" v-loading="connLoading" size="small"
+        :empty-text="connError ? '读取失败（见上方错误）' : '当前没有连接记录'">
+        <el-table-column prop="src_ip" label="源 IP" min-width="140" />
+        <el-table-column prop="dst_ip" label="目的 IP" min-width="140" />
+        <el-table-column label="字节" min-width="120">
+          <template #default="{ row }">{{ humanBytes(row.bytes) }}</template>
+        </el-table-column>
+        <el-table-column prop="packets" label="包数" min-width="90" />
+      </el-table>
+
+      <div v-if="!connError && connItems.length" style="margin-top:12px; color:#606266; font-size:13px">
+        合计字节：{{ humanBytes(connTotal) }}
+      </div>
+    </el-card>
+
+
+  </div>
+</template>
 
 <style scoped>
 .stat-num {

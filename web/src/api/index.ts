@@ -32,8 +32,13 @@ api.interceptors.response.use(
       const detail = typeof body.detail === 'string' ? body.detail.trim() : '';
       const msg = typeof body.message === 'string' ? body.message.trim() : '';
       if (detail && detail !== msg) {
-        body.detail = msg || detail; // 保留英文类别，便于排查
-        body.message = detail; // 页面显示的是这个
+        // 历史约定：页面统一显示 message；detail 里留英文类别便于排查。
+        // 但页面里读 detail 优先的写法也很常见（同一个中文说明换个字段名而已），
+        // 让两种写法都拿到中文可读文案，英文类别另存 category，避免出现
+        // "list files failed" / "read failed" 这种无信息量的英文提示。
+        body.category = msg;
+        body.detail = detail; // 中文（后端 detail 本来就是中文）
+        body.message = detail;
       }
     }
     if (err?.response?.status === 401) {
@@ -47,7 +52,7 @@ api.interceptors.response.use(
       localStorage.removeItem('router_token');
       if (window.location.pathname !== '/login') {
         // 静默跳转会让人以为是页面出问题；明确提示是登录态过期
-        const reason = body?.detail && /expire/i.test(String(body.detail)) ? '登录已过期，请重新登录' : '登录已失效，请重新登录';
+        const reason = /expire/i.test(String(body?.category || body?.detail || '')) ? '登录已过期，请重新登录' : '登录已失效，请重新登录';
         window.alert(reason);
         window.location.href = '/login';
       }

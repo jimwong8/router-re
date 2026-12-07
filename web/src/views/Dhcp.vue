@@ -164,40 +164,18 @@
               <th style="text-align:left;padding:4px;width:170px">类型</th>
             </tr>
           </thead>
-          <tbody>
-            <tr v-for="(row, idx) in form.customOptions" :key="idx">
-              <td>
-                <el-input-number
-                  v-model="row.code"
-                  :min="1"
-                  :max="254"
-                  :controls="false"
-                  size="small"
-                  style="width:100%"
-                  placeholder="如 66"
-                />
-              </td>
-              <td>
-                <el-input v-model="row.value" size="small" placeholder="如 pxelinux.0 / tftp://192.168.1.2/pxelinux.0" />
-              </td>
-              <td>
-                <el-input v-model="row.tag" size="small" placeholder="可选，只发给打了该 tag 的客户端" />
-              </td>
-              <td>
-                <el-button type="danger" link size="small" @click="removeOption(row)">删除</el-button>
-              </td>
-              <td>
-                <select v-model="row.type" class="dhcp-opt-select">
-                  <option value="">自动</option>
-                  <option value="string">string</option>
-                  <option value="ip">ip</option>
-                  <option value="ipv4list">ipv4list</option>
-                  <option value="hex">hex</option>
-                  <option value="cidr_gw_list">cidr_gw_list(121)</option>
-                </select>
-              </td>
-            </tr>
-          </tbody>
+          <template v-for="(row, idx) in form.customOptions" :key="idx">
+                      <div class="dhcp-opt-row">
+                        <el-input-number v-model="row.code" :min="1" :max="254" :controls="false" size="small" style="width:100%" placeholder="如 66" />
+                        <el-input v-model="row.value" size="small" placeholder="如 pxelinux.0" />
+                        <el-input v-model="row.tag" size="small" placeholder="tag" />
+                        <el-button type="danger" link size="small" @click="removeOption(row)">删除</el-button>
+                        <select v-model="row.type" class="dhcp-opt-select">
+                          <option value="">自动</option>
+                          <option value="string">string</option>
+                        </select>
+                      </div>
+                    </template>
         </table>
       </div>
 

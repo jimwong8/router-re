@@ -43,7 +43,7 @@
               <el-input v-model="form.title" placeholder="门户标题" />
             </el-form-item>
             <el-form-item label="Logo URL">
-              <el-input v-model="form.logo_url" placeholder="https://..." />
+              <el-input v-model="form.logo_url" :placeholder="'https://...'" />
             </el-form-item>
             <el-form-item label="背景色">
               <el-color-picker v-model="form.bg_color" show-alpha />
