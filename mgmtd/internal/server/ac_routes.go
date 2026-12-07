@@ -5,6 +5,8 @@ package server
 // 不实现厂商私有 AC 协议。契约由主控冻结，lane 只填实现、禁改本函数签名与注册行。
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -20,6 +22,12 @@ const (
 	errACBadRequest = 13961
 	errACNotFound   = 13962
 	errACStore      = 13963
+
+	// w12-ac-token：设备 token 管理端点的错误码。接在项目现有最大错误码
+	// （mgmtd/internal/server 内已用到 11910）之后顺序使用。
+	errACTokenBadRequest = 11911 // JSON 体无法解析
+	errACTokenInvalid    = 11912 // token 形态非法（长度/字符集）
+	errACTokenStore      = 11913 // store 读写失败
 )
 
 // acOnlineWindow 在线判定窗口：心跳 last_seen 距今不超过 5 分钟视为在线。
@@ -47,7 +55,86 @@ type acTemplate struct {
 const (
 	acStoreSection   = "ac"
 	acTemplateOption = "template"
+	// w12-ac-token：AP 侧设备 token 存在 ac/ap_token（单值，整台 AC 共用一个
+	// 设备 token）。空串等价于未设置：此时 AP 侧端点只认管理员 Bearer token。
+	acTokenOption = "ap_token"
 )
+
+// acGetDeviceToken 读取设备 token；未设置返回空串。
+func (s *Server) acGetDeviceToken() (string, error) {
+	raw, err := s.store.Get(acStoreSection, acTokenOption)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(raw), nil
+}
+
+// acSetDeviceToken 写入设备 token；空串表示清除（Unset，让"未设置"与"设成空串"
+// 在存储层不可区分的情形不存在）。
+func (s *Server) acSetDeviceToken(tok string) error {
+	if tok == "" {
+		return s.store.Unset(acStoreSection, acTokenOption)
+	}
+	return s.store.Set(acStoreSection, acTokenOption, tok)
+}
+
+// acValidDeviceToken：8-128 字符，可打印 ASCII 且不含空白。
+// 设备 token 会出现在 AP 的请求头里，含空白/控制字符既不好配置也可能被中间件
+// 截断，所以直接拒绝而不是悄悄 trim。
+func acValidDeviceToken(tok string) bool {
+	if n := len(tok); n < 8 || n > 128 {
+		return false
+	}
+	for _, r := range tok {
+		if r <= 0x20 || r >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// acTokenEqual 对两个 token 做常量时间比较。先各自 SHA-256 再比定长摘要，
+// 这样比较耗时与 token 长度无关（subtle.ConstantTimeCompare 对不等长输入会
+// 立即返回，长度本身会被计时侧信道泄漏）。
+func acTokenEqual(a, b string) bool {
+	ha := sha256.Sum256([]byte(a))
+	hb := sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
+}
+
+// acAuth 是 AP 侧端点（config 拉取 / heartbeat）的鉴权中间件：
+//   - 请求头 X-AC-Token 非空且与 store 中 ac/ap_token 常量时间相等 → 放行；
+//   - 其余情况回落到管理员 Bearer token（s.auth 全逻辑：会话代数、RBAC、
+//     空请求体守卫都在里面，不重复实现）。
+//
+// store 里没设 token 时设备路径恒不成立，等于只认管理员 token——这是刻意的
+// 失败关闭：漏配 token 不会意外把含明文 passphrase 的配置接口开放给任何人。
+func (s *Server) acAuth(next http.HandlerFunc) http.HandlerFunc {
+	admin := s.auth(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := r.Header.Get("X-AC-Token")
+		if got != "" {
+			want, err := s.acGetDeviceToken()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError,
+					errBody(errACStore, "ac store read failed", err.Error()))
+				return
+			}
+			if want != "" && acTokenEqual(got, want) {
+				next(w, r)
+				return
+			}
+			// 带了 X-AC-Token 但不对：明确回 401，而不是落到 s.auth 报
+			// "missing token"——那会让现场排障以为 AP 没发头。
+			if got != "" && (want == "" || !acTokenEqual(got, want)) {
+				writeJSON(w, http.StatusUnauthorized,
+					errBody(10003, "unauthorized", "X-AC-Token 与设备 token 不匹配（或管理员未设置设备 token）"))
+				return
+			}
+		}
+		admin(w, r)
+	}
+}
 
 // acAPOption 返回 AP 在 store 里的 option 名（section=ac）。
 func acAPOption(mac string) string { return "ap/" + mac }
@@ -285,6 +372,32 @@ func acStoreErr(w http.ResponseWriter, err error, what string) {
 	writeJSON(w, http.StatusInternalServerError, errBody(errACStore, "ac store "+what, err.Error()))
 }
 
+// handleACAPDelete DELETE /api/v1/ac/aps/{mac} — 从注册表移除一台 AP。
+// 不存在返回 404/13962；store 故障返回 500/13963（与 mesh 删除同一语义）。
+func (s *Server) handleACAPDelete(w http.ResponseWriter, r *http.Request) {
+	mac, ok := acNormalizeMAC(r.PathValue("mac"))
+	if !ok {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(errACBadRequest, "invalid mac",
+			"mac 必须是 6 组十六进制（aa:bb:cc:dd:ee:ff 或连字符形式）"))
+		return
+	}
+	existing, err := s.acGetAP(mac)
+	if err != nil {
+		acStoreErr(w, err, "read failed")
+		return
+	}
+	if existing == nil {
+		writeJSON(w, http.StatusNotFound, errBody(errACNotFound, "ap not registered",
+			"AP "+mac+" 未注册，无需删除"))
+		return
+	}
+	if err := s.store.Unset(acStoreSection, acAPOption(mac)); err != nil {
+		acStoreErr(w, err, "delete failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"deleted": true, "mac": mac})
+}
+
 // handleACAPList GET /api/v1/ac/aps — 注册表列表，online 按 last_seen 5 分钟内计算。
 func (s *Server) handleACAPList(w http.ResponseWriter, r *http.Request) {
 	aps, err := s.acListAPs()
@@ -507,13 +620,58 @@ func (s *Server) handleACHeartbeat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, acViewOf(ap))
 }
 
+// handleACTokenGet GET /api/v1/ac/token — 只回 token_set 布尔，绝不回显明文。
+// 连"token 已设置但值是多少"都不给管理员读：需要轮换就重新 POST 一个。
+func (s *Server) handleACTokenGet(w http.ResponseWriter, r *http.Request) {
+	tok, err := s.acGetDeviceToken()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError,
+			errBody(errACTokenStore, "ac token read failed", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"token_set": tok != ""})
+}
+
+// handleACTokenSet POST /api/v1/ac/token {token} — 设置/清除 AP 设备 token。
+// token 为空串 = 清除（此后 AP 侧端点只认管理员 token）；非空须 8-128 个
+// 可打印非空白 ASCII。响应只回 token_set，不回明文。
+func (s *Server) handleACTokenSet(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest,
+			errBody(errACTokenBadRequest, "invalid json", err.Error()))
+		return
+	}
+	tok := req.Token
+	if tok != "" && !acValidDeviceToken(tok) {
+		writeJSON(w, http.StatusUnprocessableEntity,
+			errBody(errACTokenInvalid, "invalid token",
+				"token 必须为 8-128 个可打印且不含空白的 ASCII 字符；空串表示清除"))
+		return
+	}
+	if err := s.acSetDeviceToken(tok); err != nil {
+		writeJSON(w, http.StatusInternalServerError,
+			errBody(errACTokenStore, "ac token write failed", err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"token_set": tok != ""})
+}
+
 func (s *Server) registerACRoutes(mux *http.ServeMux) {
 	// w11-ac-core: 注册行（方法+路径）由主控冻结，仅把 501 桩体替换为真实 handler。
 	// 全部 s.auth；写操作（注册/模板/心跳）加 s.auditWrap。
+	// w12-ac-token: config/heartbeat 改用 acAuth（管理员 token 或 X-AC-Token），
+	// 新增 token 的 GET/POST 管理端点（仅管理员）。
 	mux.HandleFunc("GET /api/v1/ac/aps", s.auth(s.handleACAPList))
 	mux.HandleFunc("POST /api/v1/ac/aps", s.auth(s.auditWrap("ac.aps.set", s.handleACAPUpsert)))
+	// 注册了却删不掉会把探针/退役 AP 永久留在列表里（upsert 只增不减）。
+	mux.HandleFunc("DELETE /api/v1/ac/aps/{mac}", s.auth(s.auditWrap("ac.aps.delete", s.handleACAPDelete)))
 	mux.HandleFunc("GET /api/v1/ac/template", s.auth(s.handleACTemplateGet))
 	mux.HandleFunc("POST /api/v1/ac/template", s.auth(s.auditWrap("ac.template.set", s.handleACTemplateSet)))
-	mux.HandleFunc("GET /api/v1/ac/config/{mac}", s.auth(s.handleACConfig))
-	mux.HandleFunc("POST /api/v1/ac/heartbeat", s.auth(s.auditWrap("ac.heartbeat", s.handleACHeartbeat)))
+	mux.HandleFunc("GET /api/v1/ac/token", s.auth(s.handleACTokenGet))
+	mux.HandleFunc("POST /api/v1/ac/token", s.auth(s.auditWrap("ac.token.set", s.handleACTokenSet)))
+	mux.HandleFunc("GET /api/v1/ac/config/{mac}", s.acAuth(s.handleACConfig))
+	mux.HandleFunc("POST /api/v1/ac/heartbeat", s.acAuth(s.auditWrap("ac.heartbeat", s.handleACHeartbeat)))
 }

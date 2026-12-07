@@ -111,6 +111,7 @@ export const navGroups: NavGroup[] = [
     ik: 'wireless_manage',
     items: [
       { path: '/wireless', label: 'AP 管理', ik: 'ac_status' },
+      { path: '/mesh', label: 'Mesh 管理', ik: 'ac_status' },
       { path: '/ac', label: 'AC 控制器', ik: 'ac_status' },
     ],
   },

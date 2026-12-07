@@ -58,6 +58,10 @@ type portalService struct {
 	sms *portalauth.SMS
 	wx  *portalauth.WeChat
 
+	// mgmt 是所属管理端 Server 的背引：voucher 认证要经它访问卡密库
+	//（store 的 voucher/list + 核销锁）。测试可留 nil，此时如实报未配置。
+	mgmt *Server
+
 	wxMu    sync.Mutex
 	wxState string // 最近一次微信授权的 state，回调时校验并清除
 }
@@ -77,6 +81,7 @@ func (s *Server) startPortalService() *portalService {
 		limiter:  newLoginLimiter(portalAuthMaxPerWindow, portalAuthWindow),
 		port:     port,
 		password: s.portalAuthPassword(),
+		mgmt:     s,
 	}
 	// 短信/微信网关配置：store(portal 段) 优先，env 回退。
 	gwCfg := portalauth.LoadConfig(s.store, os.Getenv)
@@ -253,7 +258,28 @@ func (ps *portalService) checkCredential(t authportal.Template, r *http.Request)
 		}
 		return nil
 	case "voucher":
-		return fmt.Errorf("卡密认证尚未配置，请联系管理员")
+		// 卡密认证（w12-voucher-auth）：credential 格式为 CODE:PASSWORD，
+		// 按首个冒号切分（密码段可含冒号，只按第一个切）。缺冒号直接拒绝并提示格式。
+		// 查 store 的 voucher/list，经 voucher.Redeem 校验密码/过期/已用；
+		// redeemVoucherLocked 在核销锁内完成「读整份 → 找到这张 → 核销 → 写回持久化」，
+		// 卡不存在与密码错误同句报错（防枚举卡号），过期/用完如实中文报错。
+		// mgmt 为 nil（旧单测/降级路径）时无法访问卡密库，如实报未配置而不是放行。
+		if ps == nil || ps.mgmt == nil {
+			return fmt.Errorf("卡密认证尚未配置，请联系管理员")
+		}
+		code, password, ok := strings.Cut(strings.TrimSpace(r.FormValue("credential")), ":")
+		if !ok {
+			return fmt.Errorf("卡密格式不正确：请输入「卡号:密码」，中间用英文冒号分隔")
+		}
+		if strings.TrimSpace(code) == "" {
+			return fmt.Errorf("卡密格式不正确：卡号部分为空，请输入「卡号:密码」")
+		}
+		// 查找时大小写不敏感（redeemVoucherLocked 会同时比对原样与大写），
+		// 密码保持原样逐字节比对。核销成功即已写回并持久化。
+		if _, _, _, err := ps.mgmt.redeemVoucherLocked(code, password, time.Now().Unix()); err != nil {
+			return err
+		}
+		return nil
 	case "sms":
 		if ps == nil || ps.sms == nil {
 			return fmt.Errorf("本网关未配置短信服务，请联系管理员")

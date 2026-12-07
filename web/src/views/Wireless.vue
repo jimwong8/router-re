@@ -74,6 +74,56 @@
         </div>
       </div>
     </el-card>
+
+    <el-card shadow="never" class="section">
+      <template #header>信道扫描（周边 AP）</template>
+      <el-form inline @submit.prevent="runScan">
+        <el-form-item label="接口">
+          <el-input v-model="scanIface" placeholder="如 wlan0" style="width:160px" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="scanning" @click="runScan">扫描周边 AP</el-button>
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        v-if="scanError"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="scanError"
+      />
+
+      <el-table
+        v-if="scanDone && !scanError"
+        :data="scanAps"
+        border
+        size="small"
+        style="width: 100%;"
+        empty-text="未扫描到任何 AP"
+      >
+        <el-table-column prop="ssid" label="SSID" min-width="160">
+          <template #default="{ row }">{{ row.ssid || '(隐藏/空 SSID)' }}</template>
+        </el-table-column>
+        <el-table-column prop="bssid" label="BSSID" min-width="160" />
+        <el-table-column prop="channel" label="信道" width="80" />
+        <el-table-column label="信号" width="110">
+          <template #default="{ row }">{{ row.signal }} dBm</template>
+        </el-table-column>
+        <el-table-column prop="encryption" label="加密" width="110" />
+        <el-table-column label="快速漫游 (FT)" min-width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.ft_enabled" type="success" size="small">
+              支持{{ row.mobility_domain ? ' · MD ' + row.mobility_domain : '' }}
+            </el-tag>
+            <span v-else style="color:#909399">—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-if="scanDone && !scanError" style="margin-top: 8px; color:#909399; font-size:12px">
+        共 {{ scanAps.length }} 个 AP，按信号强度降序（后端排序）。
+      </div>
+    </el-card>
   </div>
 </template>
 
@@ -87,12 +137,58 @@ const submitting = ref(false);
 const hostapdText = ref('');
 const wpaText = ref('');
 
+// 信道扫描
+const scanIface = ref('wlan0');
+const scanning = ref(false);
+const scanAps = ref<any[]>([]);
+const scanDone = ref(false);
+const scanError = ref('');
+
 const newSSID = ref({ name: '', security: 'wpa2', password: '', vlan: 10, enabled: true, band: '2.4g' });
 
 function loadSSIDs() {
   api.get('/api/v1/wireless/ssids').then((res) => {
     ssids.value = res.data?.ssids || [];
   }).catch((e: any) => ElMessage.error(e?.response?.data?.message || e.message));
+}
+
+// 默认接口：从系统接口列表里挑第一个无线命名（wl*），拿不到就保持 wlan0
+async function pickDefaultIface() {
+  try {
+    const res = await api.get('/api/v1/interfaces');
+    const list = Array.isArray(res.data?.interfaces) ? res.data.interfaces : [];
+    const wl = list.find((it: any) => typeof it?.name === 'string' && /^wl/.test(it.name));
+    if (wl) scanIface.value = wl.name;
+  } catch {
+    // 接口列表不可用时不打扰用户，保留 wlan0 默认值
+  }
+}
+
+async function runScan() {
+  const iface = scanIface.value.trim();
+  if (!iface) {
+    ElMessage.warning('请输入接口名');
+    return;
+  }
+  scanning.value = true;
+  scanError.value = '';
+  try {
+    const res = await api.get('/api/v1/wireless/scan', { params: { iface } });
+    const aps = res.data?.aps;
+    // 后端已按信号强度降序排序，直接使用
+    scanAps.value = Array.isArray(aps) ? aps : [];
+    scanDone.value = true;
+  } catch (e: any) {
+    // 失败不伪造空表：清结果、亮错误条，展示后端 message(+detail)
+    scanDone.value = false;
+    scanAps.value = [];
+    const d = e?.response?.data;
+    scanError.value = d?.message
+      ? (d.detail ? `${d.message}：${d.detail}` : d.message)
+      : (e?.message || '扫描失败');
+  } finally {
+    scanning.value = false;
+  }
 }
 
 function addSSID() {
@@ -135,7 +231,10 @@ async function submitSSIDs() {
   }
 }
 
-onMounted(loadSSIDs);
+onMounted(() => {
+  loadSSIDs();
+  pickDefaultIface();
+});
 </script>
 
 <style scoped>

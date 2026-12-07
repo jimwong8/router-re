@@ -20,6 +20,7 @@ import Dpi from '../views/Dpi.vue';
 import DpiFlow from '../views/DpiFlow.vue';
 import LogCenter from '../views/LogCenter.vue';
 import Portal from '../views/Portal.vue';
+import Mesh from '../views/Mesh.vue';
 import Stats from '../views/Stats.vue';
 import Traffic from '../views/Traffic.vue';
 import Network from '../views/Network.vue';
@@ -100,6 +101,7 @@ const routes = [
   { path: '/dpi-flow', component: DpiFlow, meta: { requiresAuth: true } },
   { path: '/logs', component: LogCenter, meta: { requiresAuth: true } },
   { path: '/portal', component: Portal, meta: { requiresAuth: true } },
+  { path: '/mesh', component: Mesh, meta: { requiresAuth: true } },
   { path: '/services', component: Services, meta: { requiresAuth: true } },
   { path: '/docker', component: Docker, meta: { requiresAuth: true } },
   { path: '/ipv6', component: Ipv6, meta: { requiresAuth: true } },

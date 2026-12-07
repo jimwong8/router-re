@@ -3164,14 +3164,16 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, errBody(10007, "json decode fail", err.Error()))
 		return
 	}
-	// 认证方式只支持 password；sms/voucher 在 handleAuth 里只是内置模板、
-	// 没有网关对接，存进去只会让用户以为配好了。
+	// 认证方式：password/onepress/sms/wechat/voucher 均已真实对接
+	//（sms/wechat 经 portalauth 网关，voucher 经 voucher.Redeem 核销），全部可选。
 	switch req.AuthMethod {
-	case "", "password":
+	case "password", "onepress", "sms", "wechat", "voucher":
+		// 原样保存
+	case "":
 		req.AuthMethod = "password"
 	default:
 		writeJSON(w, 400, errBody(10599, "invalid auth method",
-			"只支持 password，收到 "+req.AuthMethod))
+			"只支持 password/onepress/sms/wechat/voucher，收到 "+req.AuthMethod))
 		return
 	}
 	if req.AuthPassword != nil {

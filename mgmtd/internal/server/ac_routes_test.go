@@ -200,3 +200,178 @@ func TestACConfigPullRendersSnippet(t *testing.T) {
 		t.Fatalf("AP 拉取应含明文口令（鉴权后）: %v", body["template"])
 	}
 }
+
+// ---- w12-ac-token：AC AP 侧设备 token 鉴权 ----
+
+// acDoH 与 acDo 相同，额外可带 X-AC-Token 请求头（admin token 仍走 Authorization）。
+func acDoH(t *testing.T, s *Server, adminToken, acToken, method, path, body string) (int, map[string]interface{}) {
+	t.Helper()
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, rd)
+	if adminToken != "" {
+		req.Header.Set("Authorization", "Bearer "+adminToken)
+	}
+	if acToken != "" {
+		req.Header.Set("X-AC-Token", acToken)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	var out map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+// acSeedRegisteredAP 注册 AP 并配置模板，供 config 拉取用例复用。
+func acSeedRegisteredAP(t *testing.T, s *Server, adminToken, mac string) {
+	t.Helper()
+	if code, body := acDo(t, s, adminToken, "POST", "/api/v1/ac/aps", `{"mac":"`+mac+`"}`); code != http.StatusOK {
+		t.Fatalf("注册 AP = %d: %v", code, body)
+	}
+	if code, body := acDo(t, s, adminToken, "POST", "/api/v1/ac/template",
+		`{"ssid":"Office","band":"5g","channel":44,"wpa_passphrase":"device-pass-123456"}`); code != http.StatusOK {
+		t.Fatalf("保存模板 = %d: %v", code, body)
+	}
+}
+
+// 无任何凭据：config 拉取与心跳都必须 401（不能因为走 acAuth 就放行）。
+func TestACDeviceEndpointsRequireAuth(t *testing.T) {
+	s, admin := acTestServer(t)
+	acSeedRegisteredAP(t, s, admin, "aa:bb:cc:dd:ee:11")
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/api/v1/ac/config/aa:bb:cc:dd:ee:11", ""},
+		{"POST", "/api/v1/ac/heartbeat", `{"mac":"aa:bb:cc:dd:ee:11"}`},
+	} {
+		code, body := acDoH(t, s, "", "", tc.method, tc.path, tc.body)
+		if code != http.StatusUnauthorized {
+			t.Fatalf("%s %s 无凭据 = %d，期望 401: %v", tc.method, tc.path, code, body)
+		}
+		if body["code"] != "10003" {
+			t.Fatalf("%s %s 错误码 = %v，期望 10003", tc.method, tc.path, body["code"])
+		}
+	}
+	// store 未设 token 时，随便带一个 X-AC-Token 也不能通过。
+	code, _ := acDoH(t, s, "", "any-device-token", "GET", "/api/v1/ac/config/aa:bb:cc:dd:ee:11", "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("store 未设 token 时设备头 = %d，期望 401", code)
+	}
+}
+
+// token 管理端点：POST 设置 → GET 只回 token_set 布尔（无明文）；空串清除；
+// 非法形态 422/11912；非管理员 401。
+func TestACTokenAdminEndpoints(t *testing.T) {
+	s, admin := acTestServer(t)
+	const devTok = "dev-token-abcdef123456"
+
+	code, body := acDoH(t, s, "", "", "GET", "/api/v1/ac/token", "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("非管理员 GET /ac/token = %d，期望 401", code)
+	}
+
+	code, body = acDo(t, s, admin, "POST", "/api/v1/ac/token", `{"token":"short"}`)
+	if code != http.StatusUnprocessableEntity || body["code"] != "11912" {
+		t.Fatalf("过短 token 应 422/11912，得到 %d/%v", code, body["code"])
+	}
+
+	code, body = acDo(t, s, admin, "POST", "/api/v1/ac/token", `{"token":"`+devTok+`"}`)
+	if code != http.StatusOK || body["token_set"] != true {
+		t.Fatalf("设置 token = %d: %v", code, body)
+	}
+	raw, _ := json.Marshal(body)
+	if strings.Contains(string(raw), devTok) {
+		t.Fatalf("设置响应泄露 token 明文: %s", raw)
+	}
+
+	code, body = acDo(t, s, admin, "GET", "/api/v1/ac/token", "")
+	if code != http.StatusOK || body["token_set"] != true {
+		t.Fatalf("GET token 状态 = %d: %v", code, body)
+	}
+	raw, _ = json.Marshal(body)
+	if strings.Contains(string(raw), devTok) {
+		t.Fatalf("GET token 泄露明文: %s", raw)
+	}
+	if _, ok := body["token"]; ok {
+		t.Fatalf("GET token 不应有 token 字段: %v", body)
+	}
+
+	code, body = acDo(t, s, admin, "POST", "/api/v1/ac/token", `{"token":""}`)
+	if code != http.StatusOK || body["token_set"] != false {
+		t.Fatalf("清除 token = %d: %v", code, body)
+	}
+	code, body = acDo(t, s, admin, "GET", "/api/v1/ac/token", "")
+	if code != http.StatusOK || body["token_set"] != false {
+		t.Fatalf("清除后 GET token 状态 = %d: %v", code, body)
+	}
+}
+
+// 正确 X-AC-Token 可拉配置与心跳；错误 token 401；管理员 token 仍可用；
+// 清除 token 后设备头失效。
+func TestACDeviceTokenAuthFlow(t *testing.T) {
+	s, admin := acTestServer(t)
+	const devTok = "dev-token-abcdef123456"
+	const mac = "aa:bb:cc:dd:ee:22"
+	acSeedRegisteredAP(t, s, admin, mac)
+
+	if code, body := acDo(t, s, admin, "POST", "/api/v1/ac/token", `{"token":"`+devTok+`"}`); code != http.StatusOK {
+		t.Fatalf("设置 token = %d: %v", code, body)
+	}
+
+	// 正确设备 token 拉取配置：200，且含 hostapd 片段。
+	code, body := acDoH(t, s, "", devTok, "GET", "/api/v1/ac/config/"+mac, "")
+	if code != http.StatusOK {
+		t.Fatalf("正确 X-AC-Token 拉取 = %d: %v", code, body)
+	}
+	if snip, _ := body["hostapd"].(string); !strings.Contains(snip, "channel=44") {
+		t.Fatalf("设备 token 拉取缺 hostapd 片段: %v", body)
+	}
+
+	// 错误 token：401，且不回任何配置内容。
+	code, body = acDoH(t, s, "", "wrong-token-999999", "GET", "/api/v1/ac/config/"+mac, "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("错误 X-AC-Token 拉取 = %d，期望 401: %v", code, body)
+	}
+	if _, ok := body["hostapd"]; ok {
+		t.Fatalf("401 响应不应含配置: %v", body)
+	}
+
+	// 心跳同样接受设备 token。
+	code, body = acDoH(t, s, "", devTok, "POST", "/api/v1/ac/heartbeat",
+		`{"mac":"`+mac+`","ip":"192.168.1.30"}`)
+	if code != http.StatusOK {
+		t.Fatalf("设备 token 心跳 = %d: %v", code, body)
+	}
+	if v, _ := body["online"].(bool); !v {
+		t.Fatalf("设备 token 心跳后应 online=true: %v", body)
+	}
+
+	// 错误 token 心跳：401。
+	code, _ = acDoH(t, s, "", "wrong-token-999999", "POST", "/api/v1/ac/heartbeat", `{"mac":"`+mac+`"}`)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("错误 X-AC-Token 心跳 = %d，期望 401", code)
+	}
+
+	// 管理员 Bearer token 仍然可用（两种鉴权并存）。
+	code, body = acDoH(t, s, admin, "", "GET", "/api/v1/ac/config/"+mac, "")
+	if code != http.StatusOK {
+		t.Fatalf("管理员 token 拉取 = %d: %v", code, body)
+	}
+	code, body = acDoH(t, s, admin, "", "POST", "/api/v1/ac/heartbeat", `{"mac":"`+mac+`"}`)
+	if code != http.StatusOK {
+		t.Fatalf("管理员 token 心跳 = %d: %v", code, body)
+	}
+
+	// 清除 token 后，原设备 token 立刻失效（失败关闭 → 401），管理员不受影响。
+	if code, body := acDo(t, s, admin, "POST", "/api/v1/ac/token", `{"token":""}`); code != http.StatusOK {
+		t.Fatalf("清除 token = %d: %v", code, body)
+	}
+	code, _ = acDoH(t, s, "", devTok, "GET", "/api/v1/ac/config/"+mac, "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("清除后设备 token 拉取 = %d，期望 401", code)
+	}
+	code, _ = acDoH(t, s, admin, "", "GET", "/api/v1/ac/config/"+mac, "")
+	if code != http.StatusOK {
+		t.Fatalf("清除设备 token 后管理员拉取 = %d，期望 200", code)
+	}
+}

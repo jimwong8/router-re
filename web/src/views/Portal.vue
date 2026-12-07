@@ -7,6 +7,15 @@
         <el-form-item label="启用">
           <el-switch v-model="cfg.enabled" />
         </el-form-item>
+        <el-form-item label="认证方式">
+          <el-select v-model="cfg.auth_method" style="width:160px">
+            <el-option label="密码认证" value="password" />
+            <el-option label="一键通过" value="onepress" />
+            <el-option label="短信验证码" value="sms" />
+            <el-option label="微信授权" value="wechat" />
+            <el-option label="卡密" value="voucher" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="门户端口">
           <el-input-number v-model="cfg.portal_port" :min="1" :max="65535" />
         </el-form-item>

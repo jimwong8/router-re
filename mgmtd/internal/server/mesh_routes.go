@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
@@ -176,25 +177,49 @@ func (s *Server) handleMeshStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"iface": iface, "enabled": true, "neighbors": neighbors})
 }
 
-// stationLineRe 编译一次即可：原实现在循环里 MustCompile + MatchString，
+// 编译一次即可：原实现在循环里 MustCompile + MatchString，
 // mesh 邻居多时每行编译两次正则。
-var stationLineRe = regexp.MustCompile(`^Station\s+([0-9a-fA-F:]{17})\b`)
+var (
+	stationLineRe = regexp.MustCompile(`^Station\s+([0-9a-fA-F:]{17})\b`)
+	signalLineRe  = regexp.MustCompile(`^signal:\s*(-?[0-9]{1,3})\s*dBm`)
+)
+
+// meshNeighbor 是一个 mesh 邻居。signal 未知时省略字段而不是填 0：
+// 0 dBm 是"极强信号"，比"不知道"更容易被误读。
+type meshNeighbor struct {
+	MAC    string `json:"mac"`
+	Signal *int   `json:"signal,omitempty"`
+}
 
 // parseMeshNeighbors 解析 `iw dev <iface> mesh station dump` 的输出。
-func parseMeshNeighbors(output string) []string {
-	neighbors := []string{}
-	seen := make(map[string]struct{})
-	for _, line := range strings.Split(output, "\n") {
-		m := stationLineRe.FindStringSubmatch(strings.TrimSpace(line))
-		if m == nil {
+// 每个邻居由 "Station <mac> on <iface>" 起头，随后若干缩进的指标行
+// （signal: -52 dBm 等）。同一 MAC 重复出现时合并为一条，信号取最后一次。
+func parseMeshNeighbors(output string) []meshNeighbor {
+	neighbors := []meshNeighbor{}
+	pos := make(map[string]int)
+	cur := -1
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
+		if m := stationLineRe.FindStringSubmatch(line); m != nil {
+			mac := strings.ToLower(m[1])
+			if i, ok := pos[mac]; ok {
+				cur = i
+				continue
+			}
+			neighbors = append(neighbors, meshNeighbor{MAC: mac})
+			cur = len(neighbors) - 1
+			pos[mac] = cur
 			continue
 		}
-		mac := strings.ToLower(m[1])
-		if _, ok := seen[mac]; ok {
+		if cur < 0 {
 			continue
 		}
-		seen[mac] = struct{}{}
-		neighbors = append(neighbors, mac)
+		if m := signalLineRe.FindStringSubmatch(line); m != nil {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				sig := v
+				neighbors[cur].Signal = &sig
+			}
+		}
 	}
 	return neighbors
 }

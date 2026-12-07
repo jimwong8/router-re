@@ -137,8 +137,15 @@ func TestPortalConfigShortPasswordIsRejected(t *testing.T) {
 // 不支持的认证方式要明确拒绝，不能存进去让用户以为配好了。
 func TestPortalConfigUnsupportedAuthMethodRejected(t *testing.T) {
 	s := newPortalTestServer(t)
-	code, out := postPortalConfig(t, s, `{"enabled":false,"auth_method":"sms"}`)
+	code, out := postPortalConfig(t, s, `{"enabled":false,"auth_method":"bogus-method"}`)
 	if code != 400 {
-		t.Fatalf("sms 尚未实现，必须 400，得到 %d %v", code, out)
+		t.Fatalf("未知认证方式必须 400，得到 %d %v", code, out)
+	}
+	// 五种真实对接方式均可选（password/onepress/sms/wechat/voucher）
+	for _, m := range []string{"onepress", "sms", "wechat", "voucher", "password"} {
+		code, out = postPortalConfig(t, s, `{"enabled":false,"auth_method":"`+m+`"}`)
+		if code != 200 {
+			t.Fatalf("auth_method=%s 应被接受，得到 %d %v", m, code, out)
+		}
 	}
 }
