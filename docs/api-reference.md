@@ -312,3 +312,92 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | POST | `/api/v1/ips/test` | `handleTestIPSRule` | hits, matched, rule | 有 |
 | GET | `/api/v1/ips/blocklist` | `handleGetIPSBlocklist` | count, ips | 无 |
 | POST | `/api/v1/ips/blocklist` | `handleSetIPSBlocklist` | applied, blocklist, detail, listing, nft | 有 |
+
+## 新增端点（本轮补登）
+
+| 方法 | 路径 | 请求体字段 | 响应字段 | 错误码 | applied 语义 |
+|------|------|------------|----------|--------|--------------|
+| GET | `/api/v1/ovpn/revoked` | 无 | revoked | 13400 | n/a（只读） |
+| POST | `/api/v1/ovpn/revoke` | cn, reason | revoked, crl_written, crl_path | 13401, 13402 | 写入 CRL 文件 |
+| GET | `/api/v1/ovpn/crl` | 无 | PEM 文件 | 13403 | n/a |
+| GET | `/api/v1/dhcpv6/server` | 无 | config | — | n/a |
+| POST | `/api/v1/dhcpv6/server` | V6Server 字段 | applied, config, rendered, warnings, detail | 13404, 13405, 13406 | applied=false（仅保存/渲染） |
+| POST | `/api/v1/ipsec/role-preset` | role, local_addr, remote_addr, behind_nat | preset, swanctl, explain | 13407, 13408 | n/a |
+| POST | `/api/v1/wg/client` | name, server_pubkey, endpoint, client_addr, dns | config, url | 13409, 13410 | n/a |
+| POST | `/api/v1/timesched/match` | schedule, at | match, next_transition, describe | 13411, 13412 | n/a |
+| POST | `/api/v1/voucher/url` | base_url, code | url | 13413, 13414 | n/a |
+| POST | `/api/v1/voucher/batch-validate` | codes | valid, count | 13413, 13415 | n/a |
+| POST | `/api/v1/backup/export` | passphrase, modules | bundle, filename, warning | 13300, 13301, 13303 | n/a |
+| POST | `/api/v1/backup/import/validate` | bundle, passphrase | validated, modules, entries, applied, detail | 13300, 13304 | applied=false（仅校验） |
+| GET | `/api/v1/htb/class-stats` | iface(query) | iface, classes, formatted, note | — | n/a |
+| POST | `/api/v1/htb/class-stats/diff` | iface, prev, cur, elapsed_sec | classes | 13500, 13502 | n/a |
+| GET | `/api/v1/firewall/port-groups` | 无 | groups | — | n/a |
+| POST | `/api/v1/firewall/port-groups` | groups | saved, count | 13503, 13504 | n/a（仅保存） |
+| POST | `/api/v1/firewall/expand` | dport, addr | dport, addr | 13505, 13506 | n/a |
+| GET | `/api/v1/ipv6/wan` | 无 | config, plan | — | n/a |
+| POST | `/api/v1/ipv6/wan` | WANConfig | applied, plan, detail, config | 13030, 13031, 13034 | applied=false |
+| GET | `/api/v1/ipv6/ra-advanced` | 无 | config, uci | — | n/a |
+| POST | `/api/v1/ipv6/ra-advanced` | RAAdvanced | applied, uci, detail, config | 13032, 13033, 13035 | applied=false |
+| GET | `/api/v1/ipv6/leases` | 无 | leases, count, total, source, reason | 13027, 13036 | n/a |
+| GET | `/api/v1/ipv6/neighbors` | iface(query) | neighbors, count, total | 13025, 13026 | n/a |
+| GET | `/api/v1/ipv6/traffic` | 无 | interfaces, count, source | 13206 | n/a |
+| GET | `/api/v1/ipv6/acl` | 无 | config, plan | — | n/a |
+| POST | `/api/v1/ipv6/acl` | MACACL + lan_iface | applied, config, plan, detail | 13200, 13201, 13202 | applied=false |
+| GET | `/api/v1/ipv6/ndp-relay` | 无 | config, plan | — | n/a |
+| POST | `/api/v1/ipv6/ndp-relay` | NDPRelayConfig | applied, config, plan, detail | 13203, 13204, 13205 | applied=false |
+| POST | `/api/v1/ipv6/auto-prefix` | delegated, delegated_len, lan_index | sub_prefix, sub_len, address | 10535, 10536, 10537 | n/a |
+| POST | `/api/v1/ipv6/prefix-hook` | old, new, old_raw, new_raw | actions | 11000, 11001, 11002 | n/a |
+
+## 导出与分析端点（2026-12-07 第二轮）
+
+均为 `s.auth` 保护；写操作另带 audit。错误码段 137xx。
+
+| 方法 | 路径 | 参数 | 响应 | 错误码 | 备注 |
+|---|---|---|---|---|---|
+| GET | `/api/v1/alerts/export` | format=csv\|jsonl, level?, since?(RFC3339) | 文件流 | 13701 | `Content-Disposition: attachment`；csv=`text/csv`，jsonl=`application/x-ndjson` |
+| POST | `/api/v1/ddns/ali-preview` | access_key_id, access_key_secret, domain, rr, record_type, value, ttl | params（含 Signature）, url | 13702 | 按阿里云 RPC 签名 v3（HMAC-SHA1）；**绝不回显 secret** |
+| GET | `/api/v1/accounting/conntrack` | top=20 | items[], total_bytes | 13705 | 读 `/proc/net/nf_conntrack`；无权限时 500 并给中文原因，不返回空伪装成功 |
+| GET | `/api/v1/exitpool/export` | format=text\|json | content / 配置 JSON | 13703 | text 为逐行出口列表 |
+| GET | `/api/v1/firewall/rule-comments` | id（可重复）, group（可重复） | rule_id, comment, comments[] | 13704 | 注释内容做注入字符过滤 |
+| GET | `/api/v1/dpi/plan` | 无 | rules_total, nft, apply, applied:false, note | — | **恒 applied:false**，仅生成 nft 文本供人工下发 |
+
+实测（9091 实例）：全部符合上表；未授权一律 401；`format=bogus`、空 `id` 分别 422/13701、13704；
+`conntrack` 非 root 下 500/13705（诚实报 `permission denied`）；ddns 响应中 secret 出现次数 0。
+回归门禁已加入 `scripts/api_new_endpoints_e2e.sh`（S15–S21，当前 21/21 PASS）。
+
+## iKuai 配置导入（预览，2026-12-07 第四轮）
+
+| 方法 | 路径 | 参数 | 响应 | 错误码 |
+|---|---|---|---|---|
+| GET | `/api/v1/ikuai/import/schema` | 无 | `sections[]`（段名/字段/必填）+ `note` | — |
+| POST | `/api/v1/ikuai/import/preview` | `{content}`（iKuai 导出的 SQL dump 原文） | `applied:false`、`note`、`dump{wan,lan,dhcp,static_routes,acls}`、`counts{...total}`、`plan{steps[],warnings[],note}` | 13801 content 空、13802 解析失败、13803 body 非法 |
+
+`applied` 恒为 `false`：本功能只做解析与迁移计划预览，绝不写本机配置。
+`counts.total` 等于各段之和（含 `dhcp_static`、`nat_rule`）；`plan.steps[].action` 为 `create` 或 `skip`，
+`skip` 必须带真实原因（例如 `protocol 为空`），不允许静默丢条目。
+
+### 契约变更（同轮修复）
+
+| 端点 | 旧行为 | 新行为 |
+|---|---|---|
+| `POST /ddns/ali-preview` 的 `ttl` | 只接受字符串，传数字 600 → 422 | 数字与字符串都接受；非法值 → 422 且提示「ttl 必须是整数秒」 |
+| 同上，未知字段 | 静默忽略 | 422 + `unknown field`（拼错字段不能假装生效） |
+| `GET /accounting/conntrack` | 失败一律 13705 `read failed` | 13708，且文案指明「需要 root 权限，或安装 conntrack 工具（apt install conntrack）」；先读 `/proc`，不可读时降级 `conntrack -L` |
+
+## 未下发端点说明
+
+以下端点返回 `applied:false` 或仅生成计划/命令，需要外部依赖才能真正下发：
+
+- `POST /api/v1/ipv6/wan`：仅保存并生成计划，未下发（需 root 权限与 iproute2/ifupdown）。
+- `POST /api/v1/ipv6/ra-advanced`：仅保存并渲染 UCI，未下发（需 odhcpd）。
+- `POST /api/v1/ipv6/acl`：仅保存并生成命令，未下发（需 odhcpd/dnsmasq MAC ACL）。
+- `POST /api/v1/ipv6/ndp-relay`：仅保存并生成命令，未下发（需 ndppd）。
+- `POST /api/v1/dhcpv6/server`：仅保存并渲染 dnsmasq 片段，未下发（需 dnsmasq 重启）。
+- `POST /api/v1/backup/import/validate`：仅校验，未写入 store（需运维确认后导入）。
+
+## 提取方法
+
+跑了以下命令：
+- `grep -n 'HandleFunc("' mgmtd/internal/server/*.go | grep -o '"[A-Z]* /api/v1/[^"]*"'`
+- 对每个端点 `grep -n` 定位 handler，读取 handler 中的 `writeJSON(...)` 与 `errBody(...)` 提取字段与错误码。
+- `grep -rn 'errIPv6...'` / `grep -rn 'errOVPN...'` 等确认错误码数值。

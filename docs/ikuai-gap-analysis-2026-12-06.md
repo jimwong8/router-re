@@ -346,3 +346,59 @@ endpoint                       1st        2nd        3rd
   所以租约相关功能只能在有租约的设备上验。
 
 ---
+
+## 复核结果（2026-12-07，代码为准）
+
+### A. 文档记「未修」但代码已实现（销账）
+
+| 条目 | 证据（文件:行号/函数名） | 核查命令 |
+|---|---|---|
+| WAN「启用线路」开关 | `mgmtd/internal/wanaccess/wanaccess.go:75` `Enabled *bool`，`IsEnabled()` | `grep -n 'Enabled \*bool\|func.*IsEnabled' mgmtd/internal/wanaccess/wanaccess.go` |
+| MTU/MRU 分开 | `mgmtd/internal/wanaccess/wanaccess.go:42/52` `MRU int`，`EffectiveMRU()` | `grep -n 'MRU int\|EffectiveMRU' mgmtd/internal/wanaccess/wanaccess.go` |
+| 防火墙 DPort 多端口 | `mgmtd/internal/firewall/apply.go:132` `strings.Split(r.DPort, ",")` | `grep -n 'strings.Split(r.DPort' mgmtd/internal/firewall/apply.go` |
+| 上游 DNS 校验 | `mgmtd/internal/dnsproxy/config.go:134/140` `IsMulticast`/`IsLoopback` | `grep -n 'IsMulticast\|IsLoopback' mgmtd/internal/dnsproxy/config.go` |
+| 租约剩余时间 | `mgmtd/internal/dhcp/apply.go:52/57` `RemainingSec`/`State` | `grep -n 'RemainingSec int\|State string' mgmtd/internal/dhcp/apply.go` |
+| 时间组接线基础 | `mgmtd/internal/timesched/match.go:69` `MatchWindows`/`MatchSchedule` | `grep -n 'func Match' mgmtd/internal/timesched/match.go` |
+| 客户端证书吊销 | `mgmtd/internal/ovpn/revoke.go:28` `RevokeClient` | `grep -n 'func.*Revoke' mgmtd/internal/ovpn/revoke.go` |
+| 按模块导出/备份（加密） | `mgmtd/internal/storage/backup.go` `BuildBackup`/`EncryptBackup` | `ls mgmtd/internal/storage/backup.go` |
+| DHCPv6 服务端 | `mgmtd/internal/dhcp/v6server.go` | `ls mgmtd/internal/dhcp/v6server.go` |
+| IPsec 角色 | `mgmtd/internal/ipsec/role.go` | `ls mgmtd/internal/ipsec/role.go` |
+| 端口映射 CRUD | 路由 `mgmtd/internal/server/server.go` 含 `portmap` handler（grep） | `grep -n 'portmap\|Portmap' mgmtd/internal/server/server.go | head` |
+| 智能流控 confirm 门 | `mgmtd/internal/server/server.go` 路由 `POST /api/v1/htb/smart-apply` | `grep -n 'smart-apply' mgmtd/internal/server/server.go` |
+| 多拨保存即拨号 | `mgmtd/internal/wanaccess` 含 Dial 调用（grep） | `grep -rn 'Dial\|pon\b' mgmtd/internal/wanaccess/*.go | head` |
+
+### B. 确实仍缺（保留为待办）
+
+| 条目 | 缺什么 | 建议落点 |
+|---|---|---|
+| 应用限速实时速率 | 无按规则的当前速率/累计流量采集与展示 | `mgmtd/internal/qos/` + 前端 |
+| 接口带宽折算可用率 | 根 qdisc 用标称 100% 带宽，无 90~98% 折算 | `mgmtd/internal/qos/` |
+| 时间组接防火墙 | `timesched` 模块独立，防火墙规则未引用 | `mgmtd/internal/firewall/` + `timesched/match.go` |
+| IP-MAC 严格模式 | 仅 sysctl 防欺骗，无「只允许这一对」严格语义 | `mgmtd/internal/acl/` |
+| WireGuard 对端配置（clientconf） | `mgmtd/internal/vpn/clientconf.go` 不存在 | `mgmtd/internal/vpn/` |
+| IPsec 状态可视化 | `role.go` 存在，但状态页未渲染 | `mgmtd/internal/ipsec/` + 前端 |
+| 按模块导出备份 | backup.go 有加密 bundle，但无按模块导出入口 | `mgmtd/internal/storage/` + server handler |
+| DHCP/静态线路状态列 | `StatusOf` 只认 pppd，DHCP/静态为空 | `mgmtd/internal/wanaccess/` |
+| 链路检测与 WAN 配置未合并 | 配置在 WAN 页、检测在监控页 | 前端 views |
+
+### C. 本波新增能力（ls 验证存在）
+
+- `mgmtd/internal/ovpn/revoke.go`（RevokeClient/ListRevoked）
+- `mgmtd/internal/dhcp/v6server.go`
+- `mgmtd/internal/ipsec/role.go`
+- `mgmtd/internal/storage/backup.go`
+- `mgmtd/internal/timesched/match.go`
+- `mgmtd/internal/ipv6/`（prefix.go、odhcpd.go、ndprelay.go、lease.go 等）
+- `mgmtd/internal/wanaccess/wanaccess.go`（Enabled/MRU）
+
+### 核查方法
+
+跑了以下命令（仅列真实执行的）：
+- `ls mgmtd/internal/{vpn,ovpn,timesched,dhcp,ipsec,storage}/`
+- `grep -n 'Enabled \*bool\|func.*IsEnabled\|MRU int\|EffectiveMRU' mgmtd/internal/wanaccess/wanaccess.go`
+- `grep -n 'strings.Split(r.DPort' mgmtd/internal/firewall/apply.go`
+- `grep -n 'IsMulticast\|IsLoopback' mgmtd/internal/dnsproxy/config.go`
+- `grep -n 'RemainingSec int\|State string' mgmtd/internal/dhcp/apply.go`
+- `grep -n 'func Match' mgmtd/internal/timesched/match.go`
+- `grep -n 'func.*Revoke' mgmtd/internal/ovpn/revoke.go`
+- `grep -n 'smart-apply\|portmap' mgmtd/internal/server/server.go`

@@ -29,3 +29,7 @@ ops/lane-*.json
 ops/.lane-watch-state.json
 ops/backlog.jsonl
 ops/*.hb
+
+# 运维脚本产生的备份，不该入库
+ops/backlog.jsonl.bak-*
+ops/workers-reroute-backup-*/

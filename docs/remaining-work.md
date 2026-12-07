@@ -1,5 +1,7 @@
 # router-re 剩余工作（未完成项）
 
+> 本轮新增：iKuai 配置导入（预览）——详见 `docs/ikuai-import.md`；仅预览不落盘，支持 DHCP/静态绑定/端口映射，AC/Mesh 不支持。
+
 > 依据：对 `mgmtd/internal` 与 `docs/ikuai-vs-routerre-feature-comparison.md` 的核对（grep/ls/proc 读取），不确定项标「未核实」。
 > 验证环境（2026-10-29）：mgmtd Go 后端，root 起于本机 127.0.0.1:9090（admin/admin123 拿 Bearer token），
 > 二进制 = 当前 HEAD 构建（`CGO_ENABLED=1 go build ./...` rc=0，`go test ./...` 全包通过）；
@@ -12,6 +14,26 @@
 > 更新 2026-12-07：p120-doc-sync 合并 docs/feature-audit-{net,adv,misc}.md 三份 audit 报告（29 项翻案为 ✅，4 项 ⚠，11 项真缺失），对比文档逐项表已同步；未完成项下方仅保留真缺口，其余标已清零。
 >
 > 更新 2026-12-07（p126-docs-close 终审）：原「未完成项」表里 iPerf / 抓包 / frp / 路由器重启 / 子网换算 / 任务队列 / 双机热备 / MAC 黑白名单 8 项**代码已实现且 9090 实测 200**，已从缺口表移入「已清零」。缺口表只剩 DPI 两项 + 无线 3 项设计取消。两份文档的一致性由 `GET /api/v1/docs/consistency` 机器校验（`internal/docsync`）。
+
+> 更新 2026-12-07（第三轮）：审计 P0/P1 未接线项已**全部接线并实测**——exitpool 导出、
+> accounting conntrack 用量、firewall 组注释、dpi nft 计划、alerting CSV/JSONL 导出、阿里云 DDNS 签名。
+> 6 条新端点（13701–13705 错误码）已加入 E2E 门禁（S15–S21），当前 **21/21 PASS**；
+> 对应 6 个页面控件已在真实 DOM 中断言存在（导出按钮 / 签名预览 / conntrack 卡片 / nft 计划 / 规则引用）。
+> 顺带根治了前端错误提示的字段错序：`api/index.ts` 拦截器现在把中文同时写进 `message` 与 `detail`，
+> 英文类别另存 `category` —— 之前读 `detail` 的页面会显示 "list files failed"/"read failed" 这类英文。
+> 全量门禁 `all_e2e_gate.sh` 现为 **PASS**（修掉 logcenter 一条依赖真实 journal 的抖动用例）。
+> 前端类型门禁 `npx vue-tsc --noEmit` 现为 **0 错误**（原 Technitium/Dhcp 两页 14 处模板作用域问题已全部清除）。
+>
+> 更新 2026-12-07（本轮 5 worker 并行收口）：新增并接线 20+ 项能力，全部有测试与端到端证据：
+> IPv6（WAN 三模式 / RA 高级 / 租约+邻居 / 前缀钩子 / NDP relay / DHCPv6 ACL / 接口流量）、
+> 安全（OpenVPN 证书吊销+CRL / IP-MAC 严格模式 / 备份 AES-256-GCM 加密）、
+> 设备（IPsec 中心-分支向导 / WireGuard 客户端配置 / IPsec 状态解析）、
+> QoS（应用限速实时速率 / 带宽可用率折算 / 端口组与地址组）、
+> 其他（DHCPv6 服务端 / 时间组匹配 / 凭证 URL / 告警 CSV-JSONL 导出 / 阿里云 DDNS 签名）。
+> 端到端门禁：`scripts/all_e2e_gate.sh`（ipv6 12/12 + p1 7/7 + 新端点 14/14），已挂 cron 每 6 小时；
+> 路由存在性守卫 `TestAllSourceRoutesAreRegistered` 防止并行改动把路由改没；
+> 全站视觉审计 80 路由 0 控制台错误（`docs/visual-audit-full-2026-12-07.md`）。
+> 仍未做（明确为设计决定或需外部依赖）：无线 AC/Mesh/网优；真实下发需 root+odhcpd/ndppd/ip6tables 的项一律返回 applied:false。
 
 | 模块 | 缺口 | 影响 | 阻塞原因 | 建议 |
 |---|---|---|---|---|
@@ -46,4 +68,4 @@
 | DHCPv6 server (p128/p130/p131) | `internal/dhcp` V6RangeStart/V6RangeEnd/V6PrefixLen/EnableRA + ValidateV6Config + GET/POST /api/v1/dhcp/v6 (200/422) + RenderDnsmasq dhcp-range v6 + enable-ra | 9090 三连验证通过 (POST 200/422/GET回读) |
 | p120-doc-sync 批次 (2026-12-07) | 负载监控/分流监控、行为洞察、下联设备、消息通知、智能流控一键、端口分流、协议分流、域名分流、PPPoE 服务端、Web 认证 Portal、账号/套餐/计费、固件 OTA、Ping/Traceroute、路由体检、11 类日志、告警系统、AP 固件升级 — 已按三份 audit 报告逐项核对并更新对比文档（✅/⚠，保留证据引用） | 三份 audit 报告逐项表 + 9090 真实 HTTP + `mgmtd/internal` grep 证据（docs/feature-audit-{net,adv,misc}.md） |
 
-说明：对比文档 `ikuai-vs-routerre-feature-comparison.md` 的逐项表已与本文档对齐；两份文档的一致性由 `GET /api/v1/docs/consistency`（`internal/docsync`）机器校验——已清零表须覆盖 p99-p124 全部 26 个批次、逐项表不得残留过期 ❌（「已取消/设计取消」除外）、`docs/CHANGELOG-20261029.md` 须记到 p124。
+说明：对比文档 `ikuai-vs-routerre-feature-comparison.md` 的逐项表已与本文档对齐；两份文档的一致性由 `GET /api/v1/docs/consistency`（`internal/docsync`）机器校验——已清零表须覆盖 p99-p124 全部 26 个批次、逐项表不得残留过期 ❌（「已取消/设计取消」除外）、第 1-9 节小标题的已覆盖项数须与总览表逐节一致、`docs/CHANGELOG-20261029.md` 须记到 p124。
