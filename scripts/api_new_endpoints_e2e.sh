@@ -20,7 +20,7 @@ export MGM_ALLOW_EPHEMERAL_STORE=1
 # 预置一条 IPv6 防火墙规则，让 S29/S30 走「已有配置」的成功/校验分支。
 # 否则 ipv6/firewall 处理器会先命中「缺配置」(13903) 而早退，S30 的 format 校验分支永远到不了。
 # 与 S28 自备 ikuai 样本同理：这是测试夹具，不是伪造端点结果。
-MGM_CONFIG="$MGM_CONFIG" python3 -c 'import json,os; rules=[{"Chain":"forward","Src":"","Dst":"","Proto":"tcp","DPort":"80","Action":"accept","Jump":""}]; json.dump({"ipv6.firewall_rules": json.dumps(rules)}, open(os.environ["MGM_CONFIG"],"w"))'
+MGM_CONFIG="$MGM_CONFIG" python3 -c 'import json,os; rules=[{"Chain":"forward","Src":"","Dst":"","Proto":"tcp","DPort":"80","Action":"accept","Jump":""}]; prules=[{"id":991,"priority":1999,"from":"2409:*","to":"","fwmark":0,"table":200,"enabled":True}]; json.dump({"ipv6.firewall_rules": json.dumps(rules), "policyroute.rules": json.dumps(prules)}, open(os.environ["MGM_CONFIG"],"w"))'
 
 "$BIN" >/tmp/mgmtd-newe2e-$$.log 2>&1 &
 PID=$!
@@ -47,7 +47,7 @@ TOKEN=$(curl -s -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: applicatio
 if [ -z "$TOKEN" ]; then echo "FAIL: login"; exit 1; fi
 AUTH="Authorization: Bearer ${TOKEN}"
 
-PASS=0; FAIL=0; SKIP=0; TOTAL=40
+PASS=0; FAIL=0; SKIP=0; TOTAL=47
 SKIPS=()
 
 # S1
@@ -356,6 +356,53 @@ code=$(curl -s -o /tmp/r40 -w "%{http_code}" "${BASE}/api/v1/alerting/engine/sta
 resp=$(cat /tmp/r40)
 if { [ "$code" = "200" ] || [ "$code" = "501" ]; } && ! echo "$resp" | grep -qE '"applied"[[:space:]]*:[[:space:]]*true'; then echo "PASS: S40 engine/status no applied:true"; PASS=$((PASS+1));
 else echo "FAIL: S40 engine/status no applied:true (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S41 ipv6/resolve 模式表达式：200 且含 expr/resolved/warnings（resolved 可为空，取决于本机是否存在该前缀）
+code=$(curl -s -o /tmp/r41 -w "%{http_code}" "${BASE}/api/v1/ipv6/resolve?expr=2409%3A%2A" -H "$AUTH")
+resp=$(cat /tmp/r41)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("expr")=="2409:*" and isinstance(d.get("resolved"),list) and isinstance(d.get("warnings"),list)' 2>/dev/null; then echo "PASS: S41 ipv6/resolve pattern"; PASS=$((PASS+1));
+else echo "FAIL: S41 ipv6/resolve pattern (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S42 ipv6/resolve 缺 expr -> 422 且 code=13951
+code=$(curl -s -o /tmp/r42 -w "%{http_code}" "${BASE}/api/v1/ipv6/resolve" -H "$AUTH")
+resp=$(cat /tmp/r42)
+if [ "$code" = "422" ] && echo "$resp" | grep -q '13951'; then echo "PASS: S42 ipv6/resolve missing expr"; PASS=$((PASS+1));
+else echo "FAIL: S42 ipv6/resolve missing expr (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S43 ipv6/resolve @iface-prefix 不存在的接口 -> 200 但 resolved 为空且 warnings 非空（诚实空，不编造）
+code=$(curl -s -o /tmp/r43 -w "%{http_code}" "${BASE}/api/v1/ipv6/resolve?expr=%40iface-prefix%3A__no_such_iface__" -H "$AUTH")
+resp=$(cat /tmp/r43)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("resolved")==[] and len(d.get("warnings") or [])>=1' 2>/dev/null; then echo "PASS: S43 ipv6/resolve unknown iface empty"; PASS=$((PASS+1));
+else echo "FAIL: S43 ipv6/resolve unknown iface empty (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S44 ipv6/resolve/candidates 含 ifaces/prefixes/neighbors 三键
+code=$(curl -s -o /tmp/r44 -w "%{http_code}" "${BASE}/api/v1/ipv6/resolve/candidates" -H "$AUTH")
+resp=$(cat /tmp/r44)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "ifaces" in d and "prefixes" in d and "neighbors" in d' 2>/dev/null; then echo "PASS: S44 ipv6/resolve/candidates"; PASS=$((PASS+1));
+else echo "FAIL: S44 ipv6/resolve/candidates (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S45 ipv6/resolve/status 含 changes/candidates/reapply_count
+code=$(curl -s -o /tmp/r45 -w "%{http_code}" "${BASE}/api/v1/ipv6/resolve/status" -H "$AUTH")
+resp=$(cat /tmp/r45)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "changes" in d and "candidates" in d and "reapply_count" in d' 2>/dev/null; then echo "PASS: S45 ipv6/resolve/status"; PASS=$((PASS+1));
+else echo "FAIL: S45 ipv6/resolve/status (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S46 防火墙模式规则往返：store 保留模式原文、nft 用展开后的具体地址。ApplyGroups 要真 nft 权限，
+# 非 root 的门禁环境直接 SKIP（带原因）；root 环境严格断言。
+if [ "$(id -u)" != "0" ]; then
+  echo "SKIP: S46 firewall pattern round-trip (gate 环境非 root，无 nft 下发权限；真机往返已在 drill/活体验证)"; SKIP=$((SKIP+1)); SKIPS+=("S46");
+else
+  code=$(curl -s -o /tmp/r46 -w "%{http_code}" -X POST "${BASE}/api/v1/firewall/rules" -H "$AUTH" -H 'Content-Type: application/json' -d '{"rules":[{"chain":"input","proto":"tcp","src":"2001:db8:77:*","dst":"","dport":"8443","action":"accept","comment":"E2E-PATTERN"}]}')
+  resp=$(cat /tmp/r46)
+  if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); rs=d.get("rules") or []; assert rs and rs[0].get("Src")=="2001:db8:77:*", rs; assert "resolved_warnings" in d; nft=d.get("nft") or ""; assert "2001:db8:77:*" not in nft' 2>/dev/null; then echo "PASS: S46 firewall pattern round-trip"; PASS=$((PASS+1));
+  else echo "FAIL: S46 firewall pattern round-trip (code=$code) ${resp:0:300}"; FAIL=$((FAIL+1)); fi
+fi
+
+# S47 策略路由模式规则：GET 预览的 rules 保留模式原文，rendered 里不出现未展开的假命令
+code=$(curl -s -o /tmp/r47 -w "%{http_code}" "${BASE}/api/v1/routing/rules" -H "$AUTH")
+resp=$(cat /tmp/r47)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); rs=d.get("rules") or []; hit=[r for r in rs if r.get("from")=="2409:*"]; assert hit, rs; rendered=d.get("rendered") or []; bad=[c for c in rendered if "from 2409:*" in c]; assert not bad, bad' 2>/dev/null; then echo "PASS: S47 policyroute pattern preview"; PASS=$((PASS+1));
+else echo "FAIL: S47 policyroute pattern preview (code=$code) ${resp:0:300}"; FAIL=$((FAIL+1)); fi
 
 echo ""
 echo "通过 ${PASS} / 共 ${TOTAL}（SKIP ${SKIP}，FAIL ${FAIL}）"

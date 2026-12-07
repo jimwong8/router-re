@@ -3,6 +3,7 @@ package qos
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -160,6 +161,22 @@ func GroupRefs(limits []ClientLimit) []string {
 	return out
 }
 
+// isIPv6Selector 判定一个 (kind,value) 是否应按 IPv6 渲染。
+// - kind == "ip6" → 是
+// - kind == "ip" 且 value 实际是 v6 地址 → 是（防御旧数据）
+// - 其它 → 否
+func isIPv6Selector(kind, val string) bool {
+	if kind == "ip6" {
+		return true
+	}
+	if kind == "ip" {
+		if ip := net.ParseIP(val); ip != nil && ip.To4() == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseSelector 校验并拆分解 Selector 为 (kind, value)。
 // kind 为 "ip" 或 "mac"，value 为去掉前缀后的真实值。
 func ParseSelector(s string) (kind, value string, err error) {
@@ -174,12 +191,25 @@ func ParseSelector(s string) (kind, value string, err error) {
 		if ip := net.ParseIP(val); ip == nil {
 			return "", "", fmt.Errorf("invalid IP %q", val)
 		}
+	case "ip6":
+		// 接受单个 IPv6 地址或 IPv6 CIDR；非法给中文错误。
+		if a, err := netip.ParseAddr(val); err == nil {
+			if !a.Is6() {
+				return "", "", fmt.Errorf("invalid IPv6 address %q: 不是 IPv6 地址", val)
+			}
+		} else if p, err := netip.ParsePrefix(val); err == nil {
+			if !p.Addr().Is6() {
+				return "", "", fmt.Errorf("invalid IPv6 CIDR %q: 不是 IPv6 前缀", val)
+			}
+		} else {
+			return "", "", fmt.Errorf("invalid IPv6 %q: 既不是合法 IPv6 地址也不是 CIDR", val)
+		}
 	case "mac":
 		if _, e := net.ParseMAC(val); e != nil {
 			return "", "", fmt.Errorf("invalid MAC %q: %v", val, e)
 		}
 	default:
-		return "", "", fmt.Errorf("invalid selector kind %q: must be \"ip\" or \"mac\"", kind)
+		return "", "", fmt.Errorf("invalid selector kind %q: must be \"ip\", \"ip6\" or \"mac\"", kind)
 	}
 	return kind, val, nil
 }
@@ -226,6 +256,8 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 		}
 		if kind == "mac" {
 			b.WriteString(fmt.Sprintf("    ether saddr %s meta mark set %#x\n", val, mark))
+		} else if isIPv6Selector(kind, val) {
+			b.WriteString(fmt.Sprintf("    ip6 saddr %s meta mark set %#x\n", val, mark))
 		} else {
 			b.WriteString(fmt.Sprintf("    ip saddr %s meta mark set %#x\n", val, mark))
 		}
@@ -397,7 +429,8 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 	}
 	cmds := make([]string, 0, len(limits)*2)
 	for i, lim := range limits {
-		if _, _, err := ParseSelector(lim.Selector); err != nil {
+		kind, val, err := ParseSelector(lim.Selector)
+		if err != nil {
 			return nil, err
 		}
 		if lim.DownloadKbps <= 0 {
@@ -415,8 +448,12 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 		if err != nil {
 			return nil, err
 		}
+		proto := "ip"
+		if isIPv6Selector(kind, val) {
+			proto = "ipv6"
+		}
 		cmds = append(cmds,
-			fmt.Sprintf("tc filter replace dev %s parent 1: protocol ip pref %d handle %#x/%#x fw flowid 1:%d", dev, classID, mark, dpi.MarkMask, classID),
+			fmt.Sprintf("tc filter replace dev %s parent 1: protocol %s pref %d handle %#x/%#x fw flowid 1:%d", dev, proto, classID, mark, dpi.MarkMask, classID),
 		)
 	}
 	return cmds, nil
@@ -567,7 +604,7 @@ func removeClientFilters(r execx.Runner, dev string) error {
 		if !ok || id < ClassIDLo || id > ClassIDHi {
 			continue
 		}
-		pref, handle := "", ""
+		pref, handle, proto := "", "", "ip"
 		for i, tok := range f {
 			if i+1 >= len(f) {
 				break
@@ -577,12 +614,17 @@ func removeClientFilters(r execx.Runner, dev string) error {
 				pref = f[i+1]
 			case "handle":
 				handle = f[i+1]
+			case "protocol":
+				// 必须按过滤器实际协议删：写死 ip 时 ipv6 过滤器删不掉，
+				// 且下面对 cannot find 的吞错会把失败完全藏起来，类删除随即报
+				// 「HTB class in use」。这是 IPv6 限速下发后无法更新/清空的真根因。
+				proto = f[i+1]
 			}
 		}
 		if pref == "" || handle == "" {
 			return fmt.Errorf("%s: 终端限速过滤器 1:%d 缺少 pref/handle，无法精确删除（%q）", dev, id, strings.TrimSpace(line))
 		}
-		if _, err := r.Run("tc", "filter", "del", "dev", dev, "parent", "1:", "protocol", "ip",
+		if _, err := r.Run("tc", "filter", "del", "dev", dev, "parent", "1:", "protocol", proto,
 			"pref", pref, "handle", handle, "fw", "flowid", fmt.Sprintf("1:%d", id)); err != nil {
 			msg := strings.ToLower(err.Error())
 			if strings.Contains(msg, "no such file") || strings.Contains(msg, "not found") ||

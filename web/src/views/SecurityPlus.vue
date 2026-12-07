@@ -259,12 +259,12 @@
             </el-table-column>
             <el-table-column prop="Src" label="源地址" min-width="150">
               <template #default="scope">
-                <PresetInput v-model="scope.row.Src" :presets="CIDRS" size="small" placeholder="如 10.0.0.0/8 或留空" style="width:100%" />
+                <AddrInput v-model="scope.row.Src" size="small" placeholder="IP/CIDR，或模式 fd00:200:*、@device:<MAC>；留空为全部" />
               </template>
             </el-table-column>
             <el-table-column prop="Dst" label="目的地址" min-width="150">
               <template #default="scope">
-                <PresetInput v-model="scope.row.Dst" :presets="CIDRS" size="small" placeholder="如 192.168.1.0/24 或留空" style="width:100%" />
+                <AddrInput v-model="scope.row.Dst" size="small" placeholder="IP/CIDR，或模式 fd00:200:*、@device:<MAC>；留空为全部" />
               </template>
             </el-table-column>
             <el-table-column prop="Proto" label="协议" width="100">
@@ -586,6 +586,7 @@
 
 <script setup lang="ts">
 import PresetInput from '../components/PresetInput.vue';
+import AddrInput from '../components/AddrInput.vue';
 import { CIDRS, HOSTS, IFACES, IP_OR_CIDR, PORTS, PRIVATE_IPS } from '../utils/presets';
 import { ref, reactive, onMounted, computed } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -888,6 +889,11 @@ async function saveFirewall() {
     const d = res.data || {};
     fwRules.value = d.rules || [];
     if (d.nft) fwNft.value = d.nft;
+    // 模式规则（* / @）当前未命中地址时后端仍保存成功（前缀到位后自动生效），
+    // resolved_warnings 是用户唯一能知道「这条暂时没生效」的地方，必须提示。
+    if (Array.isArray(d.resolved_warnings) && d.resolved_warnings.length) {
+      ElMessage.warning(`部分模式规则当前未生效：${d.resolved_warnings.join('；')}`);
+    }
   } catch (e: any) {
     LoadFailed.value = true;
     fwDetail.value = errDetail(e) || '保存防火墙规则失败';

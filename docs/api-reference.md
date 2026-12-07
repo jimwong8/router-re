@@ -384,6 +384,38 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | 同上，未知字段 | 静默忽略 | 422 + `unknown field`（拼错字段不能假装生效） |
 | `GET /accounting/conntrack` | 失败一律 13705 `read failed` | 13708，且文案指明「需要 root 权限，或安装 conntrack 工具（apt install conntrack）」；先读 `/proc`，不可读时降级 `conntrack -L` |
 
+## IPv6 地址识别与模式策略（2026-12-08 第七波）
+
+动态前缀（家宽/PD 续约）下写死的 v6 前缀很快失效。本波让防火墙、终端限速、策略路由的地址字段支持**模式表达式**，落盘存原文、下发时按当前真实地址展开，前缀变化由看守器自动重下发。
+
+### 模式语法（`internal/ipmatch`）
+
+| 写法 | 含义 |
+|---|---|
+| `fd00:200:*` | `*` 匹配单个 hextet；尾部省略部分视为 `*`（= 前缀选择） |
+| `fd00::1` | `::` 按标准零填充（精确） |
+| `fd00:200:*/48` | 命中后收敛到 `/48` 前缀去重 |
+| `@iface:<接口>` | 该接口当前全部 v6 地址 |
+| `@iface-prefix:<接口>` | 该接口 global 地址按实际 prefixlen 掩码的前缀 |
+| `@device:<MAC>` | 该设备（邻居表+DHCPv6 租约）的全部 v6 地址 |
+
+纯 CIDR/单地址透传不变。模式解析为空 → 该条不下发（**绝不退化成匹配全部**），响应带 `resolved_warnings`；落盘仍保留模式（设备上线/前缀到位后自动生效）。
+
+### 端点（错误码段 13951）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/ipv6/resolve?expr=...` | 单表达式识别结果：`{expr, resolved[], warnings[]}`；缺 expr → 422/13951 |
+| GET | `/api/v1/ipv6/resolve/candidates` | 候选池：`{ifaces{}, prefixes{}, neighbors[], leases[], warnings[]}`（前端模糊选择用） |
+| GET | `/api/v1/ipv6/resolve/status` | 看守器状态：`changes, last_change_at, candidates, reapply_count, reapply_last_at, reapply_last_error` |
+
+### 行为约定
+
+- 防火墙 src/dst、QoS 选择器值部分（`ip6:...`）、策略路由 from/to 均可写模式；分组语法 `@group:` 不变。
+- 看守器 30s 轮询候选指纹（接口地址/邻居/租约），变化后只重下发**含模式**的规则（防火墙/限速/策略路由），重下发结果可在 status 查看。
+- IPv6 限速：选择器 `ip6:<单地址|CIDR|模式>` 渲染 `ip6 saddr/daddr`；策略路由与静态路由按地址族渲染 `ip -6`，混族单条规则明确拒绝。
+- 前端地址输入（`AddrInput.vue`）：候选下拉模糊选择 + 输入模式时实时预览命中数与警告；保存响应含 `resolved_warnings` 时前端弹提示。
+
 ## 未下发端点说明
 
 以下端点返回 `applied:false` 或仅生成计划/命令，需要外部依赖才能真正下发：

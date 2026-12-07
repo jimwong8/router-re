@@ -141,10 +141,14 @@ func (s *Server) stagePolicyRules(rules []policyroute.Rule) ([]policyroute.Rule,
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if _, err := policyroute.ToPolicies(normalized); err != nil {
+	// 模式表达式（* 通配 / @iface: / @device:）下发时才识别展开成当前具体地址；
+	// normalized 仍是落盘形态（保留模式原文），concrete 只用于下发。
+	concrete, pw := s.expandPolicyPatterns(normalized)
+	warnings = append(warnings, pw...)
+	if _, err := policyroute.ToPolicies(concrete); err != nil {
 		return nil, nil, nil, err // 「能否用 ip rule 表达」的硬校验
 	}
-	resolved, err := policyroute.ExpandGroups(normalized, groups)
+	resolved, err := policyroute.ExpandGroups(concrete, groups)
 	if err != nil {
 		return nil, nil, nil, err
 	}

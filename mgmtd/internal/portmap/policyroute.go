@@ -21,6 +21,23 @@ import (
 // "eth0 mtu 9000" 会把 mtu 9000 塞成额外参数）。与 bond/qos 用同一套规则。
 var ifaceNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,31}$`)
 
+func ipFamily(s string) (bool, bool) {
+	// 返回 (isV6, ok)。空字符串表示未指定，ok=true 且 isV6=false。
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false, true
+	}
+	// CIDR
+	if _, ipnet, err := net.ParseCIDR(s); err == nil {
+		return ipnet.IP.To4() == nil && ipnet.IP.To16() != nil, true
+	}
+	// 裸地址
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.To4() == nil, true
+	}
+	return false, false
+}
+
 // ValidateTableIfaces 校验 table→接口名映射。接口名不合法时整批拒绝，
 // 而不是静默跳过：调用方应当看到明确的 422。
 func ValidateTableIfaces(m map[int]string) error {
@@ -68,13 +85,59 @@ func ValidatePolicy(ps []Policy) error {
 	prios := make(map[int]bool)
 	for _, p := range ps {
 		if p.SrcCIDR != "" {
-			if _, _, err := net.ParseCIDR(p.SrcCIDR); err != nil {
-				return fmt.Errorf("policy %d (name=%q): invalid src_cidr %q: %v", p.ID, p.Name, p.SrcCIDR, err)
+			if _, ok := ipFamily(p.SrcCIDR); !ok {
+				return fmt.Errorf("policy %d (name=%q): src_cidr 非法地址 %q（应为单个 IP 或 CIDR，如 192.168.1.0/24 或 fd00:200::/64）", p.ID, p.Name, p.SrcCIDR)
 			}
 		}
 		if p.DstCIDR != "" {
-			if _, _, err := net.ParseCIDR(p.DstCIDR); err != nil {
-				return fmt.Errorf("policy %d (name=%q): invalid dst_cidr %q: %v", p.ID, p.Name, p.DstCIDR, err)
+			if _, ok := ipFamily(p.DstCIDR); !ok {
+				return fmt.Errorf("policy %d (name=%q): dst_cidr 非法地址 %q（应为单个 IP 或 CIDR，如 192.168.1.0/24 或 fd00:200::/64）", p.ID, p.Name, p.DstCIDR)
+			}
+		}
+		// 混族拒绝（单数路径）
+		if p.SrcCIDR != "" && p.DstCIDR != "" {
+			sv, _ := ipFamily(p.SrcCIDR)
+			dv, _ := ipFamily(p.DstCIDR)
+			if sv != dv {
+				return fmt.Errorf("policy %d (name=%q): src_cidr 与 dst_cidr 地址族不一致（ip rule 不允许跨地址族：一边 IPv4、一边 IPv6），请拆成两条规则", p.ID, p.Name)
+			}
+		}
+		// 展开后列表（SrcCIDRs/DstCIDRs）逐条校验 + 整条规则地址族必须一致：
+		// ip rule 一条命令只能是 ip 或 ip -6，混族条目下发必然失败，提前明确拒绝。
+		fam := -1 // -1 未定，0=v4，1=v6
+		checkList := func(list []string, what string) error {
+			for _, c := range list {
+				is6, ok := ipFamily(c)
+				if !ok || c == "" {
+					return fmt.Errorf("policy %d (name=%q): %s 非法地址 %q（应为单个 IP 或 CIDR）", p.ID, p.Name, what, c)
+				}
+				f := 0
+				if is6 {
+					f = 1
+				}
+				if fam == -1 {
+					fam = f
+				} else if fam != f {
+					return fmt.Errorf("policy %d (name=%q): src/dst 地址族不一致（同一条规则不能混 IPv4 与 IPv6），请拆成两条规则", p.ID, p.Name)
+				}
+			}
+			return nil
+		}
+		if err := checkList(p.SrcCIDRs, "src_cidrs"); err != nil {
+			return err
+		}
+		if err := checkList(p.DstCIDRs, "dst_cidrs"); err != nil {
+			return err
+		}
+		// 单数字段与列表并存时也要同族（ResolveGroups 后单数会被清空，这里防未展开路径）
+		if p.SrcCIDR != "" {
+			if is6, _ := ipFamily(p.SrcCIDR); (is6 && fam == 0) || (!is6 && fam == 1) {
+				return fmt.Errorf("policy %d (name=%q): src_cidr 与展开地址族不一致，请拆成两条规则", p.ID, p.Name)
+			}
+		}
+		if p.DstCIDR != "" {
+			if is6, _ := ipFamily(p.DstCIDR); (is6 && fam == 0) || (!is6 && fam == 1) {
+				return fmt.Errorf("policy %d (name=%q): dst_cidr 与展开地址族不一致，请拆成两条规则", p.ID, p.Name)
 			}
 		}
 		if err := validateGroupRefs(p, p.SrcGroups, "src"); err != nil {
@@ -200,6 +263,16 @@ func ResolveGroups(ps []Policy, groups []netgroup.Group) ([]Policy, error) {
 		}
 		out[i].SrcCIDRs = mergeCIDRs(p.SrcCIDR, groupCIDRs(src))
 		out[i].DstCIDRs = mergeCIDRs(p.DstCIDR, groupCIDRs(dst))
+		// 字面地址已折进 SrcCIDRs/DstCIDRs 后就清空单数字段：
+		// From 里写逗号分隔的多个字面地址时，SrcCIDR 是整条逗号串，
+		// ValidatePolicy 按「单个 IP 或 CIDR」口径校验会把它误判为非法地址。
+		// 渲染层在 plural 非空时优先用 plural（见 RenderCommands），清空不影响下发。
+		if len(out[i].SrcCIDRs) > 0 {
+			out[i].SrcCIDR = ""
+		}
+		if len(out[i].DstCIDRs) > 0 {
+			out[i].DstCIDR = ""
+		}
 	}
 	return out, nil
 }
@@ -246,7 +319,11 @@ func mergeCIDRs(first string, rest []string) []string {
 		seen[s] = true
 		out = append(out, s)
 	}
-	add(strings.TrimSpace(first))
+	// first 是字面地址字段，可能写了逗号分隔的多个地址（From/To 字面列表）。
+	// 不拆的话整条逗号串会被当成一个 CIDR 条目带进 SrcCIDRs，下游校验与下发全错。
+	for _, part := range strings.Split(first, ",") {
+		add(strings.TrimSpace(part))
+	}
 	for _, s := range rest {
 		add(s)
 	}
@@ -383,6 +460,11 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 	// 显示成功、内核里什么都没加。这里先记下，重复的组合只渲染一次，避免制造
 	// 一个注定被吞掉的命令。
 	claimed := make(map[string]bool)
+	// v4Tables/v6Tables 记每张表里实际渲染出的地址族（默认路由按族发，见循环后）。
+	v4Tables := make(map[int]bool)
+	v6Tables := make(map[int]bool)
+	var tableOrder []int
+	seenTable := make(map[int]bool)
 	for _, p := range ps {
 		if !p.Enabled {
 			continue
@@ -408,8 +490,22 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 					continue
 				}
 				claimed[key] = true
+				v6 := strings.Contains(src, ":") || strings.Contains(dst, ":")
+				if !seenTable[p.Table] {
+					seenTable[p.Table] = true
+					tableOrder = append(tableOrder, p.Table)
+				}
+				if v6 {
+					v6Tables[p.Table] = true
+				} else {
+					v4Tables[p.Table] = true
+				}
 				var parts []string
-				parts = append(parts, "ip", "rule", "add")
+				if v6 {
+					parts = append(parts, "ip", "-6", "rule", "add")
+				} else {
+					parts = append(parts, "ip", "rule", "add")
+				}
 				if src != "" {
 					parts = append(parts, "from", src)
 				}
@@ -431,8 +527,19 @@ func RenderCommands(ps []Policy, ifaceByTable map[int]string) []string {
 				cmds = append(cmds, strings.Join(parts, " "))
 			}
 		}
-		if iface, ok := ifaceByTable[p.Table]; ok {
-			cmds = append(cmds, fmt.Sprintf("ip route replace default dev %s table %d", iface, p.Table))
+	}
+	// 表默认路由按该表实际渲染出的地址族发：有 v4 规则发 v4 版、有 v6 规则发 ip -6 版，
+	// 双栈共存的表两条都发；只有 v4 时不发 v6 版、只有 v6 时不发 v4 版（空 src/dst 按 v4 计）。
+	for _, tbl := range tableOrder {
+		iface, ok := ifaceByTable[tbl]
+		if !ok {
+			continue
+		}
+		if v4Tables[tbl] {
+			cmds = append(cmds, fmt.Sprintf("ip route replace default dev %s table %d", iface, tbl))
+		}
+		if v6Tables[tbl] {
+			cmds = append(cmds, fmt.Sprintf("ip -6 route replace default dev %s table %d", iface, tbl))
 		}
 	}
 	return cmds
@@ -557,7 +664,12 @@ func ApplyPolicyWithPrevious(r execx.Runner, ps, previous []Policy, ifaceByTable
 // （`ip rule del from  lookup 100` 会解析失败），靠 priority + lookup 定位。
 func pruneStale(r execx.Runner, stale [][3]string) error {
 	for _, s := range stale {
+		v6 := strings.Contains(s[1], ":") || strings.Contains(s[2], ":")
+		bin := "ip"
 		args := []string{"rule", "del"}
+		if v6 {
+			args = []string{"-6", "rule", "del"}
+		}
 		if s[1] != "" {
 			args = append(args, "from", s[1])
 		}
@@ -565,7 +677,7 @@ func pruneStale(r execx.Runner, stale [][3]string) error {
 			args = append(args, "to", s[2])
 		}
 		args = append(args, "priority", s[0])
-		if _, err := r.Run("ip", args...); err != nil {
+		if _, err := r.Run(bin, args...); err != nil {
 			// 已经被别人删掉/从未存在：幂等，继续。
 			if strings.Contains(err.Error(), "No such file") || strings.Contains(err.Error(), "not found") {
 				continue
@@ -576,26 +688,39 @@ func pruneStale(r execx.Runner, stale [][3]string) error {
 	return nil
 }
 
-// ListRules 用 `ip -j rule show` 解析当前策略路由规则列表。
+// ListRules 用 `ip -j rule show` 解析当前策略路由规则列表，并合并 IPv6 家族
+// （`ip -6 -j -s rule show`）——只查 v4 时 v6 规则永远不在对账视野里，
+// StaleRules 删不掉它们会留下改不掉的孤儿。v6 查询失败（内核无 IPv6）只降级为
+// 不合并，不连累 v4 对账；v4 查询失败仍是致命错误（见 ApplyPolicy 的停手逻辑）。
 func ListRules(r execx.Runner) ([]map[string]string, error) {
 	// -s（stats）必须带上：不带时内核不输出 packets/bytes，我们无法判断
 	// 某条 live 规则是否挂了计数器。而"挂没挂计数器"决定了界面命中数能不能
 	// 显示真实值——不带 -s 就永远以为大家都没挂。
-	out, err := r.Run("ip", "-j", "-s", "rule", "show")
-	if err != nil {
-		return nil, fmt.Errorf("ip -j -s rule show: %w", err)
-	}
-	var raw []map[string]interface{}
-	if err := json.Unmarshal([]byte(out), &raw); err != nil {
-		return nil, fmt.Errorf("parse ip -j rule show: %w", err)
-	}
-	var rules []map[string]string
-	for _, item := range raw {
-		m := make(map[string]string)
-		for k := range item {
-			m[k] = fmt.Sprintf("%v", item[k])
+	listFamily := func(args ...string) ([]map[string]string, error) {
+		out, err := r.Run("ip", args...)
+		if err != nil {
+			return nil, fmt.Errorf("ip %v: %w", args, err)
 		}
-		rules = append(rules, m)
+		var raw []map[string]interface{}
+		if err := json.Unmarshal([]byte(out), &raw); err != nil {
+			return nil, fmt.Errorf("parse ip rule show: %w", err)
+		}
+		var rules []map[string]string
+		for _, item := range raw {
+			m := make(map[string]string)
+			for k := range item {
+				m[k] = fmt.Sprintf("%v", item[k])
+			}
+			rules = append(rules, m)
+		}
+		return rules, nil
+	}
+	rules, err := listFamily("-j", "-s", "rule", "show")
+	if err != nil {
+		return nil, err
+	}
+	if v6rules, verr := listFamily("-6", "-j", "-s", "rule", "show"); verr == nil {
+		rules = append(rules, v6rules...)
 	}
 	return rules, nil
 }

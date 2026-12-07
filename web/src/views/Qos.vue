@@ -57,7 +57,7 @@
       <template #header>按 IP/MAC 限速</template>
       <el-form inline @submit.prevent>
         <el-form-item label="选择器">
-          <el-input v-model="newClient.selector" placeholder="ip:192.168.1.100 或 mac:aa:bb:cc:dd:ee:ff（可留空，仅用分组）" style="width: 260px" />
+          <AddrInput v-model="newClient.selector" selector-mode placeholder="ip:192.168.1.100 / ip6:fd00::1 或模式 ip6:fd00:200:*、ip6:@device:<MAC> / mac:aa:bb:cc:dd:ee:ff（可留空，仅用分组）" style="width: 340px" />
         </el-form-item>
         <el-form-item label="分组">
           <!-- 引用分组后每个成员各得一条限速（同速率）。IP 与 MAC 分组都可用；
@@ -277,6 +277,7 @@
 
 <script setup lang="ts">
 import PresetInput from '../components/PresetInput.vue';
+import AddrInput from '../components/AddrInput.vue';
 import { CIDRS, IFACES, PORT_LISTS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
@@ -396,6 +397,12 @@ async function submitClientLimits() {
     // 展开条数：一条引用 20 成员分组的规则会变成 20 条，界面上能对上号。
     const expanded = typeof res.data?.expanded === 'number' ? res.data.expanded : clientLimits.value.length;
     ElMessage.success(`限速已提交（${clientLimits.value.length} 条规则，展开为 ${expanded} 条）`);
+    // 模式选择器当前未命中（设备离线/前缀未到）时后端仍保存，resolved_warnings 说明原因，
+    // 设备上线后看守器自动重下发——不提示的话用户会误以为限速没配上。
+    const rw = res.data?.resolved_warnings;
+    if (Array.isArray(rw) && rw.length) {
+      ElMessage.warning(`部分模式规则当前未生效：${rw.join('；')}`);
+    }
     await loadClientLimits();
   } catch (e: any) {
     LoadFailed.value = true;

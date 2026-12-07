@@ -26,8 +26,27 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 )
 
-// RefPrefix 是分组引用的前缀写法：字段值 `@group:办公网段`。
+// RefPrefix 是分组引用的前缀写法：字段值 `@group:<分组名>`。
 const RefPrefix = "@group:"
+
+// IsResolveRef 判断字段值是否为地址识别引用（@iface: / @iface-prefix: / @device:）。
+// 这类引用与分组引用是两套东西：分组引用查分组表，识别引用查当前真实地址
+// （接口地址/邻居/租约），在 server 层下发时展开，落盘保留原文。
+func IsResolveRef(s string) bool {
+	s = strings.TrimSpace(s)
+	for _, p := range []string{"@iface-prefix:", "@iface:", "@device:"} {
+		if strings.HasPrefix(s, p) && strings.TrimSpace(strings.TrimPrefix(s, p)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPatternLiteral 判断一个字面量是否为模式表达式（* 通配或识别引用）。
+// 这类值不在 ValidateRule 按字面 IP/CIDR 校验，合法性由下发时的识别展开兜底。
+func IsPatternLiteral(s string) bool {
+	return strings.Contains(s, "*") || IsResolveRef(s)
+}
 
 // sideField 是规则一侧解析后的结果。
 type sideField struct {
@@ -46,7 +65,13 @@ func parseSide(s string) (sideField, error) {
 	}
 	if strings.HasPrefix(s, "@") {
 		if !strings.HasPrefix(s, RefPrefix) {
-			return sideField{}, fmt.Errorf("%q 以 @ 开头但不是分组引用：正确写法是 %s<分组名>", s, RefPrefix)
+			// 地址识别引用（@iface: / @iface-prefix: / @device:）不是分组引用：
+			// 它是「按当前真实地址识别」的表达式，字面保留在 From/To 里落盘，
+			// 由 server 层在下发时展开成具体地址（动态前缀下次续约自动跟随）。
+			if IsResolveRef(s) {
+				return sideField{Literals: []string{s}}, nil
+			}
+			return sideField{}, fmt.Errorf("%q 以 @ 开头但不是分组引用：正确写法是 %s<分组名>（或地址识别引用 @iface:<接口> / @iface-prefix:<接口> / @device:<MAC>）", s, RefPrefix)
 		}
 		name := strings.TrimSpace(strings.TrimPrefix(s, RefPrefix))
 		if name == "" {

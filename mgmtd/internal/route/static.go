@@ -27,10 +27,17 @@ var SplitPriority = []string{
 }
 
 // RenderStaticCommands generates ip route command list for the given routes.
+// Dest 含 ':'（IPv6）时命令前缀为 `ip -6 route replace ...`，其余不变。
+// 限制：Dest 为 v6 而 Gateway 为 v4 的混族组合渲染时保持原样输出（下发时
+// ip 会报错并由 handler 返回 500），本函数不静默改写地址族。
 func RenderStaticCommands(routes []StaticRoute) []string {
 	var out []string
 	for _, r := range routes {
-		cmd := fmt.Sprintf("ip route replace %s", r.Dest)
+		prefix := "ip route replace"
+		if strings.Contains(r.Dest, ":") {
+			prefix = "ip -6 route replace"
+		}
+		cmd := fmt.Sprintf("%s %s", prefix, r.Dest)
 		if r.Gateway != "" {
 			cmd += fmt.Sprintf(" via %s", r.Gateway)
 		}

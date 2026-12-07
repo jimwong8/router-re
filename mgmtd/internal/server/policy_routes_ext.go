@@ -111,7 +111,15 @@ func (s *Server) handleGetPolicyRulesExt(w http.ResponseWriter, r *http.Request)
 		"count":    len(rules),
 		"overlaps": policyroute.DetectOverlaps(rules),
 	}
-	resolved, rerr := policyroute.ExpandGroups(rules, s.loadGroups())
+	// 预览必须与下发同口径：模式表达式（* / @）先按当前真实地址展开再渲染，
+	// 否则 rendered 里会出现 `ip rule add from 2409:*` 这类根本下发不出去的假命令，
+	// 用户会把预览当真去排障。展开为空的规则不进预览（与 stagePolicyRules 一致），
+	// warnings 带回让界面知道哪条当前没生效。
+	concrete, pw := s.expandPolicyPatterns(rules)
+	if len(pw) > 0 {
+		resp["pattern_warnings"] = pw
+	}
+	resolved, rerr := policyroute.ExpandGroups(concrete, s.loadGroups())
 	if rerr != nil {
 		// 展开失败（引用的分组被删了 / 规则带 fwmark 这类表达不了的字段）时
 		// 退回逐条空渲染，并把原因带给界面——不能吞掉整个列表，否则用户看不到

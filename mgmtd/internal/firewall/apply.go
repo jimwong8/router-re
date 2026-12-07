@@ -108,6 +108,14 @@ var (
 	chainRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`)
 )
 
+// isPatternAddrExpr 判断 src/dst 值是否为识别层模式表达式（与 server.IsPatternExpr
+// 同语义：含 '*' 或以 '@' 开头）。firewall 包不能反向 import server，故保持一份等价实现。
+// 仅用于 validateFields 放行格式校验，不参与渲染。
+func isPatternAddrExpr(v string) bool {
+	v = strings.TrimSpace(v)
+	return v != "" && (strings.Contains(v, "*") || strings.HasPrefix(v, "@"))
+}
+
 // MgmtPort 是管理 API 监听的端口，由 server 启动时设置。
 //
 // 用途：挡住"默认拒绝一切入站"这种会把自己锁死的配置。只要求"前面有一条
@@ -239,6 +247,12 @@ func validateFields(rules []Rule) error {
 
 		for name, v := range map[string]string{"src": r.Src, "dst": r.Dst} {
 			if v == "" {
+				continue
+			}
+			// 模式表达式（fd00:200:*、@iface-prefix:br-lan、@group:…）存量只放行格式：
+			// 具体地址由 server 侧识别层/分组渲染在下发时展开，这里不按字面地址校验，
+			// 否则带模式的规则永远存不进来。空串已在上面 continue，不在此放行。
+			if isPatternAddrExpr(v) {
 				continue
 			}
 			if !addrRe.MatchString(v) {

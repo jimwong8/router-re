@@ -122,8 +122,8 @@
             >
               <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${g.items.length} 项）`" :value="g.name" />
             </el-select>
-            <PresetInput v-model="newRule.from" :presets="CIDRS" placeholder="或手填 CIDR，如 10.0.0.0/8" />
-            <div class="hint">分组与手填 CIDR 会取并集；规则里存的是分组名，改组内容后重新下发即生效。</div>
+            <AddrInput v-model="newRule.from" placeholder="CIDR，或模式 fd00:200:*、@iface-prefix:<接口>、@device:<MAC>" />
+            <div class="hint">分组与手填 CIDR 会取并集；规则里存的是分组名，改组内容后重新下发即生效。模式表达式按当前真实地址下发，动态前缀变化后看守器自动重下发。</div>
           </div>
         </el-form-item>
         <el-form-item label="目的(to)">
@@ -141,7 +141,7 @@
             >
               <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${g.items.length} 项）`" :value="g.name" />
             </el-select>
-            <PresetInput v-model="newRule.to" :presets="CIDRS" placeholder="或手填 CIDR，如 8.8.8.0/24" />
+            <AddrInput v-model="newRule.to" placeholder="CIDR，或模式 fd00:200:*、@iface-prefix:<接口>、@device:<MAC>" />
           </div>
         </el-form-item>
         <el-form-item label="fwmark">
@@ -164,6 +164,7 @@
 
 <script setup lang="ts">
 import PresetInput from '../components/PresetInput.vue';
+import AddrInput from '../components/AddrInput.vue';
 import { CIDRS, IFACES, PRIVATE_IPS } from '../utils/presets';
 import { ref, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';

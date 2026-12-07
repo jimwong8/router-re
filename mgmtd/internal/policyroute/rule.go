@@ -118,6 +118,11 @@ func ValidateRule(r Rule) error {
 			continue // 分组引用交给 NormalizeRules 校验
 		}
 		for _, lit := range side.Literals {
+			// 模式表达式（* 通配、@iface:/@device: 识别引用）不是字面地址：
+			// 落盘保留原文，下发时由 server 识别层展开，这里只放行格式。
+			if IsPatternLiteral(lit) {
+				continue
+			}
 			if !isValidLiteral(lit) {
 				return fmt.Errorf("rule %s 必须是合法 IP / CIDR / %s<分组名>, got %q", v.what, RefPrefix, lit)
 			}

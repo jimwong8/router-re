@@ -444,6 +444,7 @@ func (s *Server) routes() {
 	s.registerIPv6FwRoutes(s.mux)
 	s.registerAlertRulesRoutes(s.mux)
 	s.registerDDNSMultiRoutes(s.mux)
+	s.registerIPv6ResolveRoutes(s.mux)
 	s.registerAlertEngineRoutes(s.mux)
 	s.registerIPv6LinkRoutes(s.mux)
 	// P6-1 SNMP 服务端
@@ -1190,14 +1191,17 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 	// 带分组表校验：@group: 引用要先展开成 nft set 才能验证语法。
 	// 用不带表的 Validate 会让所有引用分组的规则一律 422「渲染需要分组表」,
 	// 而分组功能就永远用不上。
+	// 模式表达式（fd00:200:*、@iface-prefix:…）下发时展开：store 存原文、渲染下发用展开集。
+	// @group: 引用不在展开范围内（expandFirewallPatterns 原样保留），由分组表渲染。
+	expanded, resolveWarnings := expandFirewallPatterns(req.Rules, s.resolveAddrs)
 	groups := s.loadGroups()
-	if err := firewall.ValidateGroups(req.Rules, groups); err != nil {
+	if err := firewall.ValidateGroups(expanded, groups); err != nil {
 		s.logAudit(r, "firewall.rules.set", "", "fail", "validate: "+err.Error())
 		writeJSON(w, 422, errBody(10010, "firewall validation failed", err.Error()))
 		return
 	}
 	// Apply to live nftables（同样带分组表，set 定义在 chain 之前）
-	if err := firewall.ApplyGroups(req.Rules, groups); err != nil {
+	if err := firewall.ApplyGroups(expanded, groups); err != nil {
 		s.logAudit(r, "firewall.rules.set", "", "fail", "apply: "+err.Error())
 		writeJSON(w, 500, errBody(10011, "firewall apply failed", err.Error()))
 		return
@@ -1222,16 +1226,20 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 	s.unsetIndexedFrom("firewall", len(req.Rules), oldMax,
 		"chain", "src", "dst", "proto", "dport", "action", "jump")
 	s.logAudit(r, "firewall.rules.set", fmt.Sprintf("%d rules", len(req.Rules)), "ok", "")
-	nftText, rerr := firewall.RenderNftables(req.Rules)
+	nftText, rerr := firewall.RenderNftablesGroups(expanded, groups)
 	if rerr != nil {
 		// 走到这里说明 Validate 放过了但渲染拒绝——两者判据不一致时
 		// 宁可在这里失败，也不要把"条件被丢掉后的规则"写进 store。
 		writeJSON(w, 422, errBody(10570, "firewall render failed", rerr.Error()))
 		return
 	}
+	if resolveWarnings == nil {
+		resolveWarnings = []string{}
+	}
 	writeJSON(w, 200, map[string]interface{}{
-		"rules": req.Rules,
-		"nft":   nftText,
+		"rules":             req.Rules,
+		"nft":               nftText,
+		"resolved_warnings": resolveWarnings,
 	})
 }
 
@@ -2691,6 +2699,13 @@ func (s *Server) handleWANStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetClientLimits(w http.ResponseWriter, r *http.Request) {
 	limits := s.clientLimitsFromStore()
 	expanded, expandErr := qos.ExpandLimits(limits, s.loadGroups())
+var resolvedWarnings []string
+if expandErr == nil {
+	expanded, resolvedWarnings = expandClientLimitPatterns(expanded, s.resolveAddrs)
+}
+if resolvedWarnings == nil {
+	resolvedWarnings = []string{}
+}
 	nft := ""
 	expandDetail := ""
 	if expandErr != nil {
@@ -2705,7 +2720,8 @@ func (s *Server) handleGetClientLimits(w http.ResponseWriter, r *http.Request) {
 		"limits":       limits,
 		"nft":          nft,
 		"tc":           tc,
-		"expand_error": expandDetail,
+		"expand_error":      expandDetail,
+		"resolved_warnings": resolvedWarnings,
 	})
 }
 
@@ -2774,7 +2790,14 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("第 %d 条规则：selector 与 groups 至少填一个", i+1)))
 			return
 		}
-		if _, _, err := qos.ParseSelector(lim.Selector); err != nil && strings.TrimSpace(lim.Selector) != "" {
+		// 模式表达式（ip6:2409:*:*、ip6:@device:…）不在这里按字面地址校验：
+		// 具体地址由后面的 expandClientLimitPatterns 在下发时识别展开，展开结果
+		// 再由渲染/下发报错兜底。直接 ParseSelector 会把合法模式在入口拒掉。
+		selVal := lim.Selector
+		if _, v, ok := strings.Cut(selVal, ":"); ok {
+			selVal = v
+		}
+		if _, _, err := qos.ParseSelector(lim.Selector); err != nil && strings.TrimSpace(lim.Selector) != "" && !IsPatternExpr(selVal) {
 			s.logAudit(r, "qos.client_limits.set", "", "fail", "validate: "+err.Error())
 			writeJSON(w, 422, errBody(10021, "invalid client selector", err.Error()))
 			return
@@ -2814,24 +2837,35 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 	// 按当前分组表展开：引用「20 个办公网段」的组会变成 20 条单 IP/单 MAC 规则。
 	// 展开失败（组被删、类型不对、组是空的）在入口就拒绝，绝不下发半份配置。
 	groups := s.loadGroups()
-	expanded, err := qos.ExpandLimits(req.Limits, groups)
+	expandedGroups, err := qos.ExpandLimits(req.Limits, groups)
 	if err != nil {
 		s.logAudit(r, "qos.client_limits.set", "", "fail", "expand groups: "+err.Error())
 		writeJSON(w, 422, errBody(10591, "client limit group expand failed", err.Error()))
 		return
 	}
+	// 模式表达式（* / @）展开：SET 下发走展开集，store 仍存原始 req.Limits。
+	expanded, resolvedWarnings := expandClientLimitPatterns(expandedGroups, s.resolveAddrs)
+	if resolvedWarnings == nil {
+		resolvedWarnings = []string{}
+	}
 	// 真实下发（nft mark + tc）。下发的是展开后的逐成员规则；落盘的是原规则。
 	// htbMu 在本 handler 入口已持有（覆盖校验 → 下发 → 落盘）：
 	// 终端限速与应用限速（htb.Apply）共用同一个根 qdisc 1:，两边都是
 	// 「读现状 → 建自己的类」，不串行会在同一个根下交错建类。
-	if err := qos.ApplyClientLimits(execx.DefaultRunner{}, expanded, req.Device); err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "permission") || strings.Contains(strings.ToLower(msg), "operation not permitted") {
-			msg = "apply requires root privileges"
+	//
+	// 展开为空（模式当前未命中任何地址，如设备离线）时不调用 ApplyClientLimits
+	//（它对空集直接报错），但仍要落盘：设备回来/前缀到位后看守器会自动重下发。
+	// 这与防火墙模式规则「保存成功、暂不生效、warnings 说明」是同一契约。
+	if len(expanded) > 0 {
+		if err := qos.ApplyClientLimits(execx.DefaultRunner{}, expanded, req.Device); err != nil {
+			msg := err.Error()
+			if strings.Contains(msg, "permission") || strings.Contains(strings.ToLower(msg), "operation not permitted") {
+				msg = "apply requires root privileges"
+			}
+			s.logAudit(r, "qos.client_limits.set", "", "fail", "apply: "+msg)
+			writeJSON(w, 500, errBody(10022, "qos client limits apply failed", msg))
+			return
 		}
-		s.logAudit(r, "qos.client_limits.set", "", "fail", "apply: "+msg)
-		writeJSON(w, 500, errBody(10022, "qos client limits apply failed", msg))
-		return
 	}
 	// 持久化到 store（整体覆盖：先清旧 client_limits 键）
 	s.clearClientLimitsStore()
@@ -2846,14 +2880,18 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		gb, _ := json.Marshal(lim.Groups)
 		s.store.Set("qos", "client_limits."+key+".groups", string(gb))
 	}
+	// device 单独落一份：看守器在前缀变化时要对「同一设备」重下发模式限速，
+	// 不落盘就只剩猜测（猜错会在错误接口上建 HTB 树）。
+	s.store.Set("qos", "client_limits.device", req.Device)
 	nft, _ := qos.RenderClientMarkNft(expanded)
 	tc, _ := qos.RenderClientTcCommands(expanded, req.Device)
 	s.logAudit(r, "qos.client_limits.set", fmt.Sprintf("%d limits on %s", len(req.Limits), req.Device), "ok", "")
 	writeJSON(w, 200, map[string]interface{}{
-		"limits":   req.Limits,
-		"expanded": len(expanded),
-		"nft":      nft,
-		"tc":       tc,
+		"limits":            req.Limits,
+		"expanded":          len(expanded),
+		"nft":               nft,
+		"tc":                tc,
+		"resolved_warnings": resolvedWarnings,
 	})
 }
 
@@ -2891,6 +2929,8 @@ func (s *Server) clientLimitsFromStore() []qos.ClientLimit {
 // clearClientLimitsStore 清空旧的 client_limits 键（防止幽灵规则复活）。
 // MockStore.Get 永远返回 nil error，所以用"值非空"判断存在性（同 clientLimitsFromStore 的 break 条件）。
 func (s *Server) clearClientLimitsStore() {
+	// device 一并清掉：清空后看守器不应再对旧设备重下发。
+	s.store.Set("qos", "client_limits.device", "")
 	for i := 0; i < 256; i++ { // 上限 256 防死循环
 		key := "client_limits." + itoa(i)
 		sel, _ := s.store.Get("qos", key+".selector")
