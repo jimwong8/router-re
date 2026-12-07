@@ -542,6 +542,24 @@ func (s *Server) handleACTemplateSet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleACTemplateDelete DELETE /api/v1/ac/template — 清空模板（删 store 键 ac/template）。
+//
+// 幂等：模板本来就不存在时同样回 200 + cleared:true。理由是"清空"这个后置
+// 条件已经成立，重复调用/现场重试没必要报错；且两个 Store 实现的 Unset 对
+// 缺失键都是 no-op，语义天然对齐。清空后：
+//   - GET /api/v1/ac/template 回默认视图（ssid 为空、band=2.4g）；
+//   - GET /api/v1/ac/config/{mac} 回 422 template not configured（不给 AP 半截配置）。
+//
+// 无新增错误码：本端点只可能因 store 写失败报错，沿用 13963（与其他 AC
+// store 故障同一语义）；13961-13963 是 w11-ac-core 冻结的 AC 段。
+func (s *Server) handleACTemplateDelete(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.Unset(acStoreSection, acTemplateOption); err != nil {
+		acStoreErr(w, err, "delete failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"cleared": true})
+}
+
 // handleACConfig GET /api/v1/ac/config/{mac} — AP 拉取配置。
 // 未注册 AP → 404/13962；已注册但模板未配置 → 422/13961（显性失败，不给 AP 半截配置）。
 // 响应含模板 JSON（此处含明文 passphrase，AP 起 hostapd 必需）+ hostapd 配置片段文本。
@@ -670,6 +688,9 @@ func (s *Server) registerACRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/ac/aps/{mac}", s.auth(s.auditWrap("ac.aps.delete", s.handleACAPDelete)))
 	mux.HandleFunc("GET /api/v1/ac/template", s.auth(s.handleACTemplateGet))
 	mux.HandleFunc("POST /api/v1/ac/template", s.auth(s.auditWrap("ac.template.set", s.handleACTemplateSet)))
+	// w13-ac-delete：清空模板。POST 的 SSID 非空校验使模板一旦设上就无法通过
+	// 写接口回到"未配置"，探针/临时 SSID 会残留；DELETE 提供显式撤销路径。
+	mux.HandleFunc("DELETE /api/v1/ac/template", s.auth(s.auditWrap("ac.template.delete", s.handleACTemplateDelete)))
 	mux.HandleFunc("GET /api/v1/ac/token", s.auth(s.handleACTokenGet))
 	mux.HandleFunc("POST /api/v1/ac/token", s.auth(s.auditWrap("ac.token.set", s.handleACTokenSet)))
 	mux.HandleFunc("GET /api/v1/ac/config/{mac}", s.acAuth(s.handleACConfig))

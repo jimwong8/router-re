@@ -173,7 +173,7 @@ func TestACInvalidMACIs422(t *testing.T) {
 }
 
 // 已注册 + 模板已配置：拉取含模板 JSON（口令明文，鉴权后）+ hostapd 片段
-//（ssid/channel/wpa_passphrase/hidden 行齐全，显式 channel 覆盖频段默认）。
+// （ssid/channel/wpa_passphrase/hidden 行齐全，显式 channel 覆盖频段默认）。
 func TestACConfigPullRendersSnippet(t *testing.T) {
 	s, token := acTestServer(t)
 	const secret = "sniff-me-123456"
@@ -373,5 +373,125 @@ func TestACDeviceTokenAuthFlow(t *testing.T) {
 	code, _ = acDoH(t, s, admin, "", "GET", "/api/v1/ac/config/"+mac, "")
 	if code != http.StatusOK {
 		t.Fatalf("清除设备 token 后管理员拉取 = %d，期望 200", code)
+	}
+}
+
+// ---- w13-ac-delete：AP 注册表删除 + 模板清空 ----
+
+// AP 删除往返：注册（连字符 MAC）→ DELETE（连字符路径）→ 列表空 → 重复删 404/13962
+// → 非法 MAC 422/13961。MAC 归一化必须贯穿路径与 store 键，否则删不掉。
+func TestACAPDeleteRoundTrip(t *testing.T) {
+	s, token := acTestServer(t)
+
+	if code, body := acDo(t, s, token, "POST", "/api/v1/ac/aps",
+		`{"mac":"AA-BB-CC-DD-EE-31","name":"退役AP"}`); code != http.StatusOK {
+		t.Fatalf("注册 AP = %d: %v", code, body)
+	}
+
+	code, body := acDo(t, s, token, "DELETE", "/api/v1/ac/aps/AA-BB-CC-DD-EE-31", "")
+	if code != http.StatusOK {
+		t.Fatalf("DELETE /aps/{mac} = %d，期望 200: %v", code, body)
+	}
+	if v, _ := body["deleted"].(bool); !v {
+		t.Fatalf("删除响应应 deleted=true: %v", body)
+	}
+	if mac, _ := body["mac"].(string); mac != "aa:bb:cc:dd:ee:31" {
+		t.Fatalf("删除响应 mac 未归一化: %v", body["mac"])
+	}
+
+	code, body = acDo(t, s, token, "GET", "/api/v1/ac/aps", "")
+	if code != http.StatusOK {
+		t.Fatalf("删除后列表 = %d: %v", code, body)
+	}
+	if n, _ := body["count"].(float64); int(n) != 0 {
+		t.Fatalf("删除后 count = %v，期望 0", body["count"])
+	}
+
+	code, body = acDo(t, s, token, "DELETE", "/api/v1/ac/aps/aa:bb:cc:dd:ee:31", "")
+	if code != http.StatusNotFound || body["code"] != "13962" {
+		t.Fatalf("重复删除应 404/13962，得到 %d/%v", code, body["code"])
+	}
+
+	code, body = acDo(t, s, token, "DELETE", "/api/v1/ac/aps/not-a-mac", "")
+	if code != http.StatusUnprocessableEntity || body["code"] != "13961" {
+		t.Fatalf("非法 MAC 应 422/13961，得到 %d/%v", code, body["code"])
+	}
+}
+
+// 模板清空往返：设模板 → GET 有 ssid → DELETE 200 cleared:true → GET 回默认视图
+// → 重复 DELETE 幂等 200 → 已注册 AP 拉配置回到 422/13961 template not configured。
+func TestACTemplateDeleteRoundTrip(t *testing.T) {
+	s, token := acTestServer(t)
+	const mac = "aa:bb:cc:dd:ee:41"
+
+	if code, body := acDo(t, s, token, "POST", "/api/v1/ac/aps", `{"mac":"`+mac+`"}`); code != http.StatusOK {
+		t.Fatalf("注册 AP = %d: %v", code, body)
+	}
+	if code, body := acDo(t, s, token, "POST", "/api/v1/ac/template",
+		`{"ssid":"Probe-Temp","band":"5g","channel":44,"wpa_passphrase":"probe-pass-1234"}`); code != http.StatusOK {
+		t.Fatalf("保存模板 = %d: %v", code, body)
+	}
+
+	code, body := acDo(t, s, token, "GET", "/api/v1/ac/template", "")
+	if code != http.StatusOK || body["ssid"] != "Probe-Temp" {
+		t.Fatalf("清空前模板 = %d: %v", code, body)
+	}
+
+	code, body = acDo(t, s, token, "DELETE", "/api/v1/ac/template", "")
+	if code != http.StatusOK {
+		t.Fatalf("DELETE /template = %d，期望 200: %v", code, body)
+	}
+	if v, _ := body["cleared"].(bool); !v {
+		t.Fatalf("清空响应应 cleared=true: %v", body)
+	}
+
+	// 清空后 GET 回默认视图：ssid 空、band 归一 2.4g、口令未设置。
+	code, body = acDo(t, s, token, "GET", "/api/v1/ac/template", "")
+	if code != http.StatusOK {
+		t.Fatalf("清空后 GET 模板 = %d: %v", code, body)
+	}
+	if body["ssid"] != "" || body["band"] != "2.4g" || body["wpa_passphrase_set"] != false {
+		t.Fatalf("清空后模板应回默认视图，实际 %v", body)
+	}
+
+	// 幂等：再删一次仍 200 + cleared:true。
+	code, body = acDo(t, s, token, "DELETE", "/api/v1/ac/template", "")
+	if code != http.StatusOK {
+		t.Fatalf("重复清空 = %d，期望 200: %v", code, body)
+	}
+	if v, _ := body["cleared"].(bool); !v {
+		t.Fatalf("重复清空应 cleared=true: %v", body)
+	}
+
+	// AP 已注册但模板没了：422/13961（显性失败，不下发半截配置）。
+	code, body = acDo(t, s, token, "GET", "/api/v1/ac/config/"+mac, "")
+	if code != http.StatusUnprocessableEntity || body["code"] != "13961" {
+		t.Fatalf("清空后拉配置应 422/13961，得到 %d/%v", code, body["code"])
+	}
+}
+
+// 未鉴权的 DELETE 两个端点都是 401，且不得改动 store（模板仍在）。
+func TestACDeleteRequiresAuth(t *testing.T) {
+	s, token := acTestServer(t)
+	if code, body := acDo(t, s, token, "POST", "/api/v1/ac/aps", `{"mac":"aa:bb:cc:dd:ee:51"}`); code != http.StatusOK {
+		t.Fatalf("注册 AP = %d: %v", code, body)
+	}
+	if code, body := acDo(t, s, token, "POST", "/api/v1/ac/template",
+		`{"ssid":"Keep-Me","wpa_passphrase":"keep-pass-1234"}`); code != http.StatusOK {
+		t.Fatalf("保存模板 = %d: %v", code, body)
+	}
+
+	for _, path := range []string{"/api/v1/ac/aps/aa:bb:cc:dd:ee:51", "/api/v1/ac/template"} {
+		code, body := acDo(t, s, "", "DELETE", path, "")
+		if code != http.StatusUnauthorized {
+			t.Fatalf("无凭据 DELETE %s = %d，期望 401: %v", path, code, body)
+		}
+	}
+
+	if code, body := acDo(t, s, token, "GET", "/api/v1/ac/aps", ""); code != http.StatusOK || body["count"] != float64(1) {
+		t.Fatalf("未鉴权删除不应影响注册表: %d %v", code, body)
+	}
+	if code, body := acDo(t, s, token, "GET", "/api/v1/ac/template", ""); code != http.StatusOK || body["ssid"] != "Keep-Me" {
+		t.Fatalf("未鉴权删除不应清空模板: %d %v", code, body)
 	}
 }

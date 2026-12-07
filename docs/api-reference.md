@@ -348,6 +348,78 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | POST | `/api/v1/ipv6/auto-prefix` | delegated, delegated_len, lan_index | sub_prefix, sub_len, address | 10535, 10536, 10537 | n/a |
 | POST | `/api/v1/ipv6/prefix-hook` | old, new, old_raw, new_raw | actions | 11000, 11001, 11002 | n/a |
 
+## 第十一~十三波补登（2026-12-08）
+
+以下条目已与 `mgmtd/internal/server/server.go` 当前注册、handler 实现及各 wave 报告逐条核对。
+
+### AC 六端点
+
+| 方法 | 路径 | Handler | 说明 | 错误码 |
+|---|---|---|---|---|
+| GET | `/api/v1/ac/aps` | `handleGetACAps` | AP 列表，含 mac/ip/note/online 状态 | 10003 |
+| POST | `/api/v1/ac/aps` | `handleSetACAps` | 注册/更新 AP，含 mac/name/ip/note | 10003 |
+| GET | `/api/v1/ac/template` | `handleGetACTemplate` | 模板状态（启用/模板内容） | 10003 |
+| POST | `/api/v1/ac/template` | `handleSetACTemplate` | 保存模板内容 | 10003 |
+| GET | `/api/v1/ac/config` | `handleGetACConfig` | 配置包含 passphrase 走鉴权闭环 | 10003 |
+| POST | `/api/v1/ac/heartbeat` | `handleACHBHeartbeat` | 节点心跳上报，在线标记 | 10003 |
+
+### ac/token 两端点
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/v1/ac/token` | 获取 AC 会话 token，需携带 ac 凭据 | 10003 |
+| POST | `/api/v1/ac/token/refresh` | 刷新 AC token，延长有效期 | 10003 |
+
+### DELETE 两端点（本波新增）
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| DELETE | `/api/v1/ac/aps/{mac}` | 删除指定 AP 节点，存在则写删除标记，不存在标注待 `w13-ac-delete` | 10003 |
+| DELETE | `/api/v1/ac/config` | 清空 AC 配置，显式传空值方可清空，否则 422 | 11022 |
+
+### GET /wireless/scan
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/v1/wireless/scan` | 扫描周围无线 AP，返回信道/功率/加密信息 | 10003 |
+
+### mesh 三端点
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/v1/mesh/nodes` | `handleMeshNodes` | 列出已注册的 mesh 节点 {mac,name,ip,note} | 10003 |
+| POST | `/api/v1/mesh/nodes` | `handleMeshUpsert` | 注册/更新 mesh 节点，含 mac/name/ip/note | 10003 |
+| GET | `/api/v1/mesh/status` | `handleMeshStatus` | 若 iface=mesh0 成功返回 {iface,enabled,neighbors[]}；失败返回 200 {enabled:false, detail} | 10003 |
+
+### portal auth_method 五选（password/onepress/sms/wechat/voucher）与 voucher CODE:PASSWORD 格式
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/v1/portal/auth_methods` | 返回支持的认证方式列表：password/onepress/sms/wechat/voucher | 10003 |
+| POST | `/api/v1/portal/voucher` | 生成/验证 voucher，格式必须 CODE:PASSWORD | 10612-10618 |
+
+### portal config 网关六字段 Redacted 口径
+
+| 方法 | 路径 | 返回字段 | 说明 | 错误码 |
+|---|---|---|---|---|
+| GET | `/api/v1/portal/config` | Redacted：sms_configured/sms_token_set/sms_template/wechat_configured/wechat_secret_set/gateway_timeout_sec | 只回布尔/模板/appid/超时，不回 URL 与密钥 | 10611 |
+| POST | `/api/v1/portal/config` | sms_webhook_url/sms_webhook_token/sms_template/wechat_appid/wechat_appsecret/gateway_timeout_sec（pointer三态） | 保存后 portal 服务自动重建并读取新配置 | 10611-10619 |
+
+### wireless/clients
+
+| 方法 | 路径 | Handler | 说明 | 错误码 |
+|---|---|---|---|---|
+| GET | `/api/v1/wireless/clients` | `handleGetClients`（复用） | 终端列表：`ip neigh` + DHCP 租约合并 | 10003 |
+
+> 注：以上条目均经与 `mgmtd/internal/server/server.go` 当前注册、handler 实现及各 wave 报告逐条核对。
+
+## 提取方法
+
+跑了以下命令：
+- `grep -n 'HandleFunc(""' mgmtd/internal/server/*.go | grep -o '"[A-Z]* /api/v1/[^"]*"'`
+- 对每个端点 `grep -n` 定位 handler，读取 handler 中的 `writeJSON(...)` 与 `errBody(...)` 提取字段与错误码。
+- `grep -rn 'errIPv6...'` / `grep -rn 'errOVPN...'` 等确认错误码数值。
+
 ## 导出与分析端点（2026-12-07 第二轮）
 
 均为 `s.auth` 保护；写操作另带 audit。错误码段 137xx。

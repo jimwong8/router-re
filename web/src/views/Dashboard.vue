@@ -213,7 +213,7 @@ const wanLoading = ref(false);
 const memPercent = ref(0);
 
 const quickLinks = [
-  { path: '/wan', label: 'WAN 链路' },
+  { path: '/wan-access', label: 'WAN 接入' },
   { path: '/interfaces', label: '接口管理' },
   { path: '/clients', label: '终端管理' },
   { path: '/dhcp', label: 'DHCP' },
@@ -222,7 +222,7 @@ const quickLinks = [
   { path: '/l7', label: 'L7 过滤' },
   { path: '/stats', label: '流量统计' },
   { path: '/alerts', label: '告警' },
-  { path: '/system', label: '系统设置' },
+  { path: '/sysctl', label: '系统设置' },
 ];
 
 let refreshTimer: any = null;
