@@ -41,7 +41,7 @@ ROOT = ql.ROOT
 BACKLOG = ROOT / "ops/backlog.jsonl"
 MAX_INFLIGHT = int(os.environ.get("SEED_MAX_INFLIGHT", "3"))
 
-HEADER = """【全新任务，放下旧的一切】项目根 /home/jimwong/projects/router-re，mgmtd Go 后端在 mgmtd/（internal/*），mgmtd 正跑在本机 127.0.0.1:9090（root 起），admin/admin123 登录拿 Bearer token。只做【真实实现】不是测试：在 mgmtd/internal/ 里实现新功能 + 在 mgmtd/internal/server/server.go 注册路由 + 补单测。约束：不 git commit；CGO_ENABLED=1 go build ./... 必须 rc=0；错误码从 10480 起顺序用（查已有最大号后接续）；命令参数一律 slice 不拼 shell 字符串。任务小而独立，25 分钟内完成。"""
+HEADER = """【全新任务，放下旧的一切】项目根 /home/jimwong/projects/router-re，mgmtd Go 后端在 mgmtd/（internal/*），mgmtd 正跑在本机 127.0.0.1:9090（root 起），admin/admin123 登录拿 Bearer token。只做【真实实现】不是测试：在 mgmtd/internal/ 里实现新功能 + 在 mgmtd/internal/server/server.go 注册路由 + 补单测。约束：不 git commit；CGO_ENABLED=1 go build ./... 必须 rc=0；错误码从 10480 起顺序用（查已有最大号后接续）；命令参数一律 slice 不拼 shell 字符串。禁止调用 /api/v1/system/reboot 等变更型端点探活（该端点直连宿主机重启，传确认参数探活也不许）；审计探活只用 GET（登录 POST 除外），变更型端点只读 handler 代码与单测判存在性。任务小而独立，25 分钟内完成。"""
 
 
 def load_backlog() -> list[dict]:

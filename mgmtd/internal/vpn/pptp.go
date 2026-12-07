@@ -19,13 +19,17 @@ import (
 // 老式设备只认它，iKuai 至今保留。我们不改变这个事实，只在默认值上
 // 站到安全一侧：open_mppe 默认 2（128 位），并拒绝弱口令账号。
 type PPTPConfig struct {
-	Enabled     bool      `json:"enabled"`
-	ServerIP    string    `json:"server_ip"`   // 服务端在隧道内的地址
-	ServerPort  int       `json:"server_port"` // 0 表示默认 1723
-	AddrPool    string    `json:"addr_pool"`   // 如 192.168.20.100-192.168.20.200
-	DNS1        string    `json:"dns1"`
-	DNS2        string    `json:"dns2"`
-	OpenMPPE    int       `json:"open_mppe"`    // 0=不加密 1=40位 2=128位
+	Enabled    bool   `json:"enabled"`
+	ServerIP   string `json:"server_ip"`   // 服务端在隧道内的地址
+	ServerPort int    `json:"server_port"` // 0 表示默认 1723
+	AddrPool   string `json:"addr_pool"`   // 如 192.168.20.100-192.168.20.200
+	DNS1       string `json:"dns1"`
+	DNS2       string `json:"dns2"`
+	OpenMPPE   int    `json:"open_mppe"` // 0=不加密 1=40位 2=128位
+	// MPPESet 标记 open_mppe 是否由调用方显式给出。0 既是「未设置」也是
+	// 「显式不加密」，单靠 int 无法区分；没有这个标记时渲染器会把 0
+	// 猜成默认值 2，用户要求不加密却被静默升级成 128 位。
+	MPPESet     bool      `json:"mppe_set,omitempty"`
 	MTU         int       `json:"mtu"`          // 1000-1492
 	MRU         int       `json:"mru"`          // 1000-1492
 	MaxSessions int       `json:"max_sessions"` // 0 表示不限
@@ -197,11 +201,12 @@ func RenderPptpdOptions(c PPTPConfig) string {
 	return b.String()
 }
 
-// hasExplicitMPPE 判断 OpenMPPE 是否被显式设过（0 是"不加密"也是零值，
-// 无法与"未设置"区分；用 MaxSessions 之外的方式无法判断，因此约定
-// 调用方在需要不加密时必须同时把 MTU 设为非零来标记"这是显式配置"。
+// hasExplicitMPPE 判断 OpenMPPE 是否被显式设过。
+// 以前这里借 MTU/MRU/ServerPort 猜意图：用户显式提交 open_mppe=0（不加密）
+// 且填了 MTU 时会被猜成「未设置」，渲染时静默升级成 require-mppe-128。
+// 现在以 handler 从原始 JSON 中解析出的 MPPESet 为准，不再猜。
 func hasExplicitMPPE(c PPTPConfig) bool {
-	return c.MTU != 0 || c.MRU != 0 || c.ServerPort != 0
+	return c.MPPESet
 }
 
 // RenderChapSecrets 生成 /etc/ppp/chap-secrets。

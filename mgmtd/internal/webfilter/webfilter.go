@@ -66,30 +66,62 @@ func isPlainDomain(d string) bool {
 	return true
 }
 
-// RenderDnsmasq renders dnsmasq config lines for the rules. Blocked domains
-// resolve to 0.0.0.0 (and ::); allow rules are recorded as comments since a
-// real whitelist needs server=/<domain>/<upstream>.
+// RenderDnsmasq 把启用规则渲染成 dnsmasq 配置行：
+//   - block 域名 → address=/<domain>/0.0.0.0 与 ::（黑洞拦截）
+//   - allow 域名 → server=/<domain>/#（回退标准上游解析，可覆盖更宽泛的拦截）
+//
+// allow 是显式白名单例外：同域同时存在 block 与 allow 时以 allow 为准。
+// 旧实现把 allow 写成注释、什么都不下发，等于 allow 规则从未生效。
 func RenderDnsmasq(rs []Rule) string {
+	allowed := make(map[string]bool)
+	for _, r := range rs {
+		if !r.Enabled || r.Action != "allow" {
+			continue
+		}
+		if d, ok := dnsmasqDomain(r.Domain); ok {
+			allowed[d] = true
+		}
+	}
+
 	var b strings.Builder
+	seen := make(map[string]bool)
 	for _, r := range rs {
 		if !r.Enabled {
 			continue
 		}
-		d := strings.TrimSpace(r.Domain)
-		// 渲染层兜底：调用方若漏了 Validate，这里也不能把带换行/空白的
-		// 域名写进 dnsmasq —— 那等于往配置里插任意指令（DNS 劫持）。
-		if d == "" || strings.ContainsAny(d, " 	\r\n\v\f,") || !isPlainDomain(d) {
+		d, ok := dnsmasqDomain(r.Domain)
+		if !ok || seen[d] {
 			continue
 		}
 		switch r.Action {
+		case "allow":
+			seen[d] = true
+			fmt.Fprintf(&b, "server=/%s/#\n", d)
 		case "block":
+			// 该域有 allow 例外时不再输出拦截行（allow 优先）。
+			if allowed[d] {
+				continue
+			}
+			seen[d] = true
 			fmt.Fprintf(&b, "address=/%s/0.0.0.0\n", d)
 			fmt.Fprintf(&b, "address=/%s/::\n", d)
-		case "allow":
-			fmt.Fprintf(&b, "# allow %s（真实白名单需 server=/%s/<上游>）\n", d, d)
 		}
 	}
 	return b.String()
+}
+
+// dnsmasqDomain 归一化域名，并拒绝字面 IP（IP 由 nft 处理）。
+// dnsmasq 的 /domain/ 天然匹配其子域；前导 "*." 不是合法指令，
+// 必须去掉，否则 server=/*.example.com/# 匹配不到任何查询。
+func dnsmasqDomain(raw string) (string, bool) {
+	d := strings.TrimSpace(raw)
+	if d == "" || net.ParseIP(d) != nil {
+		return "", false
+	}
+	if strings.ContainsAny(d, " 	\r\n\v\f,") || !isPlainDomain(d) {
+		return "", false
+	}
+	return strings.TrimPrefix(d, "*."), true
 }
 
 // Apply validates, writes the config file and restarts dnsmasq.
@@ -144,21 +176,32 @@ func ApplyWebfilterTo(r execx.Runner, rules []Rule, confPath string) (string, er
 		return "", err
 	}
 
-	var domains, ips []Rule
+	var domains, blockIPs, allowIPs []Rule
 	for _, rl := range rules {
-		if !rl.Enabled || rl.Action != "block" {
+		if !rl.Enabled {
 			continue
 		}
-		if net.ParseIP(strings.TrimSpace(rl.Domain)) != nil {
-			ips = append(ips, rl)
-		} else {
-			domains = append(domains, rl)
+		isIP := net.ParseIP(strings.TrimSpace(rl.Domain)) != nil
+		switch rl.Action {
+		case "block":
+			if isIP {
+				blockIPs = append(blockIPs, rl)
+			} else {
+				domains = append(domains, rl)
+			}
+		case "allow":
+			if isIP {
+				allowIPs = append(allowIPs, rl)
+			} else {
+				domains = append(domains, rl)
+			}
 		}
 	}
 
 	var out strings.Builder
 
-	// 域名部分：写 dnsmasq 配置并重启（Apply 内部处理重启与真实报错）。
+	// 域名部分：block 与 allow 都写进 dnsmasq 并重启（Apply 内部处理真实报错）。
+	// 旧实现只把 block 放进 domains，allow 既不写盘也不重启，等于从未下发。
 	if len(domains) > 0 {
 		if err := Apply(r, domains, confPath); err != nil {
 			return out.String(), err
@@ -168,47 +211,112 @@ func ApplyWebfilterTo(r execx.Runner, rules []Rule, confPath string) (string, er
 		return out.String(), err
 	}
 
-	// IP 部分：只有真·IP 规则才进 nft 集合。
-	if len(ips) == 0 {
+	// IP 部分：block 进 blocked_ips（drop），allow 进 allowed_ips（accept），
+	// 两者对称下发，accept 放在 drop 之前。
+	script, err := renderNftScript(blockIPs, allowIPs)
+	if err != nil {
+		return out.String(), err
+	}
+	if script == "" {
 		if _, err := r.Run("nft", "delete", "table", "inet", "webfilter"); err != nil {
-			// 表不存在时 nft 会报错，不算失败。
+			// 仅“表本来就不存在 / 没有 nft”算幂等成功；其它 nft 失败必须
+			// 据实返回，否则面板会显示 applied=true 而内核里根本没生效。
+			if !isNftTableMissing(err) {
+				return out.String(), err
+			}
 			out.WriteString("# nft table inet webfilter 不存在，无需删除\n")
 		}
 		return out.String(), nil
 	}
 
-	var b strings.Builder
-	b.WriteString("table inet webfilter {\n")
-	b.WriteString("  set blocked_ips {\n")
-	b.WriteString("    type ipv4_addr\n")
-	b.WriteString("    flags interval\n")
-	b.WriteString("    elements = { ")
-	for i, rl := range ips {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(strings.TrimSpace(rl.Domain))
-	}
-	b.WriteString(" }\n")
-	b.WriteString("  }\n")
-	b.WriteString("  chain forward {\n")
-	b.WriteString("    type filter hook forward priority 0; policy accept;\n")
-	b.WriteString("    ip daddr @blocked_ips drop\n")
-	b.WriteString("  }\n")
-	b.WriteString("}\n")
-	// 先删后建，且放进同一个 nft 事务。
-	//
-	// 原来只有"规则清空"的分支会 delete；非空分支直接 `nft -f`，
-	// 而 nft 的 table 声明是追加语义——第二次应用时旧的 blocked_ips
-	// 集合还在，已删掉的 IP 会留在集合里继续被拦，新链和旧链并存。
-	// 首行的 table 声明保证 delete 时表一定存在（不存在也不报错）。
-	script := "table inet webfilter\ndelete table inet webfilter\n" + b.String()
 	out.WriteString(script)
-	_, err := r.RunWithInput(script, "nft", "-f", "-")
+	_, err = r.RunWithInput(script, "nft", "-f", "-")
 	if err != nil {
 		return out.String(), err
 	}
 	return out.String(), nil
+}
+
+// renderNftScript 生成 IP 规则的 nft 脚本。block 与 allow 对称：
+// allow 进入 allowed_ips 并在 drop 之前 accept，否则 allow 只是一条空转规则。
+func renderNftScript(blockIPs, allowIPs []Rule) (string, error) {
+	var blocked4, blocked6, allowed4, allowed6 []string
+	partition := func(rl Rule) (string, bool, error) {
+		ip := net.ParseIP(strings.TrimSpace(rl.Domain))
+		if ip == nil {
+			return "", false, fmt.Errorf("invalid IP %q", rl.Domain)
+		}
+		return ip.String(), ip.To4() != nil, nil
+	}
+	for _, rl := range blockIPs {
+		s, v4, err := partition(rl)
+		if err != nil {
+			return "", err
+		}
+		if v4 {
+			blocked4 = append(blocked4, s)
+		} else {
+			blocked6 = append(blocked6, s)
+		}
+	}
+	for _, rl := range allowIPs {
+		s, v4, err := partition(rl)
+		if err != nil {
+			return "", err
+		}
+		if v4 {
+			allowed4 = append(allowed4, s)
+		} else {
+			allowed6 = append(allowed6, s)
+		}
+	}
+	if len(blocked4)+len(blocked6)+len(allowed4)+len(allowed6) == 0 {
+		return "", nil
+	}
+
+	var b strings.Builder
+	b.WriteString("table inet webfilter {\n")
+	writeNftSet(&b, "allowed_ips", "ipv4_addr", allowed4)
+	writeNftSet(&b, "allowed_ips6", "ipv6_addr", allowed6)
+	writeNftSet(&b, "blocked_ips", "ipv4_addr", blocked4)
+	writeNftSet(&b, "blocked_ips6", "ipv6_addr", blocked6)
+	b.WriteString("  chain forward {\n")
+	b.WriteString("    type filter hook forward priority 0; policy accept;\n")
+	if len(allowed4) > 0 {
+		b.WriteString("    ip daddr @allowed_ips accept\n")
+	}
+	if len(allowed6) > 0 {
+		b.WriteString("    ip6 daddr @allowed_ips6 accept\n")
+	}
+	if len(blocked4) > 0 {
+		b.WriteString("    ip daddr @blocked_ips drop\n")
+	}
+	if len(blocked6) > 0 {
+		b.WriteString("    ip6 daddr @blocked_ips6 drop\n")
+	}
+	b.WriteString("  }\n}\n")
+
+	// 先删后建，且放进同一个 nft 事务（table 声明保证 delete 幂等）。
+	return "table inet webfilter\ndelete table inet webfilter\n" + b.String(), nil
+}
+
+func writeNftSet(b *strings.Builder, name, typ string, elems []string) {
+	if len(elems) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "  set %s {\n    type %s\n    flags interval\n    elements = { %s }\n  }\n",
+		name, typ, strings.Join(elems, ", "))
+}
+
+// isNftTableMissing 区分“表本来就不存在 / 环境没有 nft”与真正的下发失败。
+func isNftTableMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "no such file") ||
+		strings.Contains(s, "does not exist") ||
+		strings.Contains(s, "executable file not found")
 }
 
 // RemoveDnsmasq 清空 webfilter 的 dnsmasq 配置并重启，用于"规则全部删掉"

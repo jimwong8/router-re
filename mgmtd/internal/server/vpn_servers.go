@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -202,11 +203,13 @@ func (s *Server) handleGetPPTP(w http.ResponseWriter, r *http.Request) {
 	if raw, _ := s.store.Get("vpn", "pptp"); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
-	if cfg.OpenMPPE == 0 && cfg.MTU == 0 {
-		cfg.OpenMPPE = 2 // 展示默认值，避免界面显示"不加密"但其实下发了加密
-	}
 	out := cfg
 	out.Users = vpnMaskUsers(cfg.Users)
+	// GET 也要如实反映显式设置：0 = 用户明确选了不加密，不能展示成默认 2。
+	// 旧配置没有 mppe_set 时继续用兼容默认（原逻辑：OpenMPPE/MTU 都为 0 → 显示 2）。
+	if !cfg.MPPESet && cfg.OpenMPPE == 0 && cfg.MTU == 0 {
+		out.OpenMPPE = 2
+	}
 	writeJSON(w, 200, map[string]interface{}{
 		"config":   out,
 		"status":   serviceActive(execx.DefaultRunner{}, "pptpd"),
@@ -216,9 +219,22 @@ func (s *Server) handleGetPPTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSetPPTP(w http.ResponseWriter, r *http.Request) {
 	var cfg vpn.PPTPConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, 400, errBody(11024, "read body fail", err.Error()))
+		return
+	}
+	if err := json.Unmarshal(body, &cfg); err != nil {
 		writeJSON(w, 400, errBody(11000, "json decode fail", err.Error()))
 		return
+	}
+	// open_mppe 的 0 既是零值也是「显式不加密」：从原始 body 单独判有没有这个字段，
+	// 不能靠解码后的 int 猜。解析失败时 MPPESet 保持 false，会走安全默认值 2。
+	var mppeProbe struct {
+		OpenMPPE *int `json:"open_mppe"`
+	}
+	if err := json.Unmarshal(body, &mppeProbe); err == nil {
+		cfg.MPPESet = mppeProbe.OpenMPPE != nil
 	}
 	// 前端不回显密码，留空表示沿用已保存的密码
 	var old vpn.PPTPConfig

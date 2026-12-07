@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,9 +53,35 @@ func (s *Server) handleSetIPsec(w http.ResponseWriter, r *http.Request) {
 	// Same absent-means-enabled rule as the GRE endpoint: a Conn's Enabled is a
 	// plain bool, so omitting the field would silently store the connection
 	// disabled and apply would write it out of the config file.
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(11023, "invalid json", err.Error()))
+		return
+	}
+	// An explicit clear is a deliberate act. It uses a different body shape on
+	// purpose, so an accidental empty array from a failed frontend load cannot
+	// wipe every saved tunnel.
+	var clearReq struct {
+		Clear bool `json:"clear"`
+	}
+	if err := json.Unmarshal(body, &clearReq); err == nil && clearReq.Clear {
+		if err := s.store.Set("tunnel", ipsecStoreKey, "[]"); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errBody(11025, "clear failed", err.Error()))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "conns": []ipsec.Conn{}})
+		return
+	}
 	var raws []json.RawMessage
-	if err := json.NewDecoder(r.Body).Decode(&raws); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid json: " + err.Error()})
+	if err := json.Unmarshal(body, &raws); err != nil {
+		writeJSON(w, http.StatusBadRequest, errBody(11023, "invalid json", err.Error()))
+		return
+	}
+	// A GET with a failed load may hand back an empty form. Saving an empty array
+	// used to wipe every saved tunnel (and the next apply wrote an empty
+	// swanctl config). Requiring an explicit clear keeps that a deliberate act.
+	if len(raws) == 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, errBody(11022, "empty conns rejected", "保存空列表会清除所有隧道；如确需清空请显式提交 {\"clear\":true}"))
 		return
 	}
 	incoming := make([]ipsec.Conn, 0, len(raws))
@@ -95,12 +122,12 @@ func (s *Server) handleSetIPsec(w http.ResponseWriter, r *http.Request) {
 		}
 		seen[incoming[i].Name] = true
 	}
-	body, err := json.Marshal(incoming)
+	stored, err := json.Marshal(incoming)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	if err := s.store.Set("tunnel", ipsecStoreKey, string(body)); err != nil {
+	if err := s.store.Set("tunnel", ipsecStoreKey, string(stored)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return
 	}

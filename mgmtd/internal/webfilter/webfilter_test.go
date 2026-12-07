@@ -63,12 +63,31 @@ func TestRenderDnsmasq(t *testing.T) {
 	if strings.Contains(out, "disabled.example.com") {
 		t.Errorf("disabled rule rendered:\n%s", out)
 	}
-	// allow must be comment, not address=
-	if !strings.Contains(out, "# allow good.example.org") {
-		t.Errorf("allow not a comment:\n%s", out)
+	// allow 必须真下发为 dnsmasq 放行指令，不能只写注释。
+	// server=/<domain>/# 表示该域回退到标准上游解析，可覆盖更宽泛的
+	// address=/<父域>/0.0.0.0 拦截，这是 dnsmasq 官方的白名单写法。
+	if !strings.Contains(out, "server=/good.example.org/#") {
+		t.Errorf("allow 未渲染为 server= 放行指令:\n%s", out)
 	}
 	if strings.Contains(out, "address=/good.example.org/") {
-		t.Errorf("allow rendered as address line:\n%s", out)
+		t.Errorf("allow 不应渲染成 address 拦截行:\n%s", out)
+	}
+	if strings.Contains(out, "# allow good.example.org") {
+		t.Errorf("allow 仍是纯注释，未真正下发:\n%s", out)
+	}
+}
+
+// 同域同时存在 block 与 allow 时，allow 必须赢（显式例外）。
+func TestRenderDnsmasqAllowOverridesBlockSameDomain(t *testing.T) {
+	out := RenderDnsmasq([]Rule{
+		{Domain: "example.com", Action: "block", Enabled: true},
+		{Domain: "example.com", Action: "allow", Enabled: true},
+	})
+	if strings.Contains(out, "address=/example.com/0.0.0.0") {
+		t.Errorf("allow 存在时不应再输出该域拦截行:\n%s", out)
+	}
+	if !strings.Contains(out, "server=/example.com/#") {
+		t.Errorf("allow 未下发 server= 放行指令:\n%s", out)
 	}
 }
 
@@ -152,5 +171,55 @@ func TestApplyWebfilterMixed(t *testing.T) {
 	}
 	if strings.Contains(out, "skip.me") {
 		t.Fatalf("未启用规则不应生效: %q", out)
+	}
+}
+
+// allow 的 IP 规则必须与 block 对称地下发到 nft：进入 allowed_ips 集合，
+// 且在 drop 之前 accept，否则 allow 只是空转。
+func TestApplyWebfilterAllowIPGoesToNft(t *testing.T) {
+	r := &fakeRunner{}
+	out, err := ApplyWebfilterTo(r, []Rule{
+		{Domain: "203.0.113.7", Action: "block", Enabled: true},
+		{Domain: "198.51.100.9", Action: "allow", Enabled: true},
+	}, t.TempDir()+"/wf.conf")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !strings.Contains(out, "set allowed_ips") || !strings.Contains(out, "198.51.100.9") {
+		t.Fatalf("allow IP 应进入 allowed_ips 集合，got %q", out)
+	}
+	if !strings.Contains(out, "ip daddr @allowed_ips accept") {
+		t.Fatalf("allow IP 应生成 accept 规则，got %q", out)
+	}
+	if !strings.Contains(out, "ip daddr @blocked_ips drop") {
+		t.Fatalf("block IP 应生成 drop 规则，got %q", out)
+	}
+	ai := strings.Index(out, "ip daddr @allowed_ips accept")
+	di := strings.Index(out, "ip daddr @blocked_ips drop")
+	if ai < 0 || di < 0 || ai > di {
+		t.Fatalf("accept 必须在 drop 之前，allowed@%d blocked@%d", ai, di)
+	}
+	if !strings.Contains(strings.Join(r.cmds, ";"), "nft -f -") {
+		t.Fatalf("应实际下发 nft，cmds=%s", strings.Join(r.cmds, ";"))
+	}
+}
+
+// 只有 allow 规则时不能被当成“无规则”清空：dnsmasq 配置必须写出放行指令。
+func TestApplyWebfilterAllowOnlyIsNotWiped(t *testing.T) {
+	conf := t.TempDir() + "/wf.conf"
+	r := &fakeRunner{}
+	_, err := ApplyWebfilterTo(r, []Rule{{Domain: "good.example.org", Action: "allow", Enabled: true}}, conf)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	content, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatalf("read conf: %v", err)
+	}
+	if !strings.Contains(string(content), "server=/good.example.org/#") {
+		t.Fatalf("allow-only 规则被清空或未下发: %q", content)
+	}
+	if strings.Contains(string(content), "无启用规则") {
+		t.Fatalf("allow-only 被误判为无规则: %q", content)
 	}
 }
