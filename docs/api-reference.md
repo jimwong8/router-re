@@ -384,6 +384,32 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | 同上，未知字段 | 静默忽略 | 422 + `unknown field`（拼错字段不能假装生效） |
 | `GET /accounting/conntrack` | 失败一律 13705 `read failed` | 13708，且文案指明「需要 root 权限，或安装 conntrack 工具（apt install conntrack）」；先读 `/proc`，不可读时降级 `conntrack -L` |
 
+## 第五/六波端点补登（2026-12-07~08）
+
+### 第五波：IPv6 防火墙导出 / 告警规则 / 多云 DDNS
+
+均为 `s.auth` 保护；写操作另带 audit。
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/v1/ipv6/firewall/plan` | 从防火墙规则集筛 IPv6 规则生成计划（`applied:false`，只读不下发） | 13902 format 非法、13903 无 IPv6 规则配置 |
+| POST | `/api/v1/ipv6/firewall/export` | `{format:nft\|json}` 导出 IPv6 规则（nft 为附件下载） | 同上 |
+| GET/POST/DELETE | `/api/v1/alerting/rules` | 告警规则 CRUD（按 name upsert、按 id 删除） | 13911 请求非法、13912 字段校验（metric 不在白名单等） |
+| POST | `/api/v1/ddns/preview` | 多云 DDNS 预览（cloudflare/dnspod 等，只生成请求不真发，**不回显 token**） | 13921 参数非法 |
+| GET | `/api/v1/ddns/providers` | 支持的 DDNS provider 列表 | — |
+
+### 第六波：告警引擎 / IPv6 联动检查 / 备份真恢复
+
+| 方法 | 路径 | 说明 | 错误码 |
+|---|---|---|---|
+| GET | `/api/v1/alerting/engine/status` | 引擎状态（running、tick 计数、上次评估、fired 历史计数） | 13931 内部错误 |
+| POST | `/api/v1/alerting/engine/eval` | 手动触发一次评估（`{dry_run}`）；30s tick 自动跑，duration 持续判定 + 10 分钟冷却防重复报 | 同上 |
+| GET | `/api/v1/ipv6/link-check` | IPv6 联动冲突检查（RA/DHCPv6 与防火墙 ICMPv6 放行等，ok=false 时带 `conflicts[].detail/fix`） | 13941 |
+| POST | `/api/v1/backup/import/apply` | **真恢复**：`{bundle, passphrase, confirm:true}`，先校验解密、快照后逐段写、任一段失败整批回滚 | 13305 未带 confirm=true、13306 恢复失败已回滚 |
+| POST | `/api/v1/backup/export`、`/import/validate` | 导出/校验；三条备份端点均已补鉴权（无 token → 401），validate 不写 store | 13300–13304 完整性/解密类 |
+
+> 注：`POST /api/v1/backup/import/validate` 响应含 `applied:false` 与指引文案，真正写入必须走上表 apply 端点（confirm + 回滚语义）。
+
 ## IPv6 地址识别与模式策略（2026-12-08 第七波）
 
 动态前缀（家宽/PD 续约）下写死的 v6 前缀很快失效。本波让防火墙、终端限速、策略路由的地址字段支持**模式表达式**，落盘存原文、下发时按当前真实地址展开，前缀变化由看守器自动重下发。
