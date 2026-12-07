@@ -47,7 +47,7 @@ TOKEN=$(curl -s -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: applicatio
 if [ -z "$TOKEN" ]; then echo "FAIL: login"; exit 1; fi
 AUTH="Authorization: Bearer ${TOKEN}"
 
-PASS=0; FAIL=0; SKIP=0; TOTAL=35
+PASS=0; FAIL=0; SKIP=0; TOTAL=40
 SKIPS=()
 
 # S1
@@ -318,6 +318,44 @@ code=$(curl -s -o /tmp/r35 -w "%{http_code}" -X POST "${BASE}/api/v1/ddns/previe
 resp=$(cat /tmp/r35)
 if [ "$code" = "200" ] && ! echo "$resp" | grep -q "SECRET_TOKEN_12345"; then echo "PASS: S35 ddns/preview cloudflare redact"; PASS=$((PASS+1));
 else echo "FAIL: S35 ddns/preview cloudflare redact (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S36 alerting/engine/status：501 记 SKIP（带原因行），否则 200 且含 running 与 last_eval_at（允许为空串）
+code=$(curl -s -o /tmp/r36 -w "%{http_code}" "${BASE}/api/v1/alerting/engine/status" -H "$AUTH")
+resp=$(cat /tmp/r36)
+if [ "$code" = "501" ]; then echo "SKIP: S36 alerting/engine/status (501 未实现: ${resp:0:120})"; SKIP=$((SKIP+1)); SKIPS+=("S36");
+elif [ "$code" = "200" ] && echo "$resp" | grep -q '"running"' && echo "$resp" | grep -q '"last_eval_at"'; then echo "PASS: S36 alerting/engine/status"; PASS=$((PASS+1));
+else echo "FAIL: S36 alerting/engine/status (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S37 alerting/engine/eval：200 且返回 fired/skipped 两个数组
+# eval 是动作型端点，先按无 body 触发；若被空请求体守卫(10528)拦下
+#（端点未进 emptyBodyOK 白名单时），重试带 dry_run 字段的非空 body，
+# 避免脚本自身姿势造成假阴性、把守卫的 422 误报成端点故障。
+code=$(curl -s -o /tmp/r37 -w "%{http_code}" -X POST "${BASE}/api/v1/alerting/engine/eval" -H "$AUTH")
+if [ "$code" = "422" ]; then
+  code=$(curl -s -o /tmp/r37 -w "%{http_code}" -X POST "${BASE}/api/v1/alerting/engine/eval" -H "$AUTH" -H 'Content-Type: application/json' -d '{"dry_run":true}')
+fi
+resp=$(cat /tmp/r37)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d.get("fired"),list) and isinstance(d.get("skipped"),list)' 2>/dev/null; then echo "PASS: S37 alerting/engine/eval"; PASS=$((PASS+1));
+else echo "FAIL: S37 alerting/engine/eval (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S38 ipv6/link-check：501 记 SKIP（带原因行），否则 200 且含 ok 与 conflicts，conflicts 每项必须有 detail 与 fix（空数组允许）
+code=$(curl -s -o /tmp/r38 -w "%{http_code}" "${BASE}/api/v1/ipv6/link-check" -H "$AUTH")
+resp=$(cat /tmp/r38)
+if [ "$code" = "501" ]; then echo "SKIP: S38 ipv6/link-check (501 未实现: ${resp:0:120})"; SKIP=$((SKIP+1)); SKIPS+=("S38");
+elif [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "ok" in d and isinstance(d.get("conflicts"),list) and all(isinstance(c,dict) and "detail" in c and "fix" in c for c in d["conflicts"])' 2>/dev/null; then echo "PASS: S38 ipv6/link-check"; PASS=$((PASS+1));
+else echo "FAIL: S38 ipv6/link-check (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S39 ipv6/link-check 响应不得包含密钥类字符串（Authorization/token）
+code=$(curl -s -o /tmp/r39 -w "%{http_code}" "${BASE}/api/v1/ipv6/link-check" -H "$AUTH")
+resp=$(cat /tmp/r39)
+if { [ "$code" = "200" ] || [ "$code" = "501" ]; } && ! echo "$resp" | grep -qi 'authorization' && ! echo "$resp" | grep -q 'token'; then echo "PASS: S39 ipv6/link-check no secret"; PASS=$((PASS+1));
+else echo "FAIL: S39 ipv6/link-check no secret (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S40 alerting/engine/status 不得出现 applied:true 这类不存在的成功标记（防御断言）
+code=$(curl -s -o /tmp/r40 -w "%{http_code}" "${BASE}/api/v1/alerting/engine/status" -H "$AUTH")
+resp=$(cat /tmp/r40)
+if { [ "$code" = "200" ] || [ "$code" = "501" ]; } && ! echo "$resp" | grep -qE '"applied"[[:space:]]*:[[:space:]]*true'; then echo "PASS: S40 engine/status no applied:true"; PASS=$((PASS+1));
+else echo "FAIL: S40 engine/status no applied:true (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
 
 echo ""
 echo "通过 ${PASS} / 共 ${TOTAL}（SKIP ${SKIP}，FAIL ${FAIL}）"

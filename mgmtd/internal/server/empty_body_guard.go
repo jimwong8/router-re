@@ -71,6 +71,11 @@ var emptyBodyOK = map[string]bool{
 	"POST /api/v1/vpn/wireguard/keypair": true,
 	// 登录态操作：登出当前会话
 	"POST /api/v1/portal/logout": true,
+	// 备份导出：读当前配置、生成备份文件，入参只有可选的 passphrase/modules。
+	// {} = 导出全部模块（未加密），是合法调用；此前靠绕过鉴权才没被守卫拦。
+	// 注意只放行 export：import/validate 与 import/apply 必须带 bundle，
+	// 空 body 仍由守卫拒绝（且 apply 还要 confirm=true）。
+	"POST /api/v1/backup/export": true,
 }
 
 // emptyBodyOKSuffix 是按后缀识别的动作型端点。

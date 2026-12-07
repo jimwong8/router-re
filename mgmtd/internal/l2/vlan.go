@@ -81,6 +81,12 @@ func ListVLAN(r execx.Runner) ([]VLAN, error) {
 	res := []VLAN{}
 	for _, m := range raw {
 		name, _ := m["ifname"].(string)
+		// 部分 iproute2 版本对 type 过滤不匹配的条目输出 {} 而不是剔除，
+		// 本机实测 `ip -j -d link show type vlan` 返回 18 个空对象（与网卡总数一致）。
+		// 不跳过的话前端会渲染一堆 ID=0 的空行，看起来像配置坏了。
+		if name == "" {
+			continue
+		}
 		parent, _ := m["link"].(string)
 		// VID 在 linkinfo.info_data.id —— 不是顶层 vlan_info。
 		// 写错路径会静默得到 vid=0（真实踩到：创建 id 100 成功后回读显示 0）。

@@ -29,8 +29,9 @@ func backupMux(t *testing.T, s *Server) *http.ServeMux {
 	return mux
 }
 
-func backupDo(t *testing.T, mux *http.ServeMux, method, path string, body interface{}) *httptest.ResponseRecorder {
+func backupDo(t *testing.T, s *Server, mux *http.ServeMux, method, path string, body interface{}) *httptest.ResponseRecorder {
 	t.Helper()
+	token := loginTokenAs(t, s, "admin", "admin123")
 	var payload strings.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -40,6 +41,7 @@ func backupDo(t *testing.T, mux *http.ServeMux, method, path string, body interf
 		payload = *strings.NewReader(string(b))
 	}
 	req := httptest.NewRequest(method, path, &payload)
+	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec
@@ -51,9 +53,9 @@ type exportResp struct {
 	Warning  string               `json:"warning"`
 }
 
-func exportBackup(t *testing.T, mux *http.ServeMux, passphrase string) (exportResp, *httptest.ResponseRecorder) {
+func exportBackup(t *testing.T, s *Server, mux *http.ServeMux, passphrase string) (exportResp, *httptest.ResponseRecorder) {
 	t.Helper()
-	rec := backupDo(t, mux, http.MethodPost, "/api/v1/backup/export", map[string]interface{}{
+	rec := backupDo(t, s, mux, http.MethodPost, "/api/v1/backup/export", map[string]interface{}{
 		"passphrase": passphrase,
 		"modules":    []string{"dhcp", "firewall"},
 	})
@@ -66,7 +68,7 @@ func exportBackup(t *testing.T, mux *http.ServeMux, passphrase string) (exportRe
 
 func TestBackupAPIExportNoPassphraseHasWarning(t *testing.T) {
 	s := newBackupTestServer(t)
-	out, rec := exportBackup(t, backupMux(t, s), "")
+	out, rec := exportBackup(t, s, backupMux(t, s), "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -89,7 +91,7 @@ func TestBackupAPIExportNoPassphraseHasWarning(t *testing.T) {
 
 func TestBackupAPIExportWithPassphraseIsEncrypted(t *testing.T) {
 	s := newBackupTestServer(t)
-	out, rec := exportBackup(t, backupMux(t, s), "strong-passphrase-123")
+	out, rec := exportBackup(t, s, backupMux(t, s), "strong-passphrase-123")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -111,14 +113,14 @@ func TestBackupAPIExportWithPassphraseIsEncrypted(t *testing.T) {
 func TestBackupAPIImportRoundTripValidatesWithoutWriting(t *testing.T) {
 	s := newBackupTestServer(t)
 	mux := backupMux(t, s)
-	out, rec := exportBackup(t, mux, "strong-passphrase-123")
+	out, rec := exportBackup(t, s, mux, "strong-passphrase-123")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export status = %d: %s", rec.Code, rec.Body.String())
 	}
 
 	_ = s.store.Set("dhcp", "domain", "SENTINEL-MUST-NOT-BE-OVERWRITTEN")
 
-	imp := backupDo(t, mux, http.MethodPost, "/api/v1/backup/import/validate", map[string]interface{}{
+	imp := backupDo(t, s, mux, http.MethodPost, "/api/v1/backup/import/validate", map[string]interface{}{
 		"bundle":     out.Bundle,
 		"passphrase": "strong-passphrase-123",
 	})
@@ -141,18 +143,38 @@ func TestBackupAPIImportRoundTripValidatesWithoutWriting(t *testing.T) {
 	if body.Entries <= 0 || len(body.Modules) == 0 {
 		t.Fatalf("empty modules/entries: %s", imp.Body.String())
 	}
-	if body.Detail != "仅校验，未写入 store" {
-		t.Fatalf("detail = %q", body.Detail)
+	if !strings.Contains(body.Detail, "仅校验，未写入 store") {
+		t.Fatalf("detail 应说明仅校验并指向 apply 接口：%q", body.Detail)
 	}
 	if after, _ := s.store.Get("dhcp", "domain"); after != "SENTINEL-MUST-NOT-BE-OVERWRITTEN" {
-		t.Fatalf("import wrote to store: %q", after)
+		t.Fatalf("validate 写了 store: %q", after)
+	}
+
+	// 真正恢复：不带 confirm 必须 422（13305），带上后必须真的把值写回来。
+	noConfirm := backupDo(t, s, mux, http.MethodPost, "/api/v1/backup/import/apply", map[string]interface{}{
+		"bundle": out.Bundle, "passphrase": "strong-passphrase-123",
+	})
+	if noConfirm.Code != http.StatusUnprocessableEntity || !strings.Contains(noConfirm.Body.String(), "13305") {
+		t.Fatalf("apply without confirm status=%d body=%s, want 422/13305", noConfirm.Code, noConfirm.Body.String())
+	}
+	if after, _ := s.store.Get("dhcp", "domain"); after != "SENTINEL-MUST-NOT-BE-OVERWRITTEN" {
+		t.Fatalf("无 confirm 时 apply 写了 store: %q", after)
+	}
+	applied := backupDo(t, s, mux, http.MethodPost, "/api/v1/backup/import/apply", map[string]interface{}{
+		"bundle": out.Bundle, "passphrase": "strong-passphrase-123", "confirm": true,
+	})
+	if applied.Code != http.StatusOK {
+		t.Fatalf("apply status = %d, want 200: %s", applied.Code, applied.Body.String())
+	}
+	if after, _ := s.store.Get("dhcp", "domain"); after != "lan" {
+		t.Fatalf("apply 后 dhcp/domain 应恢复为导出时的 lan，实际 %q", after)
 	}
 }
 
 func TestBackupAPIImportTamperedPayloadReturns422(t *testing.T) {
 	s := newBackupTestServer(t)
 	mux := backupMux(t, s)
-	out, rec := exportBackup(t, mux, "")
+	out, rec := exportBackup(t, s, mux, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("export status = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -161,7 +183,7 @@ func TestBackupAPIImportTamperedPayloadReturns422(t *testing.T) {
 	}
 	out.Bundle.Payload[0] ^= 0xff
 
-	imp := backupDo(t, mux, http.MethodPost, "/api/v1/backup/import/validate", map[string]interface{}{
+	imp := backupDo(t, s, mux, http.MethodPost, "/api/v1/backup/import/validate", map[string]interface{}{
 		"bundle": out.Bundle,
 	})
 	if imp.Code != http.StatusUnprocessableEntity {
@@ -171,7 +193,7 @@ func TestBackupAPIImportTamperedPayloadReturns422(t *testing.T) {
 
 func TestBackupAPIGetExportIs405(t *testing.T) {
 	s := newBackupTestServer(t)
-	rec := backupDo(t, backupMux(t, s), http.MethodGet, "/api/v1/backup/export", nil)
+	rec := backupDo(t, s, backupMux(t, s), http.MethodGet, "/api/v1/backup/export", nil)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET export status = %d, want 405: %s", rec.Code, rec.Body.String())
 	}

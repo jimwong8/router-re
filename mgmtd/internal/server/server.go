@@ -444,6 +444,8 @@ func (s *Server) routes() {
 	s.registerIPv6FwRoutes(s.mux)
 	s.registerAlertRulesRoutes(s.mux)
 	s.registerDDNSMultiRoutes(s.mux)
+	s.registerAlertEngineRoutes(s.mux)
+	s.registerIPv6LinkRoutes(s.mux)
 	// P6-1 SNMP 服务端
 	s.mux.HandleFunc("GET /api/v1/snmp/config", s.auth(s.handleGetSNMPConfig))
 	s.mux.HandleFunc("POST /api/v1/snmp/config", s.auth(s.auditWrap("snmp.config.set", s.handleSetSNMPConfig)))

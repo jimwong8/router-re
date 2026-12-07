@@ -82,6 +82,7 @@ export const navGroups: NavGroup[] = [
       { path: '/static-route', label: '静态路由', ik: 'route_static' },
       { path: '/network-advanced', label: '路由高级', ik: 'route_adv' },
       { path: '/l2', label: 'VLAN 配置', ik: 'vlan' },
+      { path: '/vlan', label: 'VLAN 配置', ik: 'vlan' },
       { path: '/ipv6', label: 'IPv6', ik: 'ipv6' },
       { path: '/ipv6/wan', label: 'IPv6 WAN 接入', ik: 'ipv6' },
       { path: '/ipv6/monitor', label: 'IPv6 监控(租约/邻居)', ik: 'ipv6' },

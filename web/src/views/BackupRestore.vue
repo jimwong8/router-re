@@ -3,7 +3,7 @@
     <!-- 不能 position:fixed：会压在顶栏「修改密码」按钮上（视觉验收实测重叠）。
          放在内容流首行，随页面滚动，不遮挡任何顶栏控件。 -->
     <el-alert type="warning" :closable="false" show-icon style="margin-bottom:12px"
-      title="仅校验，不会写入配置" description="导入只做结构与口令校验；恢复配置需要人工确认后再执行。" />
+      title="先校验，再确认恢复" description="两步：校验只看结构与口令、不写配置；确认恢复会真正覆盖当前配置（恢复前服务端自动打快照，失败回滚）。" />
     <el-card shadow="never" style="margin-bottom:16px">
       <template #header><span>导出备份</span></template>
       <el-form label-width="100px" size="small">
@@ -22,7 +22,7 @@
     </el-card>
 
     <el-card shadow="never">
-      <template #header><span>导入校验</span></template>
+      <template #header><span>导入与恢复</span></template>
       <el-upload :before-upload="beforeUpload" :show-file-list="false" accept=".json">
         <el-button size="small">选择 JSON 文件</el-button>
       </el-upload>
@@ -37,7 +37,11 @@
         <div>validated: {{ result.validated }}</div>
         <div>modules: {{ (result.modules || []).join(', ') }}</div>
         <div>entries: {{ result.entries }}</div>
-        <div v-if="result.applied === false">仅校验，不会写入配置</div>
+        <div v-if="result.applied === false">仅校验，未写入配置。确认无误后点「确认恢复」真正写入。</div>
+        <div v-else-if="result.applied === true" style="color:#3fb950">已恢复：{{ result.detail }}</div>
+      </div>
+      <div v-if="result && result.validated && result.applied === false" style="margin-top:12px">
+        <el-button type="danger" :loading="applying" @click="doApply">确认恢复（覆盖当前配置）</el-button>
       </div>
     </el-card>
   </div>
@@ -45,7 +49,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import api from '../api';
 
 const moduleList = ['dhcp', 'firewall', 'pppoe', 'acl', 'lb', 'ipv6', 'qos', 'vpn'];
@@ -58,6 +62,7 @@ const parsedText = ref('');
 const parsedBundle = ref<any>(null);
 const importPass = ref('');
 const validating = ref(false);
+const applying = ref(false);
 const result = ref<any>(null);
 
 async function doExport() {
@@ -90,7 +95,10 @@ function beforeUpload(file: File) {
     try {
       const text = String(reader.result || '');
       parsedText.value = text;
-      parsedBundle.value = JSON.parse(text);
+      const j = JSON.parse(text);
+      // 兼容两种文件：页面下载的是纯 bundle；但用户也可能直接保存导出接口的
+      // 整份响应（含 bundle/filename/warning 外壳）。外壳存在时自动拆掉，免得校验莫名失败。
+      parsedBundle.value = (j && typeof j === 'object' && j.bundle && j.bundle.manifest) ? j.bundle : j;
     } catch (err: any) {
       ElMessage.error('JSON 解析失败');
     }
@@ -110,6 +118,39 @@ async function doValidate() {
     ElMessage.error(d?.detail ? `${d?.message || '校验失败'}：${d.detail}` : (d?.message || '校验失败'));
   } finally {
     validating.value = false;
+  }
+}
+
+// 第二步：真正写入。必须先有一次成功的校验（result.validated），
+// 再弹确认框；服务端也会再验一次 confirm 与完整性。
+async function doApply() {
+  if (!result.value?.validated) {
+    ElMessage.warning('请先点「校验」通过后再恢复');
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将用这份备份覆盖当前配置（模块：${(result.value.modules || []).join(', ') || '无'}，条目：${result.value.entries ?? '?'}）。服务端会先打快照，写入失败自动回滚。确定继续？`,
+      '确认恢复',
+      { confirmButtonText: '确认恢复', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch {
+    return; // 用户取消
+  }
+  applying.value = true;
+  try {
+    const res = await api.post('/api/v1/backup/import/apply', {
+      bundle: parsedBundle.value,
+      passphrase: importPass.value,
+      confirm: true,
+    });
+    result.value = res.data || {};
+    ElMessage.success('恢复完成');
+  } catch (e: any) {
+    const d = e?.response?.data;
+    ElMessage.error(d?.detail ? `${d?.message || '恢复失败'}：${d.detail}` : (d?.message || '恢复失败'));
+  } finally {
+    applying.value = false;
   }
 }
 </script>

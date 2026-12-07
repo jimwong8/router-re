@@ -147,6 +147,26 @@ func TestListVLANParsesRealIPJSON(t *testing.T) {
 	}
 }
 
+// TestListVLANSkipsEmptyObjects 锁死第三个真实踩到的解析问题：
+// 本机 iproute2 的 `ip -j -d link show type vlan` 对不匹配项输出 {} 而非剔除
+// （18 张网卡就返回 18 个空对象），前端会渲染一堆 ID=0 空行。
+func TestListVLANSkipsEmptyObjects(t *testing.T) {
+	r := &stubRunner{stdout: map[string]string{
+		"-j -d link show type vlan": `[{}, {}, {"ifindex":7,"link":"eth0","ifname":"eth0.100","linkinfo":{"info_kind":"vlan","info_data":{"id":100}}}]`,
+		"-j addr show":              `[]`,
+	}}
+	got, err := ListVLAN(r)
+	if err != nil {
+		t.Fatalf("ListVLAN: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("want 1 vlan（空对象须跳过）, got %d: %+v", len(got), got)
+	}
+	if got[0].Name != "eth0.100" || got[0].VID != 100 {
+		t.Errorf("got %+v, want eth0.100/100", got[0])
+	}
+}
+
 // TestListBridgeParsesRealIPJSON 锁死：必须带 -d 才有 stp_state；
 // 成员要从各 link 的 master 反查，不能解析 `bridge link show` 文本
 // （那行开头是序号，会得到 members=["6059:"]）。

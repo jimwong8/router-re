@@ -15,6 +15,7 @@ import Audit from '../views/Audit.vue';
 import Radius from '../views/Radius.vue';
 import Pppoe from '../views/Pppoe.vue';
 import L2 from '../views/L2.vue';
+import Vlan from '../views/Vlan.vue';
 import Dpi from '../views/Dpi.vue';
 import DpiFlow from '../views/DpiFlow.vue';
 import LogCenter from '../views/LogCenter.vue';
@@ -93,6 +94,7 @@ const routes = [
   { path: '/radius', component: Radius, meta: { requiresAuth: true } },
   { path: '/pppoe', component: Pppoe, meta: { requiresAuth: true } },
   { path: '/l2', component: L2, meta: { requiresAuth: true } },
+  { path: '/vlan', component: Vlan, meta: { requiresAuth: true } },
   { path: '/dpi', component: Dpi, meta: { requiresAuth: true } },
   { path: '/dpi-flow', component: DpiFlow, meta: { requiresAuth: true } },
   { path: '/logs', component: LogCenter, meta: { requiresAuth: true } },
