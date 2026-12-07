@@ -195,12 +195,12 @@ func RenderClientMarkNft(limits []ClientLimit) (string, error) {
 	if len(limits) == 0 {
 		return "", fmt.Errorf("no client limits")
 	}
-	// 上传限速尚未实现：RenderClientTcCommands 只对 download class 下发
+	// 上传限速当前不受支持：RenderClientTcCommands 只对 download class 下发
 	// tc 规则，这里若继续给上传流量打 mark，只会让运维以为限速已生效。
 	// 拒绝在渲染入口，保证 API 不会拿到"看起来成功"的配置。
 	for _, lim := range limits {
 		if lim.UploadKbps > 0 {
-			return "", fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
+			return "", fmt.Errorf("upload_kbps 不受支持：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
 		}
 	}
 	var b strings.Builder
@@ -392,7 +392,7 @@ func RenderClientTcCommands(limits []ClientLimit, dev string) ([]string, error) 
 	// 必须在下发任何命令之前拒绝，避免半下发。
 	for _, lim := range limits {
 		if lim.UploadKbps > 0 {
-			return nil, fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
+			return nil, fmt.Errorf("upload_kbps 不受支持：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
 		}
 	}
 	cmds := make([]string, 0, len(limits)*2)
@@ -661,7 +661,7 @@ func ApplyClientLimits(r execx.Runner, limits []ClientLimit, dev string) error {
 	// 避免"API 返回成功但上传完全不限速"的假象。
 	for _, lim := range limits {
 		if lim.UploadKbps > 0 {
-			return fmt.Errorf("upload_kbps 尚未实现：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
+			return fmt.Errorf("upload_kbps 不受支持：tc 层无对应 class 消费上传 mark（请只用 download_kbps）")
 		}
 	}
 	// 1. 幂等删除旧 table（首次不存在时 tc/nft 会返回非零，仅这种情况可忽略）。

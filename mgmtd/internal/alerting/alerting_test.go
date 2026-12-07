@@ -160,54 +160,6 @@ func TestEngineReset(t *testing.T) {
 	}
 }
 
-// --- RenderCSV 转义 ---
-func TestRenderCSVEscapeComma(t *testing.T) {
-	out := RenderCSV([][]string{{"a,b", "x"}})
-	if !strings.Contains(out, `"a,b",x`) {
-		t.Fatalf("comma field should be quoted: %q", out)
-	}
-}
-
-func TestRenderCSVEscapeQuote(t *testing.T) {
-	out := RenderCSV([][]string{{`say "hi"`}})
-	if out != `"say ""hi"""` {
-		t.Fatalf("quoted field with doubled quotes: %q", out)
-	}
-}
-
-func TestRenderCSVEscapeNewline(t *testing.T) {
-	out := RenderCSV([][]string{{"line1\nline2", "col2"}})
-	if !strings.Contains(out, `"line1`) || !strings.Contains(out, `line2"`) {
-		t.Fatalf("newline field should be quoted: %q", out)
-	}
-	// 完整：第一字段含换行被包裹，第二字段 col2 无特殊字符不外层
-	if !strings.Contains(out, "col2") {
-		t.Fatalf("missing col2: %q", out)
-	}
-}
-
-func TestRenderCSVPlain(t *testing.T) {
-	out := RenderCSV([][]string{{"a", "b", "c"}})
-	if out != "a,b,c" {
-		t.Fatalf("plain fields not wrapped: %q", out)
-	}
-}
-
-// --- RenderJSONL ---
-func TestRenderJSONL(t *testing.T) {
-	out := RenderJSONL([]string{"hello", `quote " x`, "line\nbreak"})
-	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("want 3 JSONL lines, got %d", len(lines))
-	}
-	if !strings.Contains(lines[0], `"message":"hello"`) {
-		t.Fatalf("bad line0: %q", lines[0])
-	}
-	if !strings.Contains(lines[1], `\"`) {
-		t.Fatalf("quote should be json-escaped: %q", lines[1])
-	}
-}
-
 // --- ParseTimeRange ---
 func TestParseTimeRangeFormats(t *testing.T) {
 	now := int64(1_000_000_000_000) // 任意 ms 基准

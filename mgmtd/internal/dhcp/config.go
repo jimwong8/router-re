@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -362,24 +361,6 @@ func (c ServerConfig) RenderDnsmasq() string {
 		b.WriteString("no-dhcp-interface=" + oneLine(c.Interface) + "\n")
 	}
 	return b.String()
-}
-
-// FormatIP 辅助：将 net.IP 格式化为点分字符串。
-func FormatIP(ip net.IP) string {
-	if ip == nil {
-		return ""
-	}
-	if v4 := ip.To4(); v4 != nil {
-		return v4.String()
-	}
-	return ip.String()
-}
-
-// SortStaticLeases 按 MAC 排序（用于稳定输出）。
-func SortStaticLeases(sl []StaticLease) {
-	sort.Slice(sl, func(i, j int) bool {
-		return sl[i].MAC < sl[j].MAC
-	})
 }
 
 // oneLine 把任意字符串压成单行，渲染层兜底用。

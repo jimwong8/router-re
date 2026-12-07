@@ -100,6 +100,8 @@ func (s *Server) handleSetIPv6PD(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, errBody(10195, "exec runner not initialized", ""))
 		return
 	}
+	oldRaw, _ := s.store.Get("ipv6", pdStoreKey)
+
 	b, _ := json.Marshal(cfg)
 	s.store.Set("ipv6", pdStoreKey, string(b))
 
@@ -108,11 +110,21 @@ func (s *Server) handleSetIPv6PD(w http.ResponseWriter, r *http.Request) {
 	if applyErr != nil {
 		detail = applyErr.Error()
 	}
+
+	hookLog := []string{}
+	actions, herr := s.onPDPrefixChanged(oldRaw, string(b), "", 0)
+	if herr != nil {
+		hookLog = append(hookLog, herr.Error())
+	} else if actions.RefreshLANAddress || actions.TriggerDDNS || actions.UpdateHosts {
+		hookLog = s.runPrefixHook(actions, "", ipv6.PrefixState{})
+	}
+
 	writeJSON(w, 200, map[string]interface{}{
-		"applied": applyErr == nil,
-		"config":  cfg,
-		"dhcp6c":  ipv6.RenderDhcp6c(cfg),
-		"detail":  detail,
+		"applied":   applyErr == nil,
+		"config":    cfg,
+		"dhcp6c":    ipv6.RenderDhcp6c(cfg),
+		"detail":    detail,
+		"hook_log":  hookLog,
 	})
 }
 

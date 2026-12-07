@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jimwong/router-re/mgmtd/internal/account"
+	"github.com/jimwong/router-re/mgmtd/internal/accounting"
 	"github.com/jimwong/router-re/mgmtd/internal/acl"
 	"github.com/jimwong/router-re/mgmtd/internal/appid"
 	"github.com/jimwong/router-re/mgmtd/internal/audit"
@@ -424,8 +425,22 @@ func (s *Server) routes() {
 	s.registerWANDetailRoutes(s.mux)
 	// 对象组作为规则的匹配条件（防火墙 ACL 侧的消费者）
 	registerObjectConsumerRoutes(s.mux, s)
+	// 备份导出/导入校验（两段式：先 attach server，再注册路由）。
+	// 注意：这两行曾被并行改动整体抹掉，编译与单测全绿但 /api/v1/backup/*
+	// 在运行时 404。routes_registry_test.go 的 TestAllSourceRoutesAreRegistered
+	// 会对「源码里注册了、运行时 404」的路由直接判 FAIL，防止再次丢失。
+	attachBackupRoutesServer(s)
+	registerBackupRoutes(s.mux)
+	// 严格 IP-MAC 绑定模式 + HTB 根速率折算（strictroutes.go）
+	s.mux.HandleFunc("GET /api/v1/acl/strict", s.auth(s.handleGetACLStrict))
+	s.mux.HandleFunc("POST /api/v1/acl/strict", s.auth(s.auditWrap("acl.strict.set", s.handleSetACLStrict)))
+	s.mux.HandleFunc("GET /api/v1/htb/usable-rate", s.auth(s.handleGetHTBUsableRate))
+	s.mux.HandleFunc("POST /api/v1/htb/root", s.auth(s.auditWrap("htb.root.set", s.handleSetHTBRoot)))
 	// 策略路由的命中数（读内核计数器）与 CIDR 重叠提示
 	s.registerPolicyStatsRoutes(s.mux)
+	// 导出/预览/计划类只读+预览路由（exportroutes.go）
+	s.registerExportRoutes(s.mux)
+	s.registerIkuaiRoutes(s.mux)
 	// P6-1 SNMP 服务端
 	s.mux.HandleFunc("GET /api/v1/snmp/config", s.auth(s.handleGetSNMPConfig))
 	s.mux.HandleFunc("POST /api/v1/snmp/config", s.auth(s.auditWrap("snmp.config.set", s.handleSetSNMPConfig)))
@@ -799,11 +814,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/pppoe/multidial", s.auth(s.auditWrap("pppoe.multidial.set", s.handleSetMultiDial)))
 	s.mux.HandleFunc("GET /api/v1/accounting/status", s.auth(s.handleAccountingStatus))
 	s.mux.HandleFunc("GET /api/v1/accounting/report", s.auth(s.handleAccountingReport))
+	s.mux.HandleFunc("GET /api/v1/accounting/conntrack", s.auth(accounting.HandleConntrack))
+	s.mux.HandleFunc("GET /api/v1/accounting/snapshot", s.auth(accounting.HandleSnapshotByIP))
 
 	s.mux.HandleFunc("GET /api/v1/htb/config", s.auth(s.handleGetHTBConfig))
 	s.mux.HandleFunc("POST /api/v1/htb/config", s.auth(s.auditWrap("htb.config.set", s.handleSetHTBConfig)))
 	s.mux.HandleFunc("POST /api/v1/htb/apply", s.auth(s.auditWrap("htb.apply", s.handleHTBApply)))
 	s.mux.HandleFunc("POST /api/v1/htb/smart-apply", s.auth(s.auditWrap("htb.smart-apply", s.handleHTBSmartApply)))
+	s.mux.HandleFunc("GET /api/v1/htb/class-stats", s.auth(s.handleGetHTBClassStats))
+	s.mux.HandleFunc("POST /api/v1/htb/class-stats/diff", s.auth(s.auditWrap("htb.class_stats.diff", s.handleDiffHTBClassStats)))
+	s.mux.HandleFunc("POST /api/v1/qos/live-rates", s.auth(qos.HandleLiveRates))
+	s.mux.HandleFunc("GET /api/v1/firewall/port-groups", s.auth(s.handleGetPortGroups))
+	s.mux.HandleFunc("POST /api/v1/firewall/port-groups", s.auth(s.auditWrap("firewall.port_groups.set", s.handleSetPortGroups)))
+	s.mux.HandleFunc("POST /api/v1/firewall/expand", s.auth(s.auditWrap("firewall.expand", s.handleFirewallExpand)))
 	s.mux.HandleFunc("GET /api/v1/htb/smart-plan", s.auth(s.handleGetHTBSmartPlan))
 	s.mux.HandleFunc("POST /api/v1/htb/cleanup", s.auth(s.auditWrap("htb.cleanup", s.handleHTBCleanup)))
 	// 面板简写端点：classes=[] = 删除本系统的根 qdisc 并清存档。
@@ -853,7 +876,21 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/ipv6/addresses", s.auth(s.auditWrap("ipv6.addresses.delete", s.handleDeleteIPv6Address)))
 	s.mux.HandleFunc("GET /api/v1/ipv6/ra", s.auth(s.handleGetIPv6RA))
 	s.mux.HandleFunc("POST /api/v1/ipv6/ra", s.auth(s.auditWrap("ipv6.ra.set", s.handleSetIPv6RA)))
+	s.mux.HandleFunc("GET /api/v1/ipv6/wan", s.auth(s.handleGetIPv6WAN))
+	s.mux.HandleFunc("POST /api/v1/ipv6/wan", s.auth(s.auditWrap("ipv6.wan.set", s.handleSetIPv6WAN)))
+	s.mux.HandleFunc("GET /api/v1/ipv6/ra-advanced", s.auth(s.handleGetIPv6RAAdvanced))
+	s.mux.HandleFunc("POST /api/v1/ipv6/ra-advanced", s.auth(s.auditWrap("ipv6.ra_advanced.set", s.handleSetIPv6RAAdvanced)))
 	s.mux.HandleFunc("GET /api/v1/ipv6/status", s.auth(s.handleGetIPv6Status))
+	// p150: v6 侧可观测层——DHCPv6 租约（租约→MAC→终端名）与邻居表。
+	s.mux.HandleFunc("GET /api/v1/ipv6/leases", s.auth(s.handleGetIPv6Leases))
+	s.mux.HandleFunc("GET /api/v1/ipv6/neighbors", s.auth(s.handleGetIPv6Neighbors))
+	s.mux.HandleFunc("GET /api/v1/ipv6/acl", s.auth(s.handleGetIPv6ACL))
+	s.mux.HandleFunc("POST /api/v1/ipv6/acl", s.auth(s.auditWrap("ipv6.acl.set", s.handleSetIPv6ACL)))
+	s.mux.HandleFunc("GET /api/v1/ipv6/ndp-relay", s.auth(s.handleGetIPv6NDPRelay))
+	s.mux.HandleFunc("POST /api/v1/ipv6/ndp-relay", s.auth(s.auditWrap("ipv6.ndp_relay.set", s.handleSetIPv6NDPRelay)))
+	s.mux.HandleFunc("GET /api/v1/ipv6/traffic", s.auth(s.handleGetIPv6Traffic))
+	s.mux.HandleFunc("POST /api/v1/ipv6/prefix-hook", s.auth(s.auditWrap("ipv6.prefix.hook", s.handleIPv6PrefixHook)))
+	s.mux.HandleFunc("POST /api/v1/ipv6/auto-prefix", s.auth(s.auditWrap("ipv6.auto_prefix", s.handleIPv6AutoPrefix)))
 	s.mux.HandleFunc("POST /api/v1/diag/ping", s.auth(s.auditWrap("diag.ping", s.handleDiagPing)))
 	s.mux.HandleFunc("POST /api/v1/diag/traceroute", s.auth(s.auditWrap("diag.traceroute", s.handleDiagTraceroute)))
 	s.mux.HandleFunc("POST /api/v1/diag/dns", s.auth(s.auditWrap("diag.dns", s.handleDiagDNS)))
@@ -899,6 +936,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/ips/test", s.auth(s.auditWrap("ips.rule.test", s.handleTestIPSRule)))
 	s.mux.HandleFunc("GET /api/v1/ips/blocklist", s.auth(s.handleGetIPSBlocklist))
 	s.mux.HandleFunc("POST /api/v1/ips/blocklist", s.auth(s.auditWrap("ips.blocklist.set", s.handleSetIPSBlocklist)))
+	// wire-new-modules: OpenVPN revoke / DHCPv6 server / IPsec role / WG client / timesched / voucher
+	s.mux.HandleFunc("GET /api/v1/ovpn/revoked", s.auth(s.handleGetOVPNRevoked))
+	s.mux.HandleFunc("POST /api/v1/ovpn/revoke", s.auth(s.auditWrap("ovpn.revoke", s.handleRevokeOVPN)))
+	s.mux.HandleFunc("GET /api/v1/ovpn/crl", s.auth(s.handleGetOVNPCRL))
+	s.mux.HandleFunc("GET /api/v1/dhcpv6/server", s.auth(s.handleGetDHCPv6Server))
+	s.mux.HandleFunc("POST /api/v1/dhcpv6/server", s.auth(s.auditWrap("dhcpv6.server.set", s.handleSetDHCPv6Server)))
+	s.mux.HandleFunc("POST /api/v1/ipsec/role-preset", s.auth(s.auditWrap("ipsec.role.preset", s.handleIPsecRolePreset)))
+	s.mux.HandleFunc("POST /api/v1/wg/client", s.auth(s.auditWrap("wg.client", s.handleWGClient)))
+	s.mux.HandleFunc("POST /api/v1/timesched/match", s.auth(s.auditWrap("timesched.match", s.handleTimeSchedMatch)))
+	s.mux.HandleFunc("POST /api/v1/voucher/url", s.auth(s.auditWrap("voucher.url", s.handleVoucherURL)))
+	s.mux.HandleFunc("POST /api/v1/voucher/batch-validate", s.auth(s.auditWrap("voucher.batch_validate", s.handleVoucherBatchValidate)))
+	// backup routes 已在 routes() 主体（约 428 行）统一注册。
+	// 这里绝不能再调一次 registerBackupRoutes：ServeMux 对同一 pattern
+	// 重复注册会 panic，实测 TestNewMod* 直接崩在 server.go:931。
 }
 
 // handleLogin authenticates a fixed dev account and issues a JWT session token.
@@ -2746,9 +2797,9 @@ func (s *Server) handleSetClientLimits(w http.ResponseWriter, r *http.Request) {
 		// 持久化、界面回显"已设置"，实际一个字节都没限——这比明确报错危险。
 		// 现在在入口就说清楚，用户不会以为设上了。
 		if lim.UploadKbps > 0 {
-			s.logAudit(r, "qos.client_limits.set", "", "fail", "upload limit not implemented")
-			writeJSON(w, 422, errBody(10532, "upload limit not implemented",
-				"上传限速暂未实现（tc 层需要 ifb 才能接住 ingress 流量）。请把 upload_kbps 设为 0，只配置 download_kbps"))
+			s.logAudit(r, "qos.client_limits.set", "", "fail", "upload shaping unsupported on tc (no class consumes upload mark)")
+			writeJSON(w, 422, errBody(10532, "upload shaping unsupported",
+				"上传方向限速在 tc 层没有可消费上传 mark 的 class（要 ifb 接住 ingress 流量才行）。本版本只支持 download_kbps，请把 upload_kbps 设为 0。"))
 			return
 		}
 	}
@@ -3052,8 +3103,8 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, errBody(10007, "json decode fail", err.Error()))
 		return
 	}
-	// 认证方式只支持 password；sms/voucher 在 handleAuth 里是明确的
-	// 「尚未配置」占位，存进去只会让用户以为配好了。
+	// 认证方式只支持 password；sms/voucher 在 handleAuth 里只是内置模板、
+	// 没有网关对接，存进去只会让用户以为配好了。
 	switch req.AuthMethod {
 	case "", "password":
 		req.AuthMethod = "password"
@@ -6312,6 +6363,8 @@ func (s *Server) handleSetSMSConfig(w http.ResponseWriter, r *http.Request) {
 // 为什么走 s.aclApplier 而不是 execx.DefaultRunner{}：生产即 DefaultRunner，
 // 行为不变；但测试可以注入假 runner 来断言「确实没有下发」——用真实 runner
 // 只能靠看日志猜，而这条路径是破坏性操作，不能靠猜。
+// handleHTBSmartApply serves POST /api/v1/htb/smart-apply (route registered in
+// server.go's route table above). Unit tests: p147_smartapply_test.go.
 func (s *Server) handleHTBSmartApply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Confirm bool `json:"confirm"`

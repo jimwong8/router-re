@@ -90,6 +90,17 @@ func TestQueryGrepFindsBeyondWindow(t *testing.T) {
 	}
 
 	newest := base[0]
+	// 这条用例的前提是「取样到断言之间日志窗口没有变化」。机器繁忙（全量 go test
+	// 并行跑、worker 在跑）时新日志会不断写入，窗口整体前移，断言就会假失败——
+	// 实测全量跑挂、单独跑过。所以在真正断言前再取一次最新时间戳，变了就跳过并
+	// 说明原因，而不是把一个环境相关的抖动记成产品缺陷。
+	recheck, err := Query(QueryOpts{Limit: 1})
+	if err != nil {
+		t.Fatalf("Query recheck: %v", err)
+	}
+	if len(recheck) > 0 && recheck[0].TS != newest.TS {
+		t.Skipf("journal 在取样期间有新写入（%v → %v），窗口不稳定，跳过", newest.TS, recheck[0].TS)
+	}
 	newestWindow := base[:5]
 	inWindow := func(e LogEntry) bool {
 		for _, n := range newestWindow {

@@ -32,10 +32,10 @@ type StaleMark struct {
 
 // Changelog 描述 CHANGELOG-20261029.md 的存在性与关键内容。
 type Changelog struct {
-	Path        string `json:"path"`
-	Exists      bool   `json:"exists"`
-	MentionsP99 bool   `json:"mentions_p99"`
-	MentionsP124 bool  `json:"mentions_p124"`
+	Path         string `json:"path"`
+	Exists       bool   `json:"exists"`
+	MentionsP99  bool   `json:"mentions_p99"`
+	MentionsP124 bool   `json:"mentions_p124"`
 }
 
 // HeadingMismatch 表示某一节标题里写的「router-re 已覆盖项数」与总览表不一致。
@@ -48,14 +48,14 @@ type HeadingMismatch struct {
 
 // Report 是一次文档一致性核查的完整结论。
 type Report struct {
-	RepoRoot         string            `json:"repo_root"`
-	Consistent       bool              `json:"consistent"`
-	ClearedBatches   []int             `json:"cleared_batches"`
-	MissingBatches   []int             `json:"missing_batches"`
-	StaleMarks       []StaleMark       `json:"stale_marks"`
+	RepoRoot          string            `json:"repo_root"`
+	Consistent        bool              `json:"consistent"`
+	ClearedBatches    []int             `json:"cleared_batches"`
+	MissingBatches    []int             `json:"missing_batches"`
+	StaleMarks        []StaleMark       `json:"stale_marks"`
 	HeadingMismatches []HeadingMismatch `json:"heading_mismatches"`
-	Changelog        Changelog         `json:"changelog"`
-	Problems         []string          `json:"problems"`
+	Changelog         Changelog         `json:"changelog"`
+	Problems          []string          `json:"problems"`
 }
 
 // FindRepoRoot 从 start 起逐级向上找同时含 docs/remaining-work.md 的目录。

@@ -139,6 +139,12 @@ func Parse(r io.Reader) (*Dump, error) {
 			return nil, fmt.Errorf("读第 %d 行: %w", lineNo, err)
 		}
 	}
+	// 边界检查：非空输入但未识别到任何表结构，说明文件不是合法的
+	// iKuai SQL dump（例如截断的 JSON 或非 UTF-8 字节），直接报错而非
+	// 返回空 Dump 伪装成功。空输入（lineNo==0）仍按 TestParseEmpty 返回空结果。
+	if lineNo > 0 && len(d.Columns) == 0 {
+		return nil, fmt.Errorf("未识别到任何表结构（文件不是合法的 iKuai 配置备份，或已损坏）")
+	}
 	return d, nil
 }
 

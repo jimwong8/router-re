@@ -66,7 +66,7 @@ func readConntrack() (string, error) {
 func runConntrackL() (string, error) {
 	// 使用 exec 执行 conntrack -L（实际测试环境可能无此命令，返回空是不报错的行为）
 	// 此函数为抽象接口保留；真实执行通过 external runner 处理（测试可注入）。
-	return "", fmt.Errorf("conntrack -L not implemented (no binary)")
+	return "", fmt.Errorf("conntrack -L unavailable (binary missing)")
 }
 
 func parseLine(line string) (Entry, bool) {

@@ -6,12 +6,12 @@ import (
 
 // Alert 是一条触发后的告警。
 type Alert struct {
-	RuleID   string
-	RuleName string
-	Severity string
-	Unit     string
-	Message  string
-	Ts       int64
+	RuleID   string `json:"rule_id"`
+	RuleName string `json:"rule_name"`
+	Severity string `json:"severity"`
+	Unit     string `json:"unit"`
+	Message  string `json:"message"`
+	Ts       int64  `json:"ts"`
 }
 
 // Engine 持有一组规则的 cooldown 状态：ruleID -> 上次实际告警时间。

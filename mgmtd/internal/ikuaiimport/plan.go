@@ -80,7 +80,12 @@ type SkipNote struct {
 }
 
 // BuildPlan 把 Dump 转成 Plan。
+// 对 nil Dump 返回空 Plan（而非 panic）：调用方可能在解析失败后仍想展示空方案，
+// 且空 Plan 的 JSON 序列化是合法的；空 Dump 与空 Plan 语义上等价。
 func BuildPlan(d *Dump) *Plan {
+	if d == nil {
+		return &Plan{}
+	}
 	p := &Plan{Source: d.Summarize()}
 	for name := range d.Columns {
 		p.KnownTables = append(p.KnownTables, name)

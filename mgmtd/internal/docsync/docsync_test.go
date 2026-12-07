@@ -17,9 +17,9 @@ func fixtureRepo(t *testing.T, remain, cmp, changelog string) string {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"remaining-work.md":                   remain,
+		"remaining-work.md":                       remain,
 		"ikuai-vs-routerre-feature-comparison.md": cmp,
-		"CHANGELOG-20261029.md":               changelog,
+		"CHANGELOG-20261029.md":                   changelog,
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(docs, name), []byte(body), 0o644); err != nil {
