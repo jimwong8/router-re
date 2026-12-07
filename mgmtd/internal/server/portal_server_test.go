@@ -25,8 +25,10 @@ func TestPortalCheckCredential(t *testing.T) {
 			kind: "onepress",
 		},
 		{
-			name: "wechat 无需凭证",
-			kind: "wechat",
+			name:    "wechat 未配置网关必须拒绝",
+			kind:    "wechat",
+			wantErr: true,
+			errHint: "未配置微信授权",
 		},
 		{
 			name:     "password 正确",
@@ -56,10 +58,10 @@ func TestPortalCheckCredential(t *testing.T) {
 			errHint: "尚未配置",
 		},
 		{
-			name:    "sms 未实现要明说",
+			name:    "sms 未配置网关要明说",
 			kind:    "sms",
 			wantErr: true,
-			errHint: "尚未配置",
+			errHint: "未配置短信服务",
 		},
 		{
 			name:    "未知方式要拒绝",

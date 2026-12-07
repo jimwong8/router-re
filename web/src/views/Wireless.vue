@@ -28,6 +28,13 @@
         <el-form-item label="VLAN">
           <el-input-number v-model="newSSID.vlan" :min="1" :max="4094" />
         </el-form-item>
+        <el-form-item label="频段">
+          <el-select v-model="newSSID.band" style="width: 140px;">
+            <el-option label="2.4GHz" value="2.4g" />
+            <el-option label="5GHz" value="5g" />
+            <el-option label="6GHz" value="6g" />
+          </el-select>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="addSSID">添加</el-button>
         </el-form-item>
@@ -37,6 +44,11 @@
         <el-table-column prop="name" label="SSID" />
         <el-table-column prop="security" label="安全" width="100" />
         <el-table-column prop="vlan" label="VLAN" width="80" />
+        <el-table-column prop="band" label="频段" width="100">
+          <template #default="{ row }">
+            {{ row.band || '2.4g' }}
+          </template>
+        </el-table-column>
         <el-table-column prop="enabled" label="启用" width="80">
           <template #default="{ row }">
             <el-switch v-model="row.enabled" size="small" />
@@ -75,7 +87,7 @@ const submitting = ref(false);
 const hostapdText = ref('');
 const wpaText = ref('');
 
-const newSSID = ref({ name: '', security: 'wpa2', password: '', vlan: 10, enabled: true });
+const newSSID = ref({ name: '', security: 'wpa2', password: '', vlan: 10, enabled: true, band: '2.4g' });
 
 function loadSSIDs() {
   api.get('/api/v1/wireless/ssids').then((res) => {
@@ -89,7 +101,7 @@ function addSSID() {
     return;
   }
   ssids.value.push({ ...newSSID.value });
-  newSSID.value = { name: '', security: 'wpa2', password: '', vlan: 10, enabled: true };
+  newSSID.value = { name: '', security: 'wpa2', password: '', vlan: 10, enabled: true, band: '2.4g' };
 }
 
 function removeSSID(row: any) {
@@ -106,6 +118,7 @@ async function submitSSIDs() {
         password: s.password,
         vlan: s.vlan,
         enabled: s.enabled,
+        band: s.band,
       })),
     });
     hostapdText.value = res.data?.hostapd || res.data?.hostapd_conf || '';

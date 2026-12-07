@@ -54,6 +54,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/nat"
 	"github.com/jimwong/router-re/mgmtd/internal/netgroup"
 	"github.com/jimwong/router-re/mgmtd/internal/portal"
+	"github.com/jimwong/router-re/mgmtd/internal/portalauth"
 	"github.com/jimwong/router-re/mgmtd/internal/portmap"
 	"github.com/jimwong/router-re/mgmtd/internal/pppoe"
 	"github.com/jimwong/router-re/mgmtd/internal/qos"
@@ -3147,6 +3148,14 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		// 前端保存一次端口就把密码抹了 —— 这类静默清除是最难查的。
 		AuthMethod   string  `json:"auth_method"`
 		AuthPassword *string `json:"auth_password"`
+		// 短信/微信网关配置（pointer 三态，与 AuthPassword 同语义：
+		// nil=不动、""=清除、非空=设置）。secret 类只进 store，不进响应。
+		SMSWebhookURL     *string `json:"sms_webhook_url"`
+		SMSWebhookToken   *string `json:"sms_webhook_token"`
+		SMSTemplate       *string `json:"sms_template"`
+		WeChatAppID       *string `json:"wechat_appid"`
+		WeChatAppSecret   *string `json:"wechat_appsecret"`
+		GatewayTimeoutSec *int    `json:"gateway_timeout_sec"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, 400, errBody(10007, "json decode fail", err.Error()))
@@ -3173,6 +3182,30 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 500, errBody(10610, "portal password save failed", err.Error()))
 			return
 		}
+	}
+	// 短信/微信网关配置：timeout 先校验（越界整体拒绝，不部分落盘），
+	// 其余字段 pointer 三态落 store（portal 段），响应只回 Redacted。
+	if req.GatewayTimeoutSec != nil && (*req.GatewayTimeoutSec < 0 || *req.GatewayTimeoutSec > 120) {
+		writeJSON(w, 400, errBody(10619, "gateway timeout invalid", "gateway_timeout_sec 必须在 0..120 之间（0 表示恢复默认 5 秒）"))
+		return
+	}
+	gwFields := []struct {
+		key string
+		val *string
+	}{
+		{portalauth.KeySMSWebhookURL, req.SMSWebhookURL},
+		{portalauth.KeySMSWebhookToken, req.SMSWebhookToken},
+		{portalauth.KeySMSTemplate, req.SMSTemplate},
+		{portalauth.KeyWeChatAppID, req.WeChatAppID},
+		{portalauth.KeyWeChatAppSecret, req.WeChatAppSecret},
+	}
+	for _, f := range gwFields {
+		if f.val != nil {
+			s.store.Set("portal", f.key, *f.val)
+		}
+	}
+	if req.GatewayTimeoutSec != nil {
+		s.store.Set("portal", portalauth.KeyGatewayTimeout, itoa(*req.GatewayTimeoutSec))
 	}
 	s.store.Set("portal", "auth_method", req.AuthMethod)
 	if req.PortalPort == 0 {
@@ -3223,6 +3256,10 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		"auth_password_set": s.portalAuthPassword() != "",
 		"applied":           svcErr == "" || !req.Enabled,
 	}
+	// 网关配置回显只用 Redacted（布尔/模板/appid），不回 token/url/secret。
+	for k, v := range portalauth.LoadConfig(s.store, os.Getenv).Redacted() {
+		resp[k] = v
+	}
 	if svcErr != "" {
 		resp["error"] = svcErr
 	}
@@ -3247,7 +3284,7 @@ func (s *Server) portalConfigFromStore() map[string]interface{} {
 	if authMethod == "" {
 		authMethod = "password"
 	}
-	return map[string]interface{}{
+	m := map[string]interface{}{
 		"enabled":         enabledBool,
 		"portal_port":     port,
 		"default_minutes": minutes,
@@ -3259,6 +3296,11 @@ func (s *Server) portalConfigFromStore() map[string]interface{} {
 		// portalAuthPassword() 单独一个函数读就是为了这个。
 		"auth_password_set": s.portalAuthPassword() != "",
 	}
+	// 短信/微信网关配置只回 Redacted（布尔/模板/appid/超时），密钥与 URL 不出接口。
+	for k, v := range portalauth.LoadConfig(s.store, os.Getenv).Redacted() {
+		m[k] = v
+	}
+	return m
 }
 
 // portalPort returns the portal listening port (default 8080).

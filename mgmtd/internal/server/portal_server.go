@@ -17,18 +17,24 @@ package server
 // 预览都做了，唯一缺的就是把这三段接起来。
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jimwong/router-re/mgmtd/internal/authportal"
 	"github.com/jimwong/router-re/mgmtd/internal/client"
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 	portalpkg "github.com/jimwong/router-re/mgmtd/internal/portal"
+	"github.com/jimwong/router-re/mgmtd/internal/portalauth"
 )
 
 // portalAuthWindow 是单个 IP 的认证尝试窗口。
@@ -46,6 +52,14 @@ type portalService struct {
 	limiter  *loginLimiter
 	port     int
 	password string // password 认证方式的口令，空表示未配置
+
+	// 短信/微信网关客户端（portalauth）。服务启动时按当前配置构建；
+	// 改配置需重启 portal 服务才生效（短信验证码的 pending 状态也在 SMS 实例内）。
+	sms *portalauth.SMS
+	wx  *portalauth.WeChat
+
+	wxMu    sync.Mutex
+	wxState string // 最近一次微信授权的 state，回调时校验并清除
 }
 
 // startPortalService 在 portalPort 上起认证页服务。
@@ -64,11 +78,19 @@ func (s *Server) startPortalService() *portalService {
 		port:     port,
 		password: s.portalAuthPassword(),
 	}
+	// 短信/微信网关配置：store(portal 段) 优先，env 回退。
+	gwCfg := portalauth.LoadConfig(s.store, os.Getenv)
+	ps.sms = portalauth.NewSMS(gwCfg)
+	ps.wx = portalauth.NewWeChat(gwCfg)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", ps.handlePage(s))
 	// 表单 action 就是这两个路径；RenderHTML 里写死的，改这里要同步改模板。
 	mux.HandleFunc("/portal/auth", ps.handleAuth(s))
+	// 短信验证码下发 + 微信网页授权（模板 sms/wechat 分别指向这里）。
+	mux.HandleFunc("/portal/sms/send", ps.handleSMSSend(s))
+	mux.HandleFunc("/portal/wechat/authorize", ps.handleWXAuthorize(s))
+	mux.HandleFunc("/portal/wechat/callback", ps.handleWXCallback(s))
 
 	ps.srv = &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
@@ -200,8 +222,26 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 // 比一个不能用的真认证危险得多。
 func (ps *portalService) checkCredential(t authportal.Template, r *http.Request) error {
 	switch t.Kind {
-	case "onepress", "wechat":
+	case "onepress":
 		// 一键认证：不需要凭证。安全性由"必须连上本网关"保证。
+		return nil
+	case "wechat":
+		// 微信：表单带 code（授权回调后前端回填或直接走 /portal/wechat/callback）。
+		// 换取失败如实拒绝，绝不凭空放行。
+		if ps == nil || ps.wx == nil {
+			return fmt.Errorf("本网关未配置微信授权，请联系管理员")
+		}
+		code := strings.TrimSpace(r.FormValue("code"))
+		if code == "" {
+			return fmt.Errorf("请通过微信授权登录（未收到授权码）")
+		}
+		openid, err := ps.wx.ExchangeCode(r.Context(), code)
+		if err != nil {
+			return err
+		}
+		if openid == "" {
+			return fmt.Errorf("微信授权未返回身份，请重试")
+		}
 		return nil
 	case "password":
 		want := ps.portalPassword()
@@ -215,9 +255,133 @@ func (ps *portalService) checkCredential(t authportal.Template, r *http.Request)
 	case "voucher":
 		return fmt.Errorf("卡密认证尚未配置，请联系管理员")
 	case "sms":
-		return fmt.Errorf("短信认证尚未配置，请联系管理员")
+		if ps == nil || ps.sms == nil {
+			return fmt.Errorf("本网关未配置短信服务，请联系管理员")
+		}
+		return ps.sms.Verify(r.FormValue("phone"), r.FormValue("code"))
 	default:
 		return fmt.Errorf("不支持的认证方式 %q", t.Kind)
+	}
+}
+
+// handleSMSSend 处理「获取验证码」：向表单手机号经配置的 webhook 下发验证码。
+// 与 handleAuth 同等门槛：限流 + 必须能从邻居表识别设备（防开放中继刷短信）。
+func (ps *portalService) handleSMSSend(s *Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "只接受 POST", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		if err := r.ParseForm(); err != nil {
+			ps.fail(w, r, http.StatusBadRequest, "提交内容无法解析")
+			return
+		}
+		ip := clientIP(r.RemoteAddr)
+		if !ps.limiter.allow(ip) {
+			ps.fail(w, r, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			return
+		}
+		if ps.macOfIP(ip) == "" {
+			ps.limiter.recordFailure(ip)
+			ps.fail(w, r, http.StatusServiceUnavailable, "无法识别你的设备，请确认已连接本网关后重试。")
+			return
+		}
+		if ps == nil || ps.sms == nil {
+			ps.fail(w, r, http.StatusServiceUnavailable, "本网关未配置短信服务，请联系管理员")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		if err := ps.sms.SendCodeContext(ctx, r.FormValue("phone")); err != nil {
+			ps.limiter.recordFailure(ip)
+			status := http.StatusBadGateway
+			switch portalauth.CodeOf(err) {
+			case portalauth.CodeSMSNotConfigured:
+				status = http.StatusServiceUnavailable
+			case portalauth.CodeSMSPhoneInvalid:
+				status = http.StatusBadRequest
+			}
+			ps.fail(w, r, status, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = fmt.Fprint(w, `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>验证码已发送</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font-family:-apple-system,"PingFang SC",sans-serif;background:#1f2430;color:#eaeef7;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0;padding:24px}.card{background:rgba(255,255,255,.08);border-radius:12px;padding:28px;max-width:420px}a{color:#7fb3ff}</style></head>
+<body><div class="card"><h3 style="margin:0 0 12px">验证码已发送</h3><p style="line-height:1.7;margin:0 0 14px">请查收短信，在认证页填入验证码登录。</p><a href="/">返回认证页</a></div></body></html>`)
+	}
+}
+
+// handleWXAuthorize 跳转微信网页授权。state 随机生成并暂存，回调时校验防伪造回跳。
+func (ps *portalService) handleWXAuthorize(s *Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if ps == nil || ps.wx == nil {
+			ps.fail(w, r, http.StatusServiceUnavailable, "本网关未配置微信授权，请联系管理员")
+			return
+		}
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			ps.fail(w, r, http.StatusInternalServerError, "授权初始化失败，请重试")
+			return
+		}
+		state := hex.EncodeToString(b)
+		ps.wxMu.Lock()
+		ps.wxState = state
+		ps.wxMu.Unlock()
+		redirectURI := "http://" + r.Host + "/portal/wechat/callback"
+		u, err := ps.wx.AuthorizeURL(redirectURI, state)
+		if err != nil {
+			ps.fail(w, r, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		http.Redirect(w, r, u, http.StatusFound)
+	}
+}
+
+// handleWXCallback 微信授权回调：校验 state → code 换 openid → 邻居表识设备 → 授权放行。
+func (ps *portalService) handleWXCallback(s *Server) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		ps.wxMu.Lock()
+		expect := ps.wxState
+		ps.wxState = ""
+		ps.wxMu.Unlock()
+		if expect == "" || q.Get("state") != expect {
+			ps.fail(w, r, http.StatusBadRequest, "授权链接已失效，请从认证页重新发起")
+			return
+		}
+		code := strings.TrimSpace(q.Get("code"))
+		if code == "" || ps == nil || ps.wx == nil {
+			ps.fail(w, r, http.StatusBadRequest, "未收到微信授权码，请重新发起授权")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		openid, err := ps.wx.ExchangeCode(ctx, code)
+		if err != nil || openid == "" {
+			ps.fail(w, r, http.StatusUnauthorized, "微信授权失败，请重试")
+			return
+		}
+		ip := clientIP(r.RemoteAddr)
+		mac := ps.macOfIP(ip)
+		if mac == "" {
+			ps.fail(w, r, http.StatusServiceUnavailable, "无法识别你的设备，请确认已连接本网关后重试。")
+			return
+		}
+		d := s.portalDefaultDuration()
+		if _, err := s.portalMgr.Authorize(mac, ip, d); err != nil {
+			ps.fail(w, r, http.StatusInternalServerError, "授权失败："+err.Error())
+			return
+		}
+		if err := s.reapplyPortalRules(); err != nil {
+			ps.fail(w, r, http.StatusInternalServerError, "已记录认证但防火墙规则未生效，请联系管理员："+err.Error())
+			return
+		}
+		log.Printf("portal: 微信授权 %s(%s) 通过，有效期 %s", mac, ip, d)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
 }
 

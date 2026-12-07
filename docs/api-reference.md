@@ -5,9 +5,9 @@
 
 ## 概览
 
-- 端点总数：**276**
+- 端点总数：**482**（以 `server.go` 带方法前缀的 `/api/v1` 路由注册去重计，2026-12-08 第九/十波复核）
 
-- 按方法：GET 139，POST 127，DELETE 10
+- 按方法：GET 239，POST 225，PUT 3，DELETE 15
 
 
 ## 认证
@@ -441,6 +441,64 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 - 看守器 30s 轮询候选指纹（接口地址/邻居/租约），变化后只重下发**含模式**的规则（防火墙/限速/策略路由），重下发结果可在 status 查看。
 - IPv6 限速：选择器 `ip6:<单地址|CIDR|模式>` 渲染 `ip6 saddr/daddr`；策略路由与静态路由按地址族渲染 `ip -6`，混族单条规则明确拒绝。
 - 前端地址输入（`AddrInput.vue`）：候选下拉模糊选择 + 输入模式时实时预览命中数与警告；保存响应含 `resolved_warnings` 时前端弹提示。
+
+## 第九/十波补登（2026-12-08）
+
+以下条目均已与 `mgmtd/internal/server/server.go` 当前注册、handler 实现及各 wave 报告逐条核对（核对方式见文末「提取方法」与 `docs/wave10-docs-apiref.md`）。
+
+### 新端点
+
+| 方法 | 路径 | Handler | 说明 | 错误码 |
+|---|---|---|---|---|
+| GET | `/api/v1/wireless/clients` | `handleGetClients`（复用） | 终端列表：`ip neigh` + DHCP 租约合并。仓库现无无线关联/AC 数据源，响应为全部已发现终端（含有线），与 `/api/v1/clients` 响应形状一致；云端设备侧白名单 `internal/cloud/policy.go` 已放行同路径 | 10003（未授权 401） |
+
+注册于 `server.go:459`；回归测试 `internal/server/wireless_clients_route_test.go`（断言未登录 401 而非 mux 404、字段集合与 `/api/v1/clients` 一致）。
+
+### 契约变更
+
+| 端点 | 旧行为 | 新行为 | 错误码 |
+|---|---|---|---|
+| `POST /api/v1/vpn/pptp/services` | `open_mppe:0` 被猜成 128 位加密（`require-mppe-128`），GET 把 0 显示成 2 | 新增三态字段 `mppe_set`（bool，omitempty，`internal/vpn/pptp.go:32`）：标记 open_mppe 是否显式给出；显式 `open_mppe:0` 生效为不加密，未传字段走兼容默认（加密 2），GET/POST 透传该标记 | 11024 请求体读取失败（400） |
+| `POST /api/v1/tunnel/ipsec` | 空数组 `[]` 直接落盘清空全部 conn，随后 apply 写出空配置 | 空列表拒绝（`p_ipsec.go`）；确需清空必须显式提交 `{"clear":true}` | 422/11022 空列表拒绝；400/11023 JSON 解析失败；500/11025 显式清空写盘失败 |
+| `POST /api/v1/webfilter/rules`（allow 动作） | `allow` 只写注释不下发：域名不进 dnsmasq、IP 不进 nft；仅 allow 规则时配置被当「无规则」清空 | allow 真下发：域名 → `server=/<域名>/#`（回退上游解析，可覆盖更宽拦截）；同域 block+allow 并存时 allow 优先；IP → nft `allowed_ips`/`allowed_ips6` 集合 `accept`，且 accept 在 `blocked_ips` 的 drop 之前；IPv4/IPv6 分族成集 | 无新错误码（沿用既有校验分支） |
+| `GET/POST /api/v1/wireless/ssids`（band 字段） | SSID 无频段概念 | SSID 新增 `band` 字段（`internal/wireless/ssid.go`）：允许 `2.4g`/`5g`/`6g`，空串归一 `2.4g`（旧配置行为不变）；hostapd 渲染 `hw_mode`+`channel`（2.4g→g/1、5g→a/36、6g→a/5），wpa_supplicant 渲染 `frequency=`（2412/5180/5975）；前端已加频段下拉/列 | 10032 ssid invalid（422，band 不在白名单时由 Validate 报中文原因） |
+| `GET /api/v1/docker/compose/status` | 项目不存在返回 500/10694（与 `compose/project` 的 404/10711 不一致） | 项目不存在统一 **404**；缺参/非法 project 400；其余内部错误仍 500（`docker.go` `handleDockerComposeStatus`） | 10711 项目不存在（404）；10722 缺参/非法（400）；10694 其余错误（500） |
+| Portal 终端认证 `checkCredential` | `wechat` 无条件放行（点一下即通过）；`sms` 恒报「尚未配置」 | `sms` → 真实验证码校验（5 分钟 TTL、一次性、最多错 5 次、常量时间比较）；`wechat` → 真实网页授权（code 换 openid，无 code/未配置明确拒绝）；`onepress` 语义不变 | 见下节 10612–10618 |
+
+### Portal 短信/微信网关（w10-portal）
+
+终端侧新路由（挂在 Portal 认证服务自身 mux，独立端口默认 8080，**不在 `/api/v1` 管理面**）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/portal/sms/send` | 发送验证码（限流 + 邻居表识设备 + webhook 下发；仅 webhook 返回 2xx 后才暂存验证码） |
+| GET | `/portal/wechat/authorize` | 生成随机 state 并 302 跳转微信授权页 |
+| GET | `/portal/wechat/callback` | state 校验 → code 换 openid → 授权 → nft 重下发 → 303 回首页 |
+
+新配置项（config store `portal.*` 键优先，环境变量回退；GET 类配置响应只回布尔/模板/appid，不回 token/secret/URL）：
+
+| config key | 环境变量 | 说明 |
+|---|---|---|
+| `portal.sms_webhook_url` | `PORTAL_SMS_WEBHOOK_URL` | 必填；短信网关 POST 地址 |
+| `portal.sms_webhook_token` | `PORTAL_SMS_WEBHOOK_TOKEN` | 可选；非空时发 `Authorization: Bearer <token>` |
+| `portal.sms_template` | `PORTAL_SMS_TEMPLATE` | 可选；默认 `portal-auth`，随请求体 `template` 下发 |
+| `portal.wechat_appid` | `PORTAL_WECHAT_APPID` | 微信网页授权 appId |
+| `portal.wechat_appsecret` | `PORTAL_WECHAT_APPSECRET` | 只用于请求，不返回 |
+| `portal.gateway_timeout_sec` | `PORTAL_GATEWAY_TIMEOUT_SEC` | 1–120 秒，默认 5 |
+
+Portal 网关错误码（`internal/portalauth/config.go`，接 portal 段已用 10611 之后）：
+
+| 码 | 含义 |
+|---|---|
+| 10612 | 短信网关未配置 |
+| 10613 | 短信 webhook 失败（超时/不可达/非 2xx，验证码不暂存） |
+| 10614 | 微信未配置 |
+| 10615 | 微信 code 换 openid 失败（errcode/errmsg 透传） |
+| 10616 | 验证码错误/过期/已使用 |
+| 10617 | 手机号非法 |
+| 10618 | 短信内部错误 |
+
+> 已接线（2026-12-08 主控补完）：管理面 `POST /api/v1/portal/config` 接受 sms_webhook_url/token/template、wechat_appid/appsecret、gateway_timeout_sec（pointer 三态：nil 不动、"" 清除、非空设置），timeout 越界 400/10619；`GET /portal/config` 只回 Redacted（布尔/模板/appid/超时），不回 URL 与密钥。保存后 portal 服务自动重建并读取新配置。
 
 ## 未下发端点说明
 

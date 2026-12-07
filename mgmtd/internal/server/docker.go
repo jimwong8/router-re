@@ -446,6 +446,17 @@ func (s *Server) handleDockerComposeStatus(w http.ResponseWriter, r *http.Reques
 	}
 	st, err := s.dockerManager().ComposeStatus(project)
 	if err != nil {
+		// 契约与 GET /docker/compose/project 保持一致：项目不存在是 404，
+		// 不是 docker 命令失败。此前这里统一报 500/10694，前端只能把它当成
+		// 引擎故障，而实际只是选了一个不存在的项目。
+		if err.Error() == "compose project not found" {
+			writeJSON(w, http.StatusNotFound, errBody(10711, "compose project not found", err.Error()))
+			return
+		}
+		if err.Error() == "invalid compose project" {
+			writeJSON(w, http.StatusBadRequest, errBody(10722, "invalid compose project", err.Error()))
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, errBody(10694, "docker command failed", err.Error()))
 		return
 	}

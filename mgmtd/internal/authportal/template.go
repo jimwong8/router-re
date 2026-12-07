@@ -130,8 +130,9 @@ func ValidateRedirect(u string) error {
 //
 // 输出的 HTML 含一个 POST 到 /portal/auth 的表单；字段由 Kind 决定：
 //   - password / voucher：单输入（密码 / 卡密）+ 提交按钮
-//   - sms：手机号 + 验证码
-//   - wechat / onepress：说明文字 + 提交按钮（跳转触发认证）
+//   - sms：发送验证码表单（phone）+ 登录表单（code）
+//   - wechat：跳转 /portal/wechat/authorize 的授权按钮
+//   - onepress：说明文字 + 提交按钮（跳转触发认证）
 func RenderHTML(t Template) string {
 	title := html.EscapeString(t.Title)
 	notice := html.EscapeString(t.Notice)
@@ -140,30 +141,48 @@ func RenderHTML(t Template) string {
 	bg := html.EscapeString(t.BgColor)
 	tc := html.EscapeString(t.TextColor)
 
-	var inputs string
-	switch t.Kind {
-	case "sms":
-		inputs = `
-      <label>手机号</label>
-      <input type="text" name="phone" placeholder="请输入手机号" required>
-      <label>验证码</label>
-      <input type="text" name="code" placeholder="请输入验证码" required>`
-	case "wechat", "onepress":
-		inputs = `
-      <p class="hint">点击下方按钮完成一键认证</p>`
-	default: // password / voucher 共用卡密/密码输入框
-		inputs = `
-      <label>` + map[string]string{
-			"password": "密码",
-			"voucher":  "卡密",
-		}[t.Kind] + `</label>
-      <input type="text" name="credential" placeholder="请输入" required>`
-	}
-
 	// 认证后跳转地址：作为隐藏字段随表单提交；空则留空。
 	redirectField := ""
 	if redirect != "" {
 		redirectField = `    <input type="hidden" name="redirect" value="` + redirect + `">`
+	}
+
+	var forms string
+	switch t.Kind {
+	case "sms":
+		forms = `
+    <form method="post" action="/portal/sms/send">
+      <label>手机号</label>
+      <input type="text" name="phone" placeholder="请输入手机号" required>
+      <button type="submit">获取验证码</button>
+    </form>
+    <form method="post" action="/portal/auth">
+      <label>验证码</label>
+      <input type="text" name="code" placeholder="请输入验证码" required>` + redirectField + `
+      <button type="submit">认证登录</button>
+    </form>`
+	case "wechat":
+		forms = `
+    <form method="get" action="/portal/wechat/authorize">
+      <p class="hint">点击下方按钮通过微信授权登录</p>
+      <button type="submit">微信授权登录</button>
+    </form>`
+	case "onepress":
+		forms = `
+    <form method="post" action="/portal/auth">
+      <p class="hint">点击下方按钮完成一键认证</p>
+      <button type="submit">认证登录</button>
+    </form>`
+	default: // password / voucher 共用卡密/密码输入框
+		forms = `
+    <form method="post" action="/portal/auth">
+      <label>` + map[string]string{
+			"password": "密码",
+			"voucher":  "卡密",
+		}[t.Kind] + `</label>
+      <input type="text" name="credential" placeholder="请输入" required>` + redirectField + `
+      <button type="submit">认证登录</button>
+    </form>`
 	}
 
 	return `<!DOCTYPE html>
@@ -190,14 +209,12 @@ func RenderHTML(t Template) string {
 </style>
 </head>
 <body>
-  <form class="card" method="post" action="/portal/auth">
+  <div class="card">
     <img class="logo" src="` + logoURL + `" alt="logo" onerror="this.style.display='none'">
     <h1>` + title + `</h1>
     <div class="notice">` + notice + `</div>
-` + inputs + `
-` + redirectField + `
-    <button type="submit">认证登录</button>
-  </form>
+` + forms + `
+  </div>
 </body>
 </html>`
 }
