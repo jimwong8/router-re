@@ -87,6 +87,7 @@ const routes = [
   { path: '/qos', component: Qos, meta: { requiresAuth: true } },
   { path: '/cloud', component: Cloud, meta: { requiresAuth: true } },
   { path: '/wireless', component: Wireless, meta: { requiresAuth: true } },
+  { path: '/ac', component: () => import('../views/Ac.vue'), meta: { requiresAuth: true } },
   { path: '/clients', component: Clients, meta: { requiresAuth: true } },
   { path: '/interfaces', component: Interface, meta: { requiresAuth: true } },
   { path: '/static-route', component: StaticRoute, meta: { requiresAuth: true } },

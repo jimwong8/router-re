@@ -38,6 +38,53 @@
       </el-form>
     </el-card>
 
+    <!-- 短信/微信网关配置：url/token/secret 后端只写不回显，留空保存表示不修改，
+         只有清除按钮才发空串（后端 pointer 三态）。 -->
+    <el-card shadow="never" style="margin-bottom:16px">
+      <template #header>
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <span>短信/微信认证网关</span>
+          <span>
+            <el-tag :type="gw.sms_configured ? 'success' : 'info'" size="small" style="margin-right:8px">
+              短信{{ gw.sms_configured ? '已配置' : '未配置' }}
+            </el-tag>
+            <el-tag :type="gw.wechat_configured ? 'success' : 'info'" size="small">
+              微信{{ gw.wechat_configured ? '已配置' : '未配置' }}
+            </el-tag>
+          </span>
+        </div>
+      </template>
+      <el-form inline>
+        <el-form-item label="Webhook URL">
+          <el-input v-model="gwForm.sms_webhook_url" placeholder="输入后保存，留空不修改" style="width:260px" />
+          <el-button v-if="gw.sms_configured" size="small" type="danger" text :loading="clearing === 'sms_webhook_url'" @click="clearGatewayField('sms_webhook_url', '短信 Webhook URL')">清除</el-button>
+        </el-form-item>
+        <el-form-item label="Webhook Token">
+          <el-input v-model="gwForm.sms_webhook_token" type="password" show-password autocomplete="new-password" :placeholder="gw.sms_token_set ? '已设置，输入覆盖，留空不修改' : '未设置'" style="width:220px" />
+          <el-tag v-if="gw.sms_token_set" type="success" size="small" style="margin-left:8px">已设置</el-tag>
+          <el-button v-if="gw.sms_token_set" size="small" type="danger" text :loading="clearing === 'sms_webhook_token'" @click="clearGatewayField('sms_webhook_token', 'Webhook Token')">清除</el-button>
+        </el-form-item>
+        <el-form-item label="短信模板">
+          <el-input v-model="gwForm.sms_template" placeholder="portal-auth" style="width:160px" />
+        </el-form-item>
+        <el-form-item label="微信 AppID">
+          <el-input v-model="gwForm.wechat_appid" placeholder="wx 开头应用ID" style="width:200px" />
+        </el-form-item>
+        <el-form-item label="微信 AppSecret">
+          <el-input v-model="gwForm.wechat_appsecret" type="password" show-password autocomplete="new-password" :placeholder="gw.wechat_secret_set ? '已设置，输入覆盖，留空不修改' : '未设置'" style="width:220px" />
+          <el-tag v-if="gw.wechat_secret_set" type="success" size="small" style="margin-left:8px">已设置</el-tag>
+          <el-button v-if="gw.wechat_secret_set" size="small" type="danger" text :loading="clearing === 'wechat_appsecret'" @click="clearGatewayField('wechat_appsecret', '微信 AppSecret')">清除</el-button>
+        </el-form-item>
+        <el-form-item label="网关超时(秒)">
+          <el-input-number v-model="gwForm.gateway_timeout_sec" :min="0" :max="120" />
+          <span style="margin-left:8px; font-size:12px; color:#909399">0=恢复默认5秒</span>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="savingGw" @click="saveGateway">保存网关配置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
     <!-- 授权表单 -->
     <el-card shadow="never" style="margin-bottom:16px">
       <template #header>授权客户端</template>
@@ -186,6 +233,7 @@ async function loadConfig() {
   try {
     const res = await api.get('/api/v1/portal/config');
     Object.assign(cfg, res.data || {});
+    applyGatewayEcho(res.data || {});
     authForm.minutes = cfg.default_minutes;
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e.message);
@@ -198,8 +246,14 @@ async function saveConfig() {
     // 只有用户真的输入了才带 auth_password：
     // 后端用 *string 区分「没传」(不改密码) 与「传空」(清空密码)，
     // 不输入就传空串会把已设的密码静默抹掉。
-    const payload: Record<string, unknown> = { ...cfg };
-    delete payload.auth_password_set;
+    // payload 显式列字段而不是展开 cfg：GET 回显含网关键（sms_template 等），
+    // 展开会把它们当普通字段回发，空值等于误发清除。
+    const payload: Record<string, unknown> = {
+      enabled: cfg.enabled,
+      portal_port: cfg.portal_port,
+      default_minutes: cfg.default_minutes,
+      auth_method: cfg.auth_method,
+    };
     if (pwForm.password !== '') {
       payload.auth_password = pwForm.password;
     }
@@ -272,6 +326,98 @@ async function revoke(row: PortalClient) {
 }
 
 const portalStatus = ref<any>({ online: false, online_count: 0, clients: [] });
+
+// 短信/微信网关配置：gw 为服务端 Redacted 回显（布尔/模板/appid/超时），
+// gwForm 为输入值，不回显字段（url/token/secret）默认留空（留空保存等于不修改）。
+const gw = reactive({
+  sms_configured: false,
+  sms_token_set: false,
+  sms_template: '',
+  wechat_configured: false,
+  wechat_appid: '',
+  wechat_secret_set: false,
+  gateway_timeout_sec: 5,
+});
+const gwForm = reactive({
+  sms_webhook_url: '',
+  sms_webhook_token: '',
+  sms_template: '',
+  wechat_appid: '',
+  wechat_appsecret: '',
+  gateway_timeout_sec: 5,
+});
+const savingGw = ref(false);
+const clearing = ref('');
+
+function applyGatewayEcho(d: Record<string, any>) {
+  gw.sms_configured = !!d.sms_configured;
+  gw.sms_token_set = !!d.sms_token_set;
+  gw.sms_template = d.sms_template || '';
+  gw.wechat_configured = !!d.wechat_configured;
+  gw.wechat_appid = d.wechat_appid || '';
+  gw.wechat_secret_set = !!d.wechat_secret_set;
+  gw.gateway_timeout_sec = typeof d.gateway_timeout_sec === 'number' ? d.gateway_timeout_sec : 5;
+  gwForm.sms_template = gw.sms_template;
+  gwForm.wechat_appid = gw.wechat_appid;
+  gwForm.gateway_timeout_sec = gw.gateway_timeout_sec;
+  gwForm.sms_webhook_url = '';
+  gwForm.sms_webhook_token = '';
+  gwForm.wechat_appsecret = '';
+}
+
+// 后端 POST /portal/config 会无条件重写 enabled/portal_port/default_minutes/auth_method，
+// 所以网关保存/清除必须把基础配置一并带上，否则只发网关字段会关掉门户或重置端口。
+function baseConfigPayload(): Record<string, unknown> {
+  return {
+    enabled: cfg.enabled,
+    portal_port: cfg.portal_port,
+    default_minutes: cfg.default_minutes,
+    auth_method: cfg.auth_method,
+  };
+}
+
+async function saveGateway() {
+  savingGw.value = true;
+  try {
+    const payload: Record<string, unknown> = {
+      ...baseConfigPayload(),
+      sms_template: gwForm.sms_template,
+      wechat_appid: gwForm.wechat_appid,
+      gateway_timeout_sec: gwForm.gateway_timeout_sec,
+    };
+    if (gwForm.sms_webhook_url !== '') payload.sms_webhook_url = gwForm.sms_webhook_url;
+    if (gwForm.sms_webhook_token !== '') payload.sms_webhook_token = gwForm.sms_webhook_token;
+    if (gwForm.wechat_appsecret !== '') payload.wechat_appsecret = gwForm.wechat_appsecret;
+    const res = await api.post('/api/v1/portal/config', payload);
+    applyGatewayEcho(res.data || {});
+    ElMessage.success('网关配置已保存');
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || e.message);
+  } finally {
+    savingGw.value = false;
+  }
+}
+
+// 显式清除：唯一会发空串的入口（后端 pointer 三态，空串等于清除）。
+async function clearGatewayField(field: 'sms_webhook_url' | 'sms_webhook_token' | 'wechat_appsecret', label: string) {
+  try {
+    await ElMessageBox.confirm('确认清除' + label + '？清除后认证页将无法再用它发送验证码。', '清除确认', { type: 'warning' });
+  } catch {
+    return;
+  }
+  clearing.value = field;
+  try {
+    const payload: Record<string, unknown> = { ...baseConfigPayload() };
+    payload[field] = '';
+    const res = await api.post('/api/v1/portal/config', payload);
+    applyGatewayEcho(res.data || {});
+    ElMessage.success('已清除' + label);
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || e.message);
+  } finally {
+    clearing.value = '';
+  }
+}
 const statusLoading = ref(false);
 const statusErr = ref('');
 const logoutBusy = ref('');

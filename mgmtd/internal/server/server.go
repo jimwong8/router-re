@@ -446,6 +446,9 @@ func (s *Server) routes() {
 	s.registerAlertRulesRoutes(s.mux)
 	s.registerDDNSMultiRoutes(s.mux)
 	s.registerIPv6ResolveRoutes(s.mux)
+	s.registerACRoutes(s.mux)
+	s.registerScanRoutes(s.mux)
+	s.registerMeshRoutes(s.mux)
 	s.registerAlertEngineRoutes(s.mux)
 	s.registerIPv6LinkRoutes(s.mux)
 	// P6-1 SNMP 服务端

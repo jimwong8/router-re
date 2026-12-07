@@ -109,7 +109,10 @@ export const navGroups: NavGroup[] = [
   {
     title: '无线管理',
     ik: 'wireless_manage',
-    items: [{ path: '/wireless', label: 'AP 管理', ik: 'ac_status' }],
+    items: [
+      { path: '/wireless', label: 'AP 管理', ik: 'ac_status' },
+      { path: '/ac', label: 'AC 控制器', ik: 'ac_status' },
+    ],
   },
   {
     title: '虚拟专网',

@@ -824,6 +824,11 @@ async function load() {
     status.value = res.data?.status || '';
     forceIPSec.value = cfg.value.force_ipsec !== 0;
     pskSet.value = !!res.data?.psk_set;
+    // PPTP: 若 mppe_set 为 false/missing 且 open_mppe=0，后端会显示 2；
+    // 为保持前后端语义一致，回填 mppe_set=true 标记为显式设置。
+    if (proto.value === 'pptp' && cfg.value.open_mppe === 0 && !cfg.value.mppe_set) {
+      cfg.value.mppe_set = true;
+    }
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || e?.message || '加载失败');
   }
@@ -848,6 +853,8 @@ async function save() {
     }
     const body: any = { ...cfg.value, users: users.value.filter((u) => u.username.trim()) };
     if (proto.value === 'l2tp') body.force_ipsec = forceIPSec.value ? 1 : 0;
+    // PPTP: 显式传递 mppe_set，确保 open_mppe=0 时后端知道是"用户选了不加密"
+    if (proto.value === 'pptp') body.mppe_set = true;
     const res = await api.post(endpoint(), body);
     cfg.value = { ...cfg.value, ...(res.data?.config || {}) };
     status.value = res.data?.status || '';

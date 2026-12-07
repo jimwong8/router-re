@@ -9,6 +9,7 @@ package execx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -37,7 +38,18 @@ func (DefaultRunner) RunWithInput(input, name string, args ...string) (string, e
 	return run(input, name, args...)
 }
 
+// RunContext 在 ctx 到期/取消时终止命令。超时后命令进程被杀，避免
+// `iw ... scan` 这类可能长时间阻塞的调用永久占住 handler goroutine。
+// 不加到 Runner 接口里：接口保持最小，测试替身不必实现它。
+func (DefaultRunner) RunContext(ctx context.Context, name string, args ...string) (string, error) {
+	return runCtx(ctx, "", name, args...)
+}
+
 func run(input, name string, args ...string) (string, error) {
+	return runCtx(context.Background(), input, name, args...)
+}
+
+func runCtx(ctx context.Context, input, name string, args ...string) (string, error) {
 	// Resolve bare command names to absolute paths. Daemons started by
 	// systemd/procd often have a PATH without /usr/sbin, which turns a healthy
 	// system into `exec: "tc": executable file not found in $PATH`. Doing this
@@ -48,7 +60,7 @@ func run(input, name string, args ...string) (string, error) {
 			name = p
 		}
 	}
-	cmd := exec.Command(name, args...)
+	cmd := exec.CommandContext(ctx, name, args...)
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)
 	}

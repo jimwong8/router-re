@@ -21,6 +21,12 @@ type SSID struct {
 	VLAN     int    `json:"vlan"`
 	Enabled  bool   `json:"enabled"`
 	Band     string `json:"band"` // "2.4g"/"5g"/"6g"，空值默认 2.4g（兼容旧数据）
+	// 802.11r 快速漫游 (FT) 配置
+	// hostapd 渲染：当 ft_enabled=true 时输出 ieee80211r=1/mobility_domain/ft_reassociation_timeout
+	// wpa_supplicant 侧：默认不需要这些字段，保持空即可
+	FtEnabled            bool   `json:"ft_enabled,omitempty"`            // 是否启用快速漫游
+	MobilityDomain       string `json:"mobility_domain,omitempty"`       // 4 位十六进制字符串，如 "01020304"
+	FtReassociationTimeout int   `json:"ft_reassociation_timeout,omitempty"` // 秒数，0 表示不写入配置
 }
 
 // BandModes 是唯一允许的频段取值。空值由 normalizeBand 归一为 2.4g。
@@ -109,6 +115,24 @@ func Validate(s SSID) error {
 	if !BandModes[normalizeBand(s.Band)] {
 		return fmt.Errorf("band 只能是 2.4g / 5g / 6g，收到 %q（空值默认 2.4g）", s.Band)
 	}
+	// 802.11r 快速漫游校验
+	if s.FtEnabled {
+		if s.MobilityDomain == "" {
+			return fmt.Errorf("启用 ft_enabled 时 mobility_domain 不能为空")
+		}
+		// mobility_domain 必须是 4 位十六进制
+		if len(s.MobilityDomain) != 8 {
+			return fmt.Errorf("mobility_domain 必须是 4 位十六进制串，当前 %d 位", len(s.MobilityDomain))
+		}
+		for _, r := range s.MobilityDomain {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+				return fmt.Errorf("mobility_domain 只能包含十六进制字符，发现 %q", r)
+			}
+		}
+		if s.FtReassociationTimeout < 0 {
+			return fmt.Errorf("ft_reassociation_timeout 不能为负数，当前 %d", s.FtReassociationTimeout)
+		}
+	}
 	return nil
 }
 
@@ -185,6 +209,14 @@ func RenderHostapd(ssid SSID) string {
 	}
 	if ssid.VLAN > 0 {
 		b.WriteString(fmt.Sprintf("vlan_id=%d\n", ssid.VLAN))
+	}
+	// 802.11r 快速漫游渲染
+	if ssid.FtEnabled {
+		b.WriteString("ieee80211r=1\n")
+		b.WriteString(fmt.Sprintf("mobility_domain=%s\n", strings.ToUpper(ssid.MobilityDomain)))
+		if ssid.FtReassociationTimeout > 0 {
+			b.WriteString(fmt.Sprintf("ft_reassociation_timeout=%d\n", ssid.FtReassociationTimeout))
+		}
 	}
 	return b.String()
 }
