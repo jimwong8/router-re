@@ -44,7 +44,9 @@ func TestRenderNftablesAcceptsLegitRules(t *testing.T) {
 		"ip saddr 10.0.0.0/8 ip daddr 192.168.1.0/24 tcp dport 22 accept",
 		"udp dport 53 accept",
 		"icmp drop",
-		"ip saddr ::1/128 tcp dport 8000-8100 accept",
+		// IPv6 地址必须用 ip6 前缀：nft 拿到 `ip saddr ::1/128` 会直接报
+		// "Address family for hostname not supported"，这条规则永远存不进内核。
+		"ip6 saddr ::1/128 tcp dport 8000-8100 accept",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("合法规则未正确渲染，期望包含 %q\n实际:\n%s", want, out)

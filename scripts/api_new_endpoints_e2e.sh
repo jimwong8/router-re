@@ -17,6 +17,11 @@ export MGM_ADMIN_PASSWORD="admin123"
 export MGM_USER_FILE="${TMPDIR_LOCAL}/users-newe2e-$$.json"
 export MGM_ALLOW_EPHEMERAL_STORE=1
 
+# 预置一条 IPv6 防火墙规则，让 S29/S30 走「已有配置」的成功/校验分支。
+# 否则 ipv6/firewall 处理器会先命中「缺配置」(13903) 而早退，S30 的 format 校验分支永远到不了。
+# 与 S28 自备 ikuai 样本同理：这是测试夹具，不是伪造端点结果。
+MGM_CONFIG="$MGM_CONFIG" python3 -c 'import json,os; rules=[{"Chain":"forward","Src":"","Dst":"","Proto":"tcp","DPort":"80","Action":"accept","Jump":""}]; json.dump({"ipv6.firewall_rules": json.dumps(rules)}, open(os.environ["MGM_CONFIG"],"w"))'
+
 "$BIN" >/tmp/mgmtd-newe2e-$$.log 2>&1 &
 PID=$!
 cleanup() {
@@ -42,7 +47,7 @@ TOKEN=$(curl -s -X POST "${BASE}/api/v1/auth/login" -H 'Content-Type: applicatio
 if [ -z "$TOKEN" ]; then echo "FAIL: login"; exit 1; fi
 AUTH="Authorization: Bearer ${TOKEN}"
 
-PASS=0; FAIL=0; SKIP=0; TOTAL=28
+PASS=0; FAIL=0; SKIP=0; TOTAL=35
 SKIPS=()
 
 # S1
@@ -269,6 +274,50 @@ assert "网关 192.168.1.1" in d["plan"]["steps"][0]["note"], "网关缺失"
 assert d["counts"]["total"] == sum(v for k,v in d["counts"].items() if k!="total"), "total 与分段之和不符"
 ' 2>/dev/null; then echo "PASS: S28 ikuai preview valid"; PASS=$((PASS+1));
 else echo "FAIL: S28 ikuai preview valid (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S29 ipv6/firewall/plan
+code=$(curl -s -o /tmp/r29 -w "%{http_code}" "${BASE}/api/v1/ipv6/firewall/plan" -H "$AUTH")
+resp=$(cat /tmp/r29)
+if [ "$code" = "200" ] && echo "$resp" | grep -q '"applied":false' && echo "$resp" | grep -q 'note'; then echo "PASS: S29 ipv6/firewall/plan"; PASS=$((PASS+1));
+elif [ "$code" = "404" ] && echo "$resp" | grep -q '13903'; then echo "SKIP: S29 ipv6/firewall/plan (13903) ${resp:0:200}"; SKIP=$((SKIP+1)); SKIPS+=("S29");
+elif [ "$code" = "404" ] || [ "$code" = "405" ]; then echo "SKIP: S29 ipv6/firewall/plan"; SKIP=$((SKIP+1)); SKIPS+=("S29");
+else echo "FAIL: S29 ipv6/firewall/plan (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S30 ipv6/firewall/export format=bad -> 422 + 13902
+code=$(curl -s -o /tmp/r30 -w "%{http_code}" -X POST "${BASE}/api/v1/ipv6/firewall/export" -H "$AUTH" -H 'Content-Type: application/json' -d '{"format":"bad"}')
+resp=$(cat /tmp/r30)
+if [ "$code" = "422" ] && echo "$resp" | grep -q "13902"; then echo "PASS: S30 ipv6/firewall/export bad"; PASS=$((PASS+1));
+else echo "FAIL: S30 ipv6/firewall/export bad (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S31 alerting/rules GET 200 且是数组
+code=$(curl -s -o /tmp/r31 -w "%{http_code}" "${BASE}/api/v1/alerting/rules" -H "$AUTH")
+resp=$(cat /tmp/r31)
+if [ "$code" = "200" ] && echo "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d.get("rules"),list)' 2>/dev/null; then echo "PASS: S31 alerting/rules GET"; PASS=$((PASS+1));
+else echo "FAIL: S31 alerting/rules GET (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S32 alerting/rules POST 非法 metric -> 422 + 13911
+code=$(curl -s -o /tmp/r32 -w "%{http_code}" -X POST "${BASE}/api/v1/alerting/rules" -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"x","metric":"bogus","op":">","threshold":1,"severity":"info"}')
+resp=$(cat /tmp/r32)
+if [ "$code" = "422" ] && echo "$resp" | grep -q "13911"; then echo "PASS: S32 alerting/rules bad metric"; PASS=$((PASS+1));
+else echo "FAIL: S32 alerting/rules bad metric (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S33 ddns/providers 200 且含 cloudflare 与 dnspod
+code=$(curl -s -o /tmp/r33 -w "%{http_code}" "${BASE}/api/v1/ddns/providers" -H "$AUTH")
+resp=$(cat /tmp/r33)
+if [ "$code" = "200" ] && echo "$resp" | grep -q "cloudflare" && echo "$resp" | grep -q "dnspod"; then echo "PASS: S33 ddns/providers"; PASS=$((PASS+1));
+else echo "FAIL: S33 ddns/providers (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S34 ddns/preview provider=bogus -> 422 + 13921
+code=$(curl -s -o /tmp/r34 -w "%{http_code}" -X POST "${BASE}/api/v1/ddns/preview" -H "$AUTH" -H 'Content-Type: application/json' -d '{"provider":"bogus","domain":"example.com","rr":"home","record_type":"A","value":"1.2.3.4"}')
+resp=$(cat /tmp/r34)
+if [ "$code" = "422" ] && echo "$resp" | grep -q "13921"; then echo "PASS: S34 ddns/preview bogus"; PASS=$((PASS+1));
+else echo "FAIL: S34 ddns/preview bogus (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
+
+# S35 ddns/preview cloudflare token 不得完整出现
+code=$(curl -s -o /tmp/r35 -w "%{http_code}" -X POST "${BASE}/api/v1/ddns/preview" -H "$AUTH" -H 'Content-Type: application/json' -d '{"provider":"cloudflare","domain":"example.com","rr":"home","record_type":"A","value":"1.2.3.4","token":"SECRET_TOKEN_12345"}')
+resp=$(cat /tmp/r35)
+if [ "$code" = "200" ] && ! echo "$resp" | grep -q "SECRET_TOKEN_12345"; then echo "PASS: S35 ddns/preview cloudflare redact"; PASS=$((PASS+1));
+else echo "FAIL: S35 ddns/preview cloudflare redact (code=$code) ${resp:0:200}"; FAIL=$((FAIL+1)); fi
 
 echo ""
 echo "通过 ${PASS} / 共 ${TOTAL}（SKIP ${SKIP}，FAIL ${FAIL}）"

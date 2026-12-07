@@ -26,6 +26,7 @@ import Security from '../views/Security.vue';
 import Services from '../views/Services.vue';
 import Docker from '../views/Docker.vue';
 import Ipv6 from '../views/Ipv6.vue';
+import Ipv6Firewall from '../views/Ipv6Firewall.vue';
 import ExitPool from '../views/ExitPool.vue';
 import Technitium from '../views/Technitium.vue';
 import Accounts from '../views/Accounts.vue';
@@ -104,6 +105,7 @@ const routes = [
   { path: '/ipv6/acl', component: () => import('../views/Ipv6Acl.vue'), meta: { requiresAuth: true } },
   { path: '/ipv6/traffic', component: () => import('../views/Ipv6Traffic.vue'), meta: { requiresAuth: true } },
   { path: '/ipv6/ndp-relay', component: () => import('../views/Ipv6NdpRelay.vue'), meta: { requiresAuth: true } },
+  { path: '/ipv6/firewall', component: Ipv6Firewall, meta: { requiresAuth: true } },
   { path: '/ipsec/role', component: () => import('../views/IpsecRole.vue'), meta: { requiresAuth: true } },
   { path: '/wg/client', component: () => import('../views/WireGuardClient.vue'), meta: { requiresAuth: true } },
   { path: '/backup', component: () => import('../views/BackupRestore.vue'), meta: { requiresAuth: true } },

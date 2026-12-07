@@ -156,6 +156,20 @@ func RenderNftablesGroups(rules []Rule, groups []netgroup.Group) (string, error)
 //
 // 每个字段都先过白名单：这里是渲染层，不能假设调用方一定跑了 Validate。
 // 任何一个值带换行/分号/空格都会让一行规则变成多条指令。
+// addrFamily 返回该地址在 nft 里该用的地址族关键字：IPv6 用 "ip6"，其余用 "ip"。
+// 之前这里硬编码 "ip saddr"，导致 IPv6 规则在 nft -c 阶段报
+// "Address family for hostname not supported"——规则看着合法却永远存不进去。
+func addrFamily(v string) string {
+	s := strings.TrimSpace(v)
+	if i := strings.Index(s, "/"); i >= 0 {
+		s = s[:i]
+	}
+	if ip := net.ParseIP(s); ip != nil && ip.To4() == nil {
+		return "ip6"
+	}
+	return "ip"
+}
+
 // checkAddr 校验一个地址字段：裸 IP 或 CIDR 都要真解析一遍。
 func checkAddr(v string) error {
 	v = strings.TrimSpace(v)
@@ -209,7 +223,7 @@ func renderMatchWithSets(r Rule, rs ruleSets) ([]string, error) {
 		if err := checkAddr(r.Src); err != nil {
 			return nil, fmt.Errorf("源地址 %q: %w", r.Src, err)
 		}
-		parts = append(parts, fmt.Sprintf("ip saddr %s", r.Src))
+		parts = append(parts, addrFamily(r.Src)+" saddr "+r.Src)
 	}
 	if rs.dst != "" {
 		parts = append(parts, "ip daddr @"+rs.dst)
@@ -220,7 +234,15 @@ func renderMatchWithSets(r Rule, rs ruleSets) ([]string, error) {
 		if err := checkAddr(r.Dst); err != nil {
 			return nil, fmt.Errorf("目标地址 %q: %w", r.Dst, err)
 		}
-		parts = append(parts, fmt.Sprintf("ip daddr %s", r.Dst))
+		parts = append(parts, addrFamily(r.Dst)+" daddr "+r.Dst)
+	}
+	// 同一规则里不能混用 IPv4 与 IPv6：nft 一条语句只能有一个地址族，
+	// 混着写会报 "Address family for hostname not supported"（在 apply 阶段才炸，
+	// 用户看到的是保存失败但不知道为什么）。这里提前拒绝并说清原因。
+	if r.Src != "" && r.Dst != "" && rs.src == "" && rs.dst == "" &&
+		addrFamily(r.Src) != addrFamily(r.Dst) {
+		return nil, fmt.Errorf("源地址 %q 与目标地址 %q 不是同一地址族，"+
+			"nft 单条规则不能混用 IPv4/IPv6，请拆成两条", r.Src, r.Dst)
 	}
 	if r.Proto != "" {
 		proto := strings.ToLower(r.Proto)

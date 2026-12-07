@@ -441,6 +441,9 @@ func (s *Server) routes() {
 	// 导出/预览/计划类只读+预览路由（exportroutes.go）
 	s.registerExportRoutes(s.mux)
 	s.registerIkuaiRoutes(s.mux)
+	s.registerIPv6FwRoutes(s.mux)
+	s.registerAlertRulesRoutes(s.mux)
+	s.registerDDNSMultiRoutes(s.mux)
 	// P6-1 SNMP 服务端
 	s.mux.HandleFunc("GET /api/v1/snmp/config", s.auth(s.handleGetSNMPConfig))
 	s.mux.HandleFunc("POST /api/v1/snmp/config", s.auth(s.auditWrap("snmp.config.set", s.handleSetSNMPConfig)))
@@ -1151,9 +1154,10 @@ func (s *Server) handleGetFirewallRules(w http.ResponseWriter, r *http.Request) 
 		// jump 必须一起读回来，否则 GET 返回的规则看着像普通规则，
 		// 用户编辑后保存会把这个字段抹掉——跳转链静默失效。
 		jump, _ := s.store.Get("firewall", itoa(i)+".jump")
+		comment, _ := s.store.Get("firewall", itoa(i)+".comment")
 		rules = append(rules, firewall.Rule{
 			Chain: chain, Src: src, Dst: dst, Proto: proto, DPort: dport, Action: action,
-			Jump: jump,
+			Jump: jump, Comment: comment,
 		})
 	}
 	// 渲染失败（存量数据里有非法字段）不能 500 掉整个读取——那样用户连
@@ -1208,6 +1212,8 @@ func (s *Server) handleSetFirewallRules(w http.ResponseWriter, r *http.Request) 
 		s.store.Set("firewall", key+".dport", rule.DPort)
 		s.store.Set("firewall", key+".action", rule.Action)
 		s.store.Set("firewall", key+".jump", rule.Jump)
+		// 备注也要落盘：不写这一行，界面上填的备注保存后就永久丢失。
+		s.store.Set("firewall", key+".comment", rule.Comment)
 	}
 	// jump 也要列进清理列表：否则删掉一条 jump 规则后，同一索引上如果
 	// 新规则不是 jump，旧的 jump 值会留成幽灵，让渲染多出一条跳转。

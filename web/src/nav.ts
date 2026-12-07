@@ -88,6 +88,7 @@ export const navGroups: NavGroup[] = [
       { path: '/ipv6/acl', label: 'DHCPv6 黑白名单', ik: 'ipv6' },
       { path: '/ipv6/traffic', label: 'IPv6 接口流量', ik: 'ipv6' },
       { path: '/ipv6/ndp-relay', label: 'NDP 中继', ik: 'ipv6' },
+      { path: '/ipv6/firewall', label: 'IPv6 防火墙', ik: 'ipv6' },
       { path: '/ipsec/role', label: 'IPsec 中心/分支', ik: 'ips' },
       { path: '/wg/client', label: 'WireGuard 客户端', ik: 'wireguard' },
       { path: '/backup', label: '备份与恢复', ik: 'config' },
