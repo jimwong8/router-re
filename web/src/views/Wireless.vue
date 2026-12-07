@@ -183,9 +183,16 @@ async function runScan() {
     scanDone.value = false;
     scanAps.value = [];
     const d = e?.response?.data;
-    scanError.value = d?.message
-      ? (d.detail ? `${d.message}：${d.detail}` : d.message)
-      : (e?.message || '扫描失败');
+    // message 与 detail 有时是同一句（如 503「请安装 iw 工具」），
+    // 直接拼会出现「请安装 iw 工具：请安装 iw 工具」。相同就只显示一次；
+    // detail 只是复述 message 的前缀时也只显示更完整的 detail。
+    const msg = String(d?.message || '');
+    const detail = String(d?.detail || '');
+    if (detail && msg) {
+      scanError.value = detail.includes(msg) ? detail : `${msg}：${detail}`;
+    } else {
+      scanError.value = detail || msg || (e?.message || '扫描失败');
+    }
   } finally {
     scanning.value = false;
   }
