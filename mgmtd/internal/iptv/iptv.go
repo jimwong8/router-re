@@ -37,7 +37,10 @@ type Config struct {
 	// Keeping it running forever would leak a multicast subscription per
 	// channel that was ever watched once.
 	IdleTimeoutSec int       `json:"idle_timeout_sec"`
-	Channels       []Channel `json:"channels"`
+	// StreamToken 非空时，流端点要求 ?token= 与之一致（常量时间比较）；
+	// 未设置则播放器直连（TV 播放器无法携带登录令牌的既有取舍）。GET 不回显明文。
+	StreamToken string `json:"stream_token,omitempty"`
+	Channels    []Channel `json:"channels"`
 }
 
 // DefaultIdleTimeoutSec is used when the config leaves it at zero.

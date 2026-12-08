@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,9 +14,11 @@ import (
 // iptv registers the IPTV relay routes.
 //
 // Only the stream endpoint is unauthenticated: a TV player (VLC, a set-top box,
-// a phone app) cannot carry a JWT. Access to the stream is instead controlled
-// by an optional per-config token in the query string. Management endpoints
-// stay behind the normal auth.
+// a phone app) cannot carry a JWT. When a stream_token is configured the
+// stream endpoint requires ?token= matching it (constant-time compare);
+// without one the stream is open to anyone who can reach the port — that is
+// the deliberate trade-off, now that the token gate actually exists.
+// Management endpoints stay behind the normal auth.
 func (s *Server) iptv() {
 	s.mux.HandleFunc("GET /api/v1/iptv/config", s.auth(s.handleGetIptvConfig))
 	s.mux.HandleFunc("POST /api/v1/iptv/config", s.auth(s.auditWrap("iptv.config.set", s.handleSetIptvConfig)))
@@ -41,7 +44,9 @@ func (s *Server) loadIptvConfig() iptv.Config {
 
 func (s *Server) handleGetIptvConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := s.loadIptvConfig()
-	writeJSON(w, http.StatusOK, map[string]interface{}{"config": cfg})
+	tokenSet := cfg.StreamToken != ""
+	cfg.StreamToken = ""
+	writeJSON(w, http.StatusOK, map[string]interface{}{"config": cfg, "stream_token_set": tokenSet})
 }
 
 func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +85,11 @@ func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// stream_token 留空表示不修改既有 token（GET 不回明文，保存时留空不许冲掉）。清除 token 需重建配置。
+	if incoming.StreamToken == "" {
+		incoming.StreamToken = s.loadIptvConfig().StreamToken
+	}
+
 	if err := incoming.Validate(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
@@ -104,7 +114,9 @@ func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "config": incoming})
+	echoCfg := incoming
+	echoCfg.StreamToken = ""
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "config": echoCfg, "stream_token_set": incoming.StreamToken != ""})
 }
 
 func (s *Server) handleIptvStatus(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +140,14 @@ func (s *Server) handleIptvStatus(w http.ResponseWriter, r *http.Request) {
 // It streams with Flush after every packet: a player shows nothing until it has
 // a couple of TS packets, and Go's default buffering would hold them.
 func (s *Server) handleIptvStream(w http.ResponseWriter, r *http.Request) {
+	// 可选 token 门：配置了 stream_token 时要求 ?token= 常量时间相等；未配置则直连（见文件头注释的取舍）。
+	if tok := s.loadIptvConfig().StreamToken; tok != "" {
+		got := r.URL.Query().Get("token")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(tok)) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+	}
 	name := r.PathValue("name")
 	relay, ok := s.iptvMgr.Relay(name)
 	if !ok {
@@ -136,7 +156,8 @@ func (s *Server) handleIptvStream(w http.ResponseWriter, r *http.Request) {
 	}
 	ch, err := relay.Subscribe()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		// 未鉴权端点错误不回原文（上游订阅错误可能含内网地址）。
+		http.Error(w, "channel unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	defer relay.Unsubscribe(ch)

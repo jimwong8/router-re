@@ -644,7 +644,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/ha/config", s.auth(s.handleGetHAConfig))
 	s.mux.HandleFunc("POST /api/v1/ha/sync", s.auth(s.auditWrap("ha.sync", s.handleHASync)))
 	s.mux.HandleFunc("POST /api/v1/ha/config", s.auth(s.auditWrap("ha.config", s.handleSetHAConfig)))
-	s.mux.HandleFunc("POST /api/v1/ha/import", s.auth(s.handleHAImport))
+	s.mux.HandleFunc("POST /api/v1/ha/import", s.auth(s.auditWrap("ha.import", s.handleHAImport)))
 	s.mux.HandleFunc("GET /api/v1/ha/status", s.auth(s.handleHAStatus))
 	s.mux.HandleFunc("POST /api/v1/tools/iperf/run", s.auth(s.auditWrap("tools.iperf.run", s.handleIperfRun)))
 	s.mux.HandleFunc("GET /api/v1/tools/iperf/status", s.auth(s.handleIperfStatus))
@@ -704,36 +704,36 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/v1/docker/compose/project", s.auth(s.auditWrap("docker.compose.update", s.handleDockerComposeUpdate)))
 	s.mux.HandleFunc("POST /api/v1/docker/compose/action", s.auth(s.auditWrap("docker.compose", s.handleDockerComposeAction)))
 	s.mux.HandleFunc("GET /api/v1/system/services", s.auth(s.handleListServices))
-	s.mux.HandleFunc("POST /api/v1/system/services/action", s.auth(s.handleServiceAction))
+	s.mux.HandleFunc("POST /api/v1/system/services/action", s.auth(s.auditWrap("system.services.action", s.handleServiceAction)))
 	s.mux.HandleFunc("GET /api/v1/services/status", s.auth(s.handleServicesStatus))
 	s.mux.HandleFunc("POST /api/v1/services/{name}", s.auth(s.auditWrap("services.switch", s.handleServiceSwitch)))
 	s.mux.HandleFunc("GET /api/v1/system/processes", s.auth(s.handleListProcesses))
-	s.mux.HandleFunc("POST /api/v1/system/processes/kill", s.auth(s.handleKillProcess))
+	s.mux.HandleFunc("POST /api/v1/system/processes/kill", s.auth(s.auditWrap("system.processes.kill", s.handleKillProcess)))
 	s.mux.HandleFunc("GET /api/v1/security/ddos", s.auth(s.handleGetDDoS))
-	s.mux.HandleFunc("POST /api/v1/security/ddos", s.auth(s.handleSetDDoS))
+	s.mux.HandleFunc("POST /api/v1/security/ddos", s.auth(s.auditWrap("security.ddos.set", s.handleSetDDoS)))
 	s.mux.HandleFunc("GET /api/v1/policy/timeschedule", s.auth(s.handleGetTimeSchedule))
-	s.mux.HandleFunc("POST /api/v1/policy/timeschedule", s.auth(s.handleSetTimeSchedule))
+	s.mux.HandleFunc("POST /api/v1/policy/timeschedule", s.auth(s.auditWrap("policy.timeschedule.set", s.handleSetTimeSchedule)))
 	s.mux.HandleFunc("DELETE /api/v1/policy/timeschedule/{id}", s.auth(s.auditWrap("timeschedule.delete", s.handleDeleteTimeSchedule)))
 	s.mux.HandleFunc("POST /api/v1/diagnostics/ping", s.auth(s.handlePing))
 	s.mux.HandleFunc("POST /api/v1/diagnostics/traceroute", s.auth(s.handleTraceroute))
 	s.mux.HandleFunc("POST /api/v1/diagnostics/portprobe", s.auth(s.handlePortProbe))
 	// ---- P16: WireGuard 客户端 / DDNS ----
 	s.mux.HandleFunc("GET /api/v1/vpn/client", s.auth(s.handleGetVPNClient))
-	s.mux.HandleFunc("POST /api/v1/vpn/client", s.auth(s.handleSetVPNClient))
+	s.mux.HandleFunc("POST /api/v1/vpn/client", s.auth(s.auditWrap("vpn.client.set", s.handleSetVPNClient)))
 	// VPN 客户端多连接（PPTP / L2TP / OpenVPN）
 	s.mux.HandleFunc("GET /api/v1/vpn/clients", s.auth(s.handleListVPNClients))
 	s.mux.HandleFunc("POST /api/v1/vpn/clients", s.auth(s.auditWrap("vpn.clients.save", s.handleSaveVPNClientEntry)))
 	s.mux.HandleFunc("DELETE /api/v1/vpn/clients", s.auth(s.auditWrap("vpn.clients.delete", s.handleDeleteVPNClientEntry)))
 	s.mux.HandleFunc("GET /api/v1/vpn/clients/plan", s.auth(s.handleVPNClientPlan))
 	s.mux.HandleFunc("GET /api/v1/ddns/records", s.auth(s.handleListDDNS))
-	s.mux.HandleFunc("POST /api/v1/ddns/records", s.auth(s.handleSetDDNS))
+	s.mux.HandleFunc("POST /api/v1/ddns/records", s.auth(s.auditWrap("ddns.records.set", s.handleSetDDNS)))
 	s.mux.HandleFunc("DELETE /api/v1/ddns/records/{id}", s.auth(s.auditWrap("ddns.records.delete", s.handleDeleteDDNSRecord)))
 	s.mux.HandleFunc("GET /api/v1/ddns/check", s.auth(s.handleDDNSCheck))
 	// ---- P17: 卡密认证 ----
 	s.mux.HandleFunc("GET /api/v1/voucher/list", s.auth(s.handleListVouchers))
-	s.mux.HandleFunc("POST /api/v1/voucher/generate", s.auth(s.handleGenerateVouchers))
-	s.mux.HandleFunc("POST /api/v1/voucher/redeem", s.auth(s.handleRedeemVoucher))
-	s.mux.HandleFunc("DELETE /api/v1/voucher", s.auth(s.handleDeleteVoucher))
+	s.mux.HandleFunc("POST /api/v1/voucher/generate", s.auth(s.auditWrap("voucher.generate", s.handleGenerateVouchers)))
+	s.mux.HandleFunc("POST /api/v1/voucher/redeem", s.auth(s.auditWrap("voucher.redeem", s.handleRedeemVoucher)))
+	s.mux.HandleFunc("DELETE /api/v1/voucher", s.auth(s.auditWrap("voucher.delete", s.handleDeleteVoucher)))
 	// ---- P18: 链路检测 ----
 	s.mux.HandleFunc("GET /api/v1/linkcheck/targets", s.auth(s.handleListLinkCheck))
 	s.mux.HandleFunc("POST /api/v1/linkcheck/targets", s.auth(s.handleSetLinkCheck))
@@ -745,7 +745,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/firewall/log/suggestions", s.auth(s.handleFwLogSuggestions))
 	// ---- P18b: 认证门户模板 ----
 	s.mux.HandleFunc("GET /api/v1/portal/templates", s.auth(s.handleListPortalTemplates))
-	s.mux.HandleFunc("POST /api/v1/portal/template", s.auth(s.handleSetPortalTemplate))
+	s.mux.HandleFunc("POST /api/v1/portal/template", s.auth(s.auditWrap("portal.template.set", s.handleSetPortalTemplate)))
 	s.mux.HandleFunc("GET /api/v1/portal/preview", s.auth(s.handlePreviewPortal))
 	s.mux.HandleFunc("POST /api/v1/webadmin", s.auth(s.auditWrap("webadmin.set", s.handleSetWebAdmin)))
 	s.mux.HandleFunc("GET /api/v1/identity", s.auth(s.handleGetIdentity))
@@ -774,7 +774,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/firmware/inspect", s.auth(s.handleFirmwareInspect))
 	s.mux.HandleFunc("POST /api/v1/firmware/plan", s.auth(s.handleFirmwarePlan))
 	s.mux.HandleFunc("POST /api/v1/firmware/apply", s.auth(s.auditWrap("firmware.apply", s.handleFirmwareApply)))
-	s.mux.HandleFunc("POST /api/v1/firmware/confirm", s.auth(s.handleFirmwareConfirm))
+	s.mux.HandleFunc("POST /api/v1/firmware/confirm", s.auth(s.auditWrap("firmware.confirm", s.handleFirmwareConfirm)))
 	s.mux.HandleFunc("GET /api/v1/diagnostics/report", s.auth(s.handleDiagReportJSON))
 	s.mux.HandleFunc("GET /api/v1/diagnostics/report/text", s.auth(s.handleDiagReportText))
 	s.mux.HandleFunc("GET /api/v1/notify/smtp", s.auth(s.handleGetSMTP))
@@ -2343,6 +2343,25 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
+// bgpRedactedView 组装 BGP 配置的回显视图：peer 口令只回 password_set 布尔，
+// 不回明文（响应中的 frr 预览同样脱敏渲染；落盘/应用渲染走 store 原文不受影响）。
+func bgpRedactedView(cfg route.BGPConfig) map[string]interface{} {
+	type peerOut struct {
+		Address     string `json:"address"`
+		RemoteAS    int    `json:"remote_as"`
+		PasswordSet bool   `json:"password_set"`
+		MultiHop    bool   `json:"multi_hop,omitempty"`
+	}
+	peers := make([]peerOut, 0, len(cfg.Peers))
+	for _, p := range cfg.Peers {
+		peers = append(peers, peerOut{Address: p.Address, RemoteAS: p.RemoteAS, PasswordSet: p.Password != "", MultiHop: p.MultiHop})
+	}
+	return map[string]interface{}{
+		"local_as": cfg.LocalAS, "router_id": cfg.RouterID,
+		"peers": peers, "networks": cfg.Networks,
+	}
+}
+
 // handleGetBGP returns the persisted BGP config and rendered FRR text.
 func (s *Server) handleGetBGP(w http.ResponseWriter, r *http.Request) {
 	localAS, _ := s.store.Get("route", "bgp.local_as")
@@ -2375,8 +2394,12 @@ func (s *Server) handleGetBGP(w http.ResponseWriter, r *http.Request) {
 		cfg.Networks = append(cfg.Networks, n)
 	}
 	bgp := cfg
+	bgp.Peers = append([]route.BGPPeer(nil), cfg.Peers...)
+	for i := range bgp.Peers {
+		bgp.Peers[i].Password = ""
+	}
 	writeJSON(w, 200, map[string]interface{}{
-		"config": cfg,
+		"config": bgpRedactedView(cfg),
 		"frr":    route.RenderFrrConf(&bgp, nil),
 	})
 }
@@ -2393,6 +2416,13 @@ func (s *Server) handleSetBGP(w http.ResponseWriter, r *http.Request) {
 	if err := route.ValidateBGP(cfg); err != nil {
 		writeJSON(w, 422, errBody(10054, "bgp config invalid", err.Error()))
 		return
+	}
+	// peer 口令留空表示不修改该序号既有口令（GET 不回明文，编辑保存不许把口令冲掉）。
+	for i := range cfg.Peers {
+		if cfg.Peers[i].Password == "" {
+			old, _ := s.store.Get("route", fmt.Sprintf("bgp.peer.%d.password", i))
+			cfg.Peers[i].Password = old
+		}
 	}
 	s.store.Set("route", "bgp.local_as", itoa(cfg.LocalAS))
 	s.store.Set("route", "bgp.router_id", cfg.RouterID)
@@ -2411,8 +2441,12 @@ func (s *Server) handleSetBGP(w http.ResponseWriter, r *http.Request) {
 		s.store.Set("route", fmt.Sprintf("bgp.network.%d", i), n)
 	}
 	bgp := cfg
+	bgp.Peers = append([]route.BGPPeer(nil), cfg.Peers...)
+	for i := range bgp.Peers {
+		bgp.Peers[i].Password = ""
+	}
 	writeJSON(w, 200, map[string]interface{}{
-		"config": cfg,
+		"config": bgpRedactedView(cfg),
 		"frr":    route.RenderFrrConf(&bgp, nil),
 	})
 }

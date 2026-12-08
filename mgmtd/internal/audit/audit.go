@@ -73,7 +73,7 @@ func (l *Logger) Log(e Event) error {
 		_ = os.Remove(l.Path + ".1")
 		_ = os.Rename(l.Path, l.Path+".1")
 	}
-	f, err := os.OpenFile(l.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(l.Path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
