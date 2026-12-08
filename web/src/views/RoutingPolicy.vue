@@ -122,7 +122,7 @@
             >
               <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${g.items.length} 项）`" :value="g.name" />
             </el-select>
-            <AddrInput v-model="newRule.from" placeholder="CIDR，或模式 fd00:200:*、@iface-prefix:<接口>、@device:<MAC>" />
+            <AddrInput v-model="newRule.from" placeholder="IPv4/IPv6 CIDR，或模式 fd00:200:*、@iface-prefix:<接口>、@device:<MAC>" />
             <div class="hint">分组与手填 CIDR 会取并集；规则里存的是分组名，改组内容后重新下发即生效。模式表达式按当前真实地址下发，动态前缀变化后看守器自动重下发。</div>
           </div>
         </el-form-item>
@@ -141,7 +141,7 @@
             >
               <el-option v-for="g in ipGroups" :key="g.id" :label="`${g.name}（${g.items.length} 项）`" :value="g.name" />
             </el-select>
-            <AddrInput v-model="newRule.to" placeholder="CIDR，或模式 fd00:200:*、@iface-prefix:<接口>、@device:<MAC>" />
+            <AddrInput v-model="newRule.to" placeholder="IPv4/IPv6 CIDR，或模式 fd00:200:*、@iface-prefix:<接口>、@device:<MAC>" />
           </div>
         </el-form-item>
         <el-form-item label="fwmark">

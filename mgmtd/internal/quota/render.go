@@ -150,7 +150,12 @@ func renderOne(b *strings.Builder, p Policy, appMark map[string]int) {
 				host = ip.String()
 			}
 		}
+	// 族感知：IPv6 地址输出 ip6 saddr，IPv4 输出 ip saddr
+	if strings.Contains(host, ":") {
+		expr = "ip6 saddr " + host
+	} else {
 		expr = "ip saddr " + host
+	}
 	case TargetMAC:
 		expr = "ether saddr " + strings.TrimSpace(p.Target)
 	case TargetApp:

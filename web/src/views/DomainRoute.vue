@@ -1,5 +1,14 @@
 <template>
   <div>
+    <el-alert
+      v-if="true"
+      type="info"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 12px"
+      title="⚠ 当前页面仅支持 IPv4 域名解析，AAAA 记录（IPv6）不受域名分流规则影响"
+    />
+
     <el-card shadow="never">
       <template #header>
         <div class="hdr">

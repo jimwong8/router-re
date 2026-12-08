@@ -1,5 +1,45 @@
 <template>
   <div>
+    <!-- IPv6 相关功能入口 -->
+    <el-row :gutter="16" style="margin-bottom: 16px;">
+      <el-col :span="8">
+        <el-card shadow="never" @click="$router.push('/security-plus')" style="cursor: pointer; text-align: center;">
+          <template #header style="background: #f5f7fa; border-bottom: 1px solid #ebeef5;">
+            <span style="font-weight: 600;">IPv6 阻断规则</span>
+          </template>
+          <div style="padding: 12px 0;">
+            <p style="margin: 0; color: #606266; font-size: 14px;">
+              在「安全增强 → 防火墙规则」配置 IPv6 地址/网段的阻断规则
+            </p>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :span="8">
+        <el-card shadow="never" @click="$router.push('/qos')" style="cursor: pointer; text-align: center;">
+          <template #header style="background: #f5f7fa; border-bottom: 1px solid #ebeef5;">
+            <span style="font-weight: 600;">IPv6 限速</span>
+          </template>
+          <div style="padding: 12px 0;">
+            <p style="margin: 0; color: #606266; font-size: 14px;">
+              在「智能流控 → 按 IP/MAC 限速」配置 IPv6 地址（支持 ip6: 前缀）
+            </p>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :span="8">
+        <el-card shadow="never" @click="$router.push('/routing-policy')" style="cursor: pointer; text-align: center;">
+          <template #header style="background: #f5f7fa; border-bottom: 1px solid #ebeef5;">
+            <span style="font-weight: 600;">IPv6 策略路由</span>
+          </template>
+          <div style="padding: 12px 0;">
+            <p style="margin: 0; color: #606266; font-size: 14px;">
+              在「分流策略」配置 IPv6 地址/网段路由规则
+            </p>
+          </div>
+        </el-card>
+      </el-col>
+    </el-row>
+
     <el-card shadow="never" style="margin-bottom: 16px;">
       <template #header>IPv6 地址</template>
       <el-alert v-if="addrError" :title="addrError" type="error" show-icon :closable="false" style="margin-bottom: 12px;" />

@@ -174,8 +174,8 @@ const targetLabel = computed(() => {
 });
 const targetPlaceholder = computed(() => {
   switch (form.value.target_type) {
-    case 'ip': return '如 203.0.113.5';
-    case 'cidr': return '如 10.0.0.0/8（不接受 /0）';
+    case 'ip': return '如 203.0.113.5，或 IPv6 如 2001:db8::5';
+    case 'cidr': return '如 10.0.0.0/8，或 IPv6 如 2001:db8::/48（不接受 /0）';
     case 'mac': return '如 aa:bb:cc:dd:ee:ff';
     case 'app': return '（app 维度目标可留空）';
     default: return '';

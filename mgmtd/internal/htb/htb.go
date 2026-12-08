@@ -145,10 +145,19 @@ func Validate(c Config) error {
 			}
 		}
 		for _, ip := range cl.MatchDstIPs {
-			if net.ParseIP(ip) == nil {
-				if _, _, err := net.ParseCIDR(ip); err != nil {
-					return fmt.Errorf("class %q: invalid match dst %q (need IP or CIDR)", cl.Name, ip)
+			if parsed := net.ParseIP(ip); parsed != nil {
+				// IPv6 虽然通过语法校验，但 HTB qdisc 渲染固定 protocol ip + u32 match ip dst，
+				// 对 v6 会静默不匹配，故明确拒绝而非假支持。
+				if strings.Contains(ip, ":") {
+					return fmt.Errorf("class %q: IPv6 目标暂不支持 HTB 限速渲染，请使用 IPv4 目标", cl.Name)
 				}
+				continue
+			}
+			if _, _, err := net.ParseCIDR(ip); err != nil {
+				return fmt.Errorf("class %q: invalid match dst %q (need IP or CIDR)", cl.Name, ip)
+			}
+			if strings.Contains(ip, ":") {
+				return fmt.Errorf("class %q: IPv6 目标暂不支持 HTB 限速渲染，请使用 IPv4 目标", cl.Name)
 			}
 		}
 	}
