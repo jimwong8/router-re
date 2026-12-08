@@ -19,7 +19,10 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -35,6 +38,7 @@ import (
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 	portalpkg "github.com/jimwong/router-re/mgmtd/internal/portal"
 	"github.com/jimwong/router-re/mgmtd/internal/portalauth"
+	"github.com/jimwong/router-re/mgmtd/internal/voucher"
 )
 
 // portalAuthWindow 是单个 IP 的认证尝试窗口。
@@ -61,6 +65,10 @@ type portalService struct {
 	// mgmt 是所属管理端 Server 的背引：voucher 认证要经它访问卡密库
 	//（store 的 voucher/list + 核销锁）。测试可留 nil，此时如实报未配置。
 	mgmt *Server
+
+	// macLookup 是邻居表反查的注入点。nil 时走真实的 `ip neigh` (macOfIP)；
+	// 单测里注入固定 MAC，才能在不依赖宿主邻居表的情况下覆盖整条认证链路。
+	macLookup func(ip string) string
 
 	wxMu    sync.Mutex
 	wxState string // 最近一次微信授权的 state，回调时校验并清除
@@ -160,12 +168,14 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
 			ps.fail(w, r, http.StatusBadRequest, "提交内容无法解析")
+			ps.auditAuth(s, r, "", clientIP(r.RemoteAddr), "fail", reasonBadRequest)
 			return
 		}
 
 		ip := clientIP(r.RemoteAddr)
 		if !ps.limiter.allow(ip) {
 			ps.fail(w, r, http.StatusTooManyRequests, "尝试过于频繁，请稍后再试")
+			ps.auditAuth(s, r, "", ip, "fail", reasonRateLimited)
 			return
 		}
 
@@ -179,20 +189,26 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 			ps.limiter.recordFailure(ip)
 			ps.fail(w, r, http.StatusServiceUnavailable,
 				"无法识别你的设备（未在邻居表中找到 IP "+ip+"）。请确认已连接本网关的 Wi-Fi/网线后重试。")
+			ps.auditAuth(s, r, "", ip, "fail", reasonDeviceUnknown)
 			return
 		}
 
 		t := s.loadPortalTemplate()
-		if err := ps.checkCredential(t, r); err != nil {
+		// checkCredential 返回被核销卡密自带的分钟数（0 = 没有卡面时长，
+		// 交由 portal 的 default_minutes 决定）——见 F3。
+		cardMinutes, err := ps.checkCredential(t, r)
+		if err != nil {
 			ps.limiter.recordFailure(ip)
 			ps.fail(w, r, http.StatusUnauthorized, publicErrOr(err, "认证失败，请重试"))
+			ps.auditAuth(s, r, mac, ip, "fail", portalAuthReason(err))
 			return
 		}
 
-		d := s.portalDefaultDuration()
+		d := portalAuthDuration(s.portalDefaultDuration(), cardMinutes)
 		if _, err := s.portalMgr.Authorize(mac, ip, d); err != nil {
 			log.Printf("portal: 授权失败 ip=%s mac=%s: %v", ip, mac, err)
 			ps.fail(w, r, http.StatusInternalServerError, "授权失败，请稍后重试")
+			ps.auditAuth(s, r, mac, ip, "fail", reasonAuthorizeFailed)
 			return
 		}
 
@@ -202,10 +218,13 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 			log.Printf("portal: 认证 %s(%s) 后应用 nft 失败: %v", mac, ip, err)
 			ps.fail(w, r, http.StatusInternalServerError,
 				"已记录认证但防火墙规则未生效，请联系管理员")
+			ps.auditAuth(s, r, mac, ip, "fail", reasonNftApplyFailed)
 			return
 		}
 
 		log.Printf("portal: %s(%s) 认证通过，有效期 %s", mac, ip, d)
+		// F4：认证成功与失败都进审计（voucher 核销是计费动作，事后要能追到谁用掉）。
+		ps.auditAuth(s, r, mac, ip, "ok", reasonAccepted)
 		redirect := strings.TrimSpace(r.FormValue("redirect"))
 		// 模板里的 redirect_url 已经有校验，但表单字段是用户可提交的，
 		// 必须再验一次——否则一个 ?redirect=javascript:... 就能把它变成 XSS 出口。
@@ -222,73 +241,231 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 	}
 }
 
+// portalAuthDuration 把「卡面分钟数」与「portal 默认时长」合成最终授权时长。
+// 卡面 minutes>0 时以卡为准（日卡就该给一整天，不该被默认 60 分钟截断）；
+// ==0（不限时卡/非卡密认证方式）回落到 portal 的 default_minutes。
+func portalAuthDuration(defaultDur time.Duration, cardMinutes int) time.Duration {
+	if cardMinutes > 0 {
+		return time.Duration(cardMinutes) * time.Minute
+	}
+	return defaultDur
+}
+
+// portalAuthError 是带稳定短码的认证失败错误。
+//
+// 页面文案（msg）给人看，短码（reason）给审计看：审计里落一整段中文错误
+// 既难聚合也会随文案改动而漂移，所以失败原因统一归到这几个分类词。
+type portalAuthError struct {
+	reason string
+	msg    string
+}
+
+func (e *portalAuthError) Error() string { return e.msg }
+
+// 审计用的稳定失败原因码。
+const (
+	reasonAccepted         = "accepted"
+	reasonBadRequest       = "bad_request"
+	reasonRateLimited      = "rate_limited"
+	reasonDeviceUnknown    = "device_unknown"
+	reasonBadFormat        = "credential_format"
+	reasonNotConfigured    = "not_configured"
+	reasonNotSupported     = "method_unsupported"
+	reasonPasswordMismatch = "password_mismatch"
+	reasonVoucherNotFound  = "voucher_not_found"
+	reasonVoucherPassword  = "voucher_password_mismatch"
+	reasonVoucherUsed      = "voucher_already_used"
+	reasonVoucherExpired   = "voucher_expired"
+	reasonAuthorizeFailed  = "authorize_failed"
+	reasonNftApplyFailed   = "nft_apply_failed"
+	reasonUpstream         = "upstream_error"
+	reasonUnknown          = "credential_rejected"
+)
+
+// portalAuthReason 把错误归到稳定短码；没有短码的错误（上游/网关类）
+// 归为 upstream_error，绝不把整段错误文本写进审计。
+func portalAuthReason(err error) string {
+	var pe *portalAuthError
+	if errors.As(err, &pe) && pe.reason != "" {
+		return pe.reason
+	}
+	if err == nil {
+		return reasonAccepted
+	}
+	return reasonUpstream
+}
+
+func portalAuthFail(reason, msg string) error { return &portalAuthError{reason: reason, msg: msg} }
+
 // checkCredential 按模板的认证方式校验提交内容。
+//
+// 返回值第一项是本次认证自带的授权分钟数：卡密核销时取被核销那张卡的
+// Minutes（0 表示没有卡面时长，由调用方回落到 portal 的 default_minutes）。
+// 其它认证方式没有卡面时长，恒为 0。
 //
 // 没有实现的方式**明确报"未配置"**而不是假装通过——一个能用的假认证
 // 比一个不能用的真认证危险得多。
-func (ps *portalService) checkCredential(t authportal.Template, r *http.Request) error {
+func (ps *portalService) checkCredential(t authportal.Template, r *http.Request) (int, error) {
 	switch t.Kind {
 	case "onepress":
 		// 一键认证：不需要凭证。安全性由"必须连上本网关"保证。
-		return nil
+		return 0, nil
 	case "wechat":
 		// 微信：表单带 code（授权回调后前端回填或直接走 /portal/wechat/callback）。
 		// 换取失败如实拒绝，绝不凭空放行。
 		if ps == nil || ps.wx == nil {
-			return fmt.Errorf("本网关未配置微信授权，请联系管理员")
+			return 0, portalAuthFail(reasonNotConfigured, "本网关未配置微信授权，请联系管理员")
 		}
 		code := strings.TrimSpace(r.FormValue("code"))
 		if code == "" {
-			return fmt.Errorf("请通过微信授权登录（未收到授权码）")
+			return 0, portalAuthFail(reasonBadFormat, "请通过微信授权登录（未收到授权码）")
 		}
 		openid, err := ps.wx.ExchangeCode(r.Context(), code)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if openid == "" {
-			return fmt.Errorf("微信授权未返回身份，请重试")
+			return 0, portalAuthFail(reasonUpstream, "微信授权未返回身份，请重试")
 		}
-		return nil
+		return 0, nil
 	case "password":
 		want := ps.portalPassword()
 		if want == "" {
-			return fmt.Errorf("本网关未配置认证密码，请联系管理员设置")
+			return 0, portalAuthFail(reasonNotConfigured, "本网关未配置认证密码，请联系管理员设置")
 		}
-		if r.FormValue("credential") != want {
-			return fmt.Errorf("密码不正确")
+		// 常量时间比较：逐字节短路比较会把「前几位是否正确」通过耗时泄露出去。
+		got := r.FormValue("credential")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			return 0, portalAuthFail(reasonPasswordMismatch, "密码不正确")
 		}
-		return nil
+		return 0, nil
 	case "voucher":
-		// 卡密认证（w12-voucher-auth）：credential 格式为 CODE:PASSWORD，
+		// 卡密认证（w12-voucher-auth / w16 F2/F3）：credential 格式 CODE:PASSWORD，
 		// 按首个冒号切分（密码段可含冒号，只按第一个切）。缺冒号直接拒绝并提示格式。
-		// 查 store 的 voucher/list，经 voucher.Redeem 校验密码/过期/已用；
-		// redeemVoucherLocked 在核销锁内完成「读整份 → 找到这张 → 核销 → 写回持久化」，
-		// 卡不存在与密码错误同句报错（防枚举卡号），过期/用完如实中文报错。
+		//
+		// portal 路径是**一次性**语义：核销成功即标记 Used/UsedAt 并写回，
+		// 同一张卡第二次提交一律拒绝。管理端 /voucher/redeem 的时长耗尽语义
+		// 不受影响——那是另一个函数（redeemVoucherLocked）。
 		// mgmt 为 nil（旧单测/降级路径）时无法访问卡密库，如实报未配置而不是放行。
 		if ps == nil || ps.mgmt == nil {
-			return fmt.Errorf("卡密认证尚未配置，请联系管理员")
+			return 0, portalAuthFail(reasonNotConfigured, "卡密认证尚未配置，请联系管理员")
 		}
 		code, password, ok := strings.Cut(strings.TrimSpace(r.FormValue("credential")), ":")
 		if !ok {
-			return fmt.Errorf("卡密格式不正确：请输入「卡号:密码」，中间用英文冒号分隔")
+			return 0, portalAuthFail(reasonBadFormat, "卡密格式不正确：请输入「卡号:密码」，中间用英文冒号分隔")
 		}
-		if strings.TrimSpace(code) == "" {
-			return fmt.Errorf("卡密格式不正确：卡号部分为空，请输入「卡号:密码」")
+		code = strings.TrimSpace(code)
+		if code == "" {
+			return 0, portalAuthFail(reasonBadFormat, "卡密格式不正确：卡号部分为空，请输入「卡号:密码」")
 		}
-		// 查找时大小写不敏感（redeemVoucherLocked 会同时比对原样与大写），
-		// 密码保持原样逐字节比对。核销成功即已写回并持久化。
-		if _, _, _, err := ps.mgmt.redeemVoucherLocked(code, password, time.Now().Unix()); err != nil {
-			return err
+		v, err := ps.mgmt.redeemPortalVoucherLocked(code, password, time.Now().Unix())
+		if err != nil {
+			return 0, err
 		}
-		return nil
+		return v.Minutes, nil
 	case "sms":
 		if ps == nil || ps.sms == nil {
-			return fmt.Errorf("本网关未配置短信服务，请联系管理员")
+			return 0, portalAuthFail(reasonNotConfigured, "本网关未配置短信服务，请联系管理员")
 		}
-		return ps.sms.Verify(r.FormValue("phone"), r.FormValue("code"))
+		if err := ps.sms.Verify(r.FormValue("phone"), r.FormValue("code")); err != nil {
+			return 0, err
+		}
+		return 0, nil
 	default:
-		return fmt.Errorf("不支持的认证方式 %q", t.Kind)
+		return 0, portalAuthFail(reasonNotSupported, fmt.Sprintf("不支持的认证方式 %q", t.Kind))
 	}
+}
+
+// redeemPortalVoucherLocked 是 portal 路径的一次性卡密核销。
+//
+// 与管理端的 redeemVoucherLocked 有意不同：
+//   - 查不到卡 / 密码不符 → 同一句话「卡号或卡密错误」（防枚举卡号），
+//     但密码用常量时间比较；
+//   - 已使用（UsedAt != 0 或 Used）→ 明确拒绝「该卡已被使用」，
+//     不再按「时长耗尽才算用完」放行（w15 实测同卡在有效期内可反复认证）；
+//   - 成功即写 Used=true、UsedAt=now 并持久化，之后任何复用都会被上面那条拒掉。
+//
+// 锁与持久化沿用 redeemVoucherLocked 的同一套设施（voucherMu + voucher/list），
+// 保证两条路径不会互相踩踏。
+func (s *Server) redeemPortalVoucherLocked(code, password string, now int64) (voucher.Voucher, error) {
+	s.voucherMu.Lock()
+	defer s.voucherMu.Unlock()
+
+	list := s.loadVouchers()
+	for i := range list {
+		if list[i].Code != code && list[i].Code != upper(code) {
+			continue
+		}
+		v := list[i]
+		if subtle.ConstantTimeCompare([]byte(v.Password), []byte(password)) != 1 {
+			return voucher.Voucher{}, portalAuthFail(reasonVoucherPassword, "卡号或卡密错误")
+		}
+		if v.ExpiresAt != 0 && now > v.ExpiresAt {
+			return v, portalAuthFail(reasonVoucherExpired, "卡已过期")
+		}
+		if v.UsedAt != 0 || v.Used {
+			return v, portalAuthFail(reasonVoucherUsed, "该卡已被使用，不能重复认证")
+		}
+		v.Used = true
+		v.UsedAt = now
+		list[i] = v
+		if err := s.saveVouchers(list); err != nil {
+			return v, err
+		}
+		return v, nil
+	}
+	// 卡不存在与密码错误对外同句，避免枚举卡号。
+	return voucher.Voucher{}, portalAuthFail(reasonVoucherNotFound, "卡号或卡密错误")
+}
+
+// auditAuth 写一条 action=portal.auth 的审计。
+//
+// 字段沿用 audit.Event 现有结构，不新造：target 记 MAC（拿不到时记 IP），
+// detail 里带齐 mac/ip/method/result/reason，失败原因只写稳定短码。
+func (ps *portalService) auditAuth(s *Server, r *http.Request, mac, ip, result, reason string) {
+	if s == nil {
+		return
+	}
+	method := r.Method
+	if method == "" {
+		method = http.MethodPost
+	}
+	target := mac
+	if target == "" {
+		target = ip
+	}
+	detail := fmt.Sprintf("mac=%s ip=%s method=%s result=%s reason=%s", dashIfEmpty(mac), dashIfEmpty(ip), method, result, reason)
+	s.logAudit(r, "portal.auth", target, result, detail)
+}
+
+func dashIfEmpty(v string) string {
+	if v == "" {
+		return "-"
+	}
+	return v
+}
+
+// syncPortalTemplateKind 让模板 kind 跟随显式设置的 auth_method（F1）。
+//
+// 真正决定凭据分支的是 loadPortalTemplate().Kind，而 auth_method 只是给
+// 管理页回显的扁平键：只写 auth_method 的话，界面显示 voucher、认证页仍按
+// password 模板跑（w15 实测四种凭据全部落到 password 分支报「未配置密码」）。
+// 这里以当前模板为底只改 kind，保留标题/配色/提示等其余字段；
+// 没有模板时 loadPortalTemplate 已经回退到内置默认模板，等于「以默认模板为底」。
+func (s *Server) syncPortalTemplateKind(kind string) error {
+	tpl := s.loadPortalTemplate()
+	if tpl.Kind == kind {
+		return nil
+	}
+	tpl.Kind = kind
+	if err := authportal.Validate(tpl); err != nil {
+		return err
+	}
+	b, err := json.Marshal(tpl)
+	if err != nil {
+		return err
+	}
+	return s.store.Set("portal", "template", string(b))
 }
 
 // handleSMSSend 处理「获取验证码」：向表单手机号经配置的 webhook 下发验证码。
@@ -425,6 +602,9 @@ func (ps *portalService) portalPassword() string {
 
 // macOfIP 从邻居表里按 IP 反查 MAC。找不到返回空串。
 func (ps *portalService) macOfIP(ip string) string {
+	if ps != nil && ps.macLookup != nil {
+		return ps.macLookup(ip)
+	}
 	list, err := client.List(execx.DefaultRunner{})
 	if err != nil {
 		log.Printf("portal: 读取邻居表失败: %v", err)

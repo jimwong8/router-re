@@ -81,7 +81,10 @@ func TestPortalCheckCredential(t *testing.T) {
 					req.PostForm[k] = []string{v}
 				}
 			}
-			err := ps.checkCredential(authportal.Template{Kind: c.kind}, req)
+			err := func() error {
+				_, e := ps.checkCredential(authportal.Template{Kind: c.kind}, req)
+				return e
+			}()
 			if c.wantErr {
 				if err == nil {
 					t.Fatalf("应拒绝，实际通过了")

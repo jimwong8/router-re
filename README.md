@@ -136,11 +136,19 @@ systemctl status mgmtd
 
 | 认证方式 | 说明 | 错误码 |
 |----------|------|--------|
-| `password` | 传统用户名+密码认证，后端校验 through `internal/auth` | 10617（手机号非法） / 10616（验证码错误/过期） |
+| `password` | 传统用户名+密码认证，后端校验 through `internal/auth` | 口令错误/未配置按统一口径拒绝，不回显口令 |
 | `onepress` | 一键直连，无验证码，适用于内网受信任设备 | 无特定错误码（始终通过） |
 | `sms` | 短信验证码，发送验证码至手机号，输入校验 | 10612-10618（见下表） |
 | `wechat` | 微信网页授权，code 换 openid 流程 | 10614（code 换 openid 失败） |
-| `voucher` | 券码验证，格式必须 `CODE:PASSWORD` | 10612-10618（格式校验） |
+| `voucher` | 一次性卡密，格式必须 `CODE:PASSWORD`；核销成功即置 `used`，复用/密码错/格式错分别拒绝 | 拒绝类别不回显卡面密码；见下方语义 |
+
+最终语义（w16 冻结）：
+
+- `POST /api/v1/portal/config` 带 `auth_method` 时同步终端模板 `kind`（五选：`password` / `onepress` / `sms` / `wechat` / `voucher`）；GET 回显当前 `auth_method`。
+- 卡密 `CODE:PASSWORD` 一次性：格式错、密码错、已使用分别拒绝；成功即标记已使用，即使仍在原授权窗口内也不得复用。
+- 授权时长优先取卡面 `Minutes`（>0）；卡面为 0 时使用门户 `default_minutes`（未配置默认 60 分钟）。
+- `POST /api/v1/portal/template` 与 `POST /api/v1/portal/templates` 等价，均为 `{"template": {...}}`。
+- Portal 终端认证成功/失败都写审计，action 为 `portal.auth`。
 
 ### AC/Mesh/扫描新端点概览
 
@@ -149,7 +157,9 @@ systemctl status mgmtd
 - **DELETE 两端点（本波新增）**：`/api/v1/ac/aps/{mac}`（删除指定 AP，存在则写删除标记，不存在标注待 `w13-ac-delete`）、`/api/v1/ac/config`（清空配置，显式传空值方可清空）
 - **GET /wireless/scan**：扫描周围无线 AP，返回信道/功率/加密信息
 - **mesh 三端点**：`/api/v1/mesh/nodes`（GET/POST，节点列表/注册）、`/api/v1/mesh/status`（状态查询，含 iface/enabled/neighbors）
-- **portal auth_method 五选**：password/onepress/sms/wechat/voucher
+- **portal auth_method 五选**：password/onepress/sms/wechat/voucher；`POST /portal/config` 带 `auth_method` 即同步终端模板 `kind`（五选一致）
+- **portal 卡密一次性**：`CODE:PASSWORD`，成功核销即置 `used`；复用/密码错/格式错分别拒绝；`Minutes>0` 取卡面时长，否则用 `default_minutes`（默认 60）；认证成功/失败均写 `portal.auth` 审计
+- **portal 模板双路径**：`POST /portal/template` 与 `POST /portal/templates` 等价
 - **portal config 网关六字段 Redacted 口径**：GET 只返回布尔/模板/appid/超时，不返回 URL/密钥；POST 接受 pointer 三态字段
 - **wireless/clients**：`/api/v1/wireless/clients`，终端列表 `ip neigh` + DHCP 租约合并
 

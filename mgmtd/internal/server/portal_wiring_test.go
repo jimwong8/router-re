@@ -49,13 +49,13 @@ func TestPortalSMSCheckCredentialWiring(t *testing.T) {
 	}
 	tmpl := authportal.Template{Kind: "sms"}
 
-	if err := ps.checkCredential(tmpl, formReq(url.Values{"phone": {"13800138000"}, "code": {"000000"}})); err == nil {
+	if _, err := ps.checkCredential(tmpl, formReq(url.Values{"phone": {"13800138000"}, "code": {"000000"}})); err == nil {
 		t.Fatalf("错误验证码应被拒绝")
 	}
-	if err := ps.checkCredential(tmpl, formReq(url.Values{"phone": {"13800138000"}, "code": {code}})); err != nil {
+	if _, err := ps.checkCredential(tmpl, formReq(url.Values{"phone": {"13800138000"}, "code": {code}})); err != nil {
 		t.Fatalf("正确验证码应通过: %v", err)
 	}
-	if err := ps.checkCredential(tmpl, formReq(url.Values{"phone": {"13800138000"}, "code": {code}})); err == nil {
+	if _, err := ps.checkCredential(tmpl, formReq(url.Values{"phone": {"13800138000"}, "code": {code}})); err == nil {
 		t.Fatalf("验证码应为一次性，第二次复用必须拒绝")
 	}
 }
@@ -65,7 +65,7 @@ func TestPortalWeChatUnconfiguredRejects(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/portal/auth", strings.NewReader(url.Values{"code": {"anycode"}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	_ = r.ParseForm()
-	err := ps.checkCredential(authportal.Template{Kind: "wechat"}, r)
+	_, err := ps.checkCredential(authportal.Template{Kind: "wechat"}, r)
 	if err == nil || !strings.Contains(err.Error(), "未配置") {
 		t.Fatalf("微信未配置必须明确拒绝，实际: %v", err)
 	}

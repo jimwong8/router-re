@@ -746,6 +746,9 @@ s.mux.HandleFunc("POST /api/v1/linkcheck/probe", s.auth(s.auditWrap("linkcheck.p
 	// ---- P18b: 认证门户模板 ----
 	s.mux.HandleFunc("GET /api/v1/portal/templates", s.auth(s.handleListPortalTemplates))
 	s.mux.HandleFunc("POST /api/v1/portal/template", s.auth(s.auditWrap("portal.template.set", s.handleSetPortalTemplate)))
+	// F1：复数别名，与上面的单数写入端点是同一个 handler（GET 复数早已存在）。
+	// 单/复数不一致会让 POST /portal/templates 直接 405，很容易被当成写接口没实现。
+	s.mux.HandleFunc("POST /api/v1/portal/templates", s.auth(s.auditWrap("portal.template.set", s.handleSetPortalTemplate)))
 	s.mux.HandleFunc("GET /api/v1/portal/preview", s.auth(s.handlePreviewPortal))
 	s.mux.HandleFunc("POST /api/v1/webadmin", s.auth(s.auditWrap("webadmin.set", s.handleSetWebAdmin)))
 	s.mux.HandleFunc("GET /api/v1/identity", s.auth(s.handleGetIdentity))
@@ -3200,6 +3203,10 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// 认证方式：password/onepress/sms/wechat/voucher 均已真实对接
 	//（sms/wechat 经 portalauth 网关，voucher 经 voucher.Redeem 核销），全部可选。
+	//
+	// 显式/缺省要区分：空串会被补成 password（保持老行为），但只有**显式**
+	// 指定时才把它同步到模板 kind —— 见下面的 F1 说明。
+	explicitAuthMethod := req.AuthMethod != ""
 	switch req.AuthMethod {
 	case "password", "onepress", "sms", "wechat", "voucher":
 		// 原样保存
@@ -3209,6 +3216,18 @@ func (s *Server) handleSetPortalConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, errBody(10599, "invalid auth method",
 			"只支持 password/onepress/sms/wechat/voucher，收到 "+req.AuthMethod))
 		return
+	}
+	// F1：认证页真正的凭据分支看的是 loadPortalTemplate().Kind（portal_server.go
+	// 的 switch t.Kind），auth_method 只是给管理页回显的扁平键。只写 auth_method
+	// 时页面仍按内置 password 模板跑，所有卡密提交都回「未配置认证密码」。
+	// 所以显式指定认证方式时同步模板 kind：保留模板其余字段，模板不存在则以默认
+	// 模板为底。放其他写入之前 —— 同步失败就整体拒绝，不留半份配置。
+	if explicitAuthMethod {
+		if err := s.syncPortalTemplateKind(req.AuthMethod); err != nil {
+			writeJSON(w, 400, errBody(13933, "portal template sync failed",
+				"认证方式已校验但模板 kind 写入失败: "+err.Error()))
+			return
+		}
 	}
 	if req.AuthPassword != nil {
 		pw := *req.AuthPassword

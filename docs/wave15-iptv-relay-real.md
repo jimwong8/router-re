@@ -91,6 +91,19 @@ internal/server/server.go:782:98: s.handleNotifySmtpPreview undefined
 
 → 该失败在并发 lane 收口后应自行消失；本 lane 不越权修改他人文件（也未 commit）。收口时复跑一次 `CGO_ENABLED=1 go build ./...` 即可确认。
 
+### 6.1 收口复跑（已验证）
+
+wave15 全部 lane 合并进 `2d6bfc0` 后复跑：
+
+```
+CGO_ENABLED=1 go build ./...   → rc=0
+CGO_ENABLED=1 go vet   ./...   → rc=0
+CGO_ENABLED=1 go test  ./... -count=1 → rc=0（全部包 ok，internal/server 183s）
+```
+
+上面 §6 列出的 6 个 undefined handler 已由对应 lane 补齐，阻断点消失。本条 lane 的 `internal/iptv` 数据面结论保持有效。
+
+
 ## 7. 清理
 
 - 临时实例（pid 3595103）SIGTERM→等待→SIGKILL，`curl 127.0.0.1:9432/api/v1/health` → `000`；

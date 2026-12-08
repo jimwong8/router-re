@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 
 	"github.com/jimwong/router-re/mgmtd/internal/execx"
 )
@@ -62,6 +63,38 @@ func RenderNft(clients []Client, portalPort int) string {
 	return b.String()
 }
 
+// staleTableCleanupOnce 把「删残留表」钉在本进程第一次 Apply 前，只执行一次。
+//
+// 为什么只在第一次：Apply 的事务本身每次都会以原子方式删旧建新，重复的
+// 预删除没有额外收益；而首次 apply 就是「本进程接管 portal」的确认点——
+// 此刻删残留表是安全的，删除之后紧跟着原子重建事务，不存在裸露窗口。
+var staleTableCleanupOnce sync.Once
+
+// lookupNft 是 execx.Lookup 的包内注入点：生产恒为 execx.Lookup，
+// 单测替换成假实现后即可在不依赖宿主 nft 的情况下走通 Apply 全流程。
+var lookupNft = execx.Lookup
+
+// cleanupStalePortalTable 尽力删除上个进程残留的 `table inet portal`。
+//
+// 背景（w15-voucher-live F5）：进程被 kill/崩溃不会自动摘表，而该表
+// forward 链尾是无条件 drop——残留期间整个 LAN 只有 DNS 和认证页端口能通，
+// portal 进程又不在，终端既断网也打不开认证页，只能进控制台救。
+//
+// 错误一律忽略（best-effort），失败不阻断：
+//   - 表本来就不存在：最常见情况（nft 报 No such file or directory）；
+//   - 另一实例正在跑：表随即被本进程紧随其后的原子事务接管，这里删没删掉
+//     不影响正确性；
+//   - nft 缺失/无权限：真正的失败会由随后的建表事务如实上报，不在这里
+//     阻断启动。
+func cleanupStalePortalTable(r execx.Runner) {
+	nft, err := lookupNft("nft")
+	if err != nil {
+		// nft 都不存在：谈不上残留表，也不该在这里报错。
+		return
+	}
+	_, _ = r.Run(nft, "delete", "table", "inet", "portal")
+}
+
 // Apply writes portal nft rules to the host nftables subsystem.
 //
 // 用**单个 nft 事务**完成"删旧表 + 建新表"，而不是两次独立调用。
@@ -78,7 +111,10 @@ func RenderNft(clients []Client, portalPort int) string {
 // nft 这边靠单事务达到同样的效果——整个 -f 文件是一条 netlink 事务，
 // 中间状态对外不可见。
 func Apply(r execx.Runner, clients []Client, portalPort int) error {
-	ip, err := execx.Lookup("nft")
+	// 本进程首次 apply：先尽力清掉上个进程残留的 portal 表（w15-voucher-live
+	// F5），失败不阻断；随后的事务以原子方式删旧建新（见下）。
+	staleTableCleanupOnce.Do(func() { cleanupStalePortalTable(r) })
+	ip, err := lookupNft("nft")
 	if err != nil {
 		return fmt.Errorf("nft command not found: %w", err)
 	}

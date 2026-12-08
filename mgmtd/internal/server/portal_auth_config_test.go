@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/jimwong/router-re/mgmtd/internal/config"
 )
@@ -146,6 +147,85 @@ func TestPortalConfigUnsupportedAuthMethodRejected(t *testing.T) {
 		code, out = postPortalConfig(t, s, `{"enabled":false,"auth_method":"`+m+`"}`)
 		if code != 200 {
 			t.Fatalf("auth_method=%s 应被接受，得到 %d %v", m, code, out)
+		}
+	}
+}
+
+// ---------- w16-portal-fix F1：auth_method 驱动模板 kind ----------
+//
+// 认证页真正看的是 loadPortalTemplate().Kind；auth_method 只是给管理页回显的
+// 扁平键。只写 auth_method 时 UI 显示 voucher、认证页仍跑 password 模板，
+// 所有卡密提交都回「未配置认证密码」（w15 实测）。
+
+// 显式 auth_method 必须同步模板 kind，同时保留扁平键回显。
+func TestPortalConfigAuthMethodSyncsTemplateKind(t *testing.T) {
+	s := newPortalTestServer(t)
+	code, out := postPortalConfig(t, s, `{"enabled":false,"auth_method":"voucher"}`)
+	if code != 200 {
+		t.Fatalf("got %d %v", code, out)
+	}
+	if got := s.loadPortalTemplate().Kind; got != "voucher" {
+		t.Fatalf("模板 kind 应被同步为 voucher，实际 %q——认证页仍会走 password 分支", got)
+	}
+	if v, _ := s.store.Get("portal", "auth_method"); v != "voucher" {
+		t.Fatalf("auth_method 回显键丢了: %q", v)
+	}
+}
+
+// 同步只改 kind，模板其余字段必须原样保留。
+func TestPortalConfigAuthMethodSyncPreservesTemplate(t *testing.T) {
+	s := newPortalTestServer(t)
+	body := `{"template":{"id":"custom","name":"自定义","kind":"password","title":"我的上网门户",` +
+		`"bg_color":"#112233","text_color":"#ffffff","notice":"营业时间 8:00-22:00"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/portal/templates", bytes.NewBufferString(body))
+	w := httptest.NewRecorder()
+	s.handleSetPortalTemplate(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("模板写入失败: %d %s", w.Code, w.Body.String())
+	}
+
+	if code, out := postPortalConfig(t, s, `{"enabled":false,"auth_method":"sms"}`); code != 200 {
+		t.Fatalf("got %d %v", code, out)
+	}
+	tpl := s.loadPortalTemplate()
+	if tpl.Kind != "sms" {
+		t.Fatalf("kind 应同步为 sms，实际 %q", tpl.Kind)
+	}
+	if tpl.Title != "我的上网门户" || tpl.BgColor != "#112233" || tpl.Notice != "营业时间 8:00-22:00" {
+		t.Fatalf("同步 kind 时模板其余字段被改坏了: %+v", tpl)
+	}
+}
+
+// 没传 auth_method（只改端口）= 不动模板 kind，否则保存一次端口就把
+// 已经配好的 voucher 模板冲回 password。
+func TestPortalConfigWithoutAuthMethodKeepsTemplateKind(t *testing.T) {
+	s := newPortalTestServer(t)
+	if code, out := postPortalConfig(t, s, `{"enabled":false,"auth_method":"voucher"}`); code != 200 {
+		t.Fatalf("setup got %d %v", code, out)
+	}
+	if code, out := postPortalConfig(t, s, `{"enabled":false,"portal_port":9091}`); code != 200 {
+		t.Fatalf("got %d %v", code, out)
+	}
+	if got := s.loadPortalTemplate().Kind; got != "voucher" {
+		t.Fatalf("未显式指定 auth_method 时不应改模板 kind（现在是 %q）", got)
+	}
+}
+
+// F3：卡面分钟数与 portal 默认时长的合成规则。
+func TestPortalAuthDuration(t *testing.T) {
+	def := 60 * time.Minute
+	cases := []struct {
+		card int
+		want time.Duration
+	}{
+		{1440, 1440 * time.Minute}, // 日卡就该给一整天
+		{30, 30 * time.Minute},
+		{0, def}, // 不限时卡 / 非卡密方式 → 默认
+		{-5, def},
+	}
+	for _, c := range cases {
+		if got := portalAuthDuration(def, c.card); got != c.want {
+			t.Errorf("cardMinutes=%d 期望 %s，实际 %s", c.card, c.want, got)
 		}
 	}
 }

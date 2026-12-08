@@ -180,7 +180,7 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | GET | `/api/v1/ddns/check` | `handleDDNSCheck` | available, current_ip, need_update, note, records, source | 无 |
 | GET | `/api/v1/voucher/list` | `handleListVouchers` | count, unused, used, vouchers | 无 |
 | POST | `/api/v1/voucher/generate` | `handleGenerateVouchers` | generated, note, vouchers | 有 |
-| POST | `/api/v1/voucher/redeem` | `handleRedeemVoucher` | （未解析） | 有 |
+| POST | `/api/v1/voucher/redeem` | `handleRedeemVoucher` | 一次性核销：卡密格式 `CODE:PASSWORD`，成功即标记 used；复用/密码错误/格式错误分别拒绝（详见下方 voucher 语义） | 有 |
 | DELETE | `/api/v1/voucher` | `handleDeleteVoucher` | remaining, removed | 无 |
 | GET | `/api/v1/linkcheck/targets` | `handleListLinkCheck` | count, states, targets | 无 |
 | POST | `/api/v1/linkcheck/targets` | `handleSetLinkCheck` | count, targets | 有 |
@@ -188,6 +188,7 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | GET | `/api/v1/linkcheck/status` | `handleLinkCheckStatus` | count, down, states, up | 无 |
 | GET | `/api/v1/portal/templates` | `handleListPortalTemplates` | builtin, count, current | 无 |
 | POST | `/api/v1/portal/template` | `handleSetPortalTemplate` | saved, template | 有 |
+| POST | `/api/v1/portal/templates` | `handleSetPortalTemplate`（与 `/portal/template` 等价双路径） | saved, template | 有 |
 | GET | `/api/v1/portal/preview` | `handlePreviewPortal` | （未解析） | 无 |
 | GET | `/api/v1/firewall/log/analysis` | `handleFwLogAnalysis` | available, count, suggestions, summary, suspicious, top_talkers | 无 |
 | GET | `/api/v1/firewall/log/suggestions` | `handleFwLogSuggestions` | applied, available, note, suggestions | 无 |
@@ -393,10 +394,32 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 
 ### portal auth_method 五选（password/onepress/sms/wechat/voucher）与 voucher CODE:PASSWORD 格式
 
+最终语义（w16 冻结）：`POST /api/v1/portal/config` 带 `auth_method` 时**同步终端模板 `kind`**；
+`auth_method` 与 `kind` 都只允许五选一：`password` / `onepress` / `sms` / `wechat` / `voucher`，
+五选之外的值拒绝。`GET /api/v1/portal/config` 回显当前 `auth_method` 与 `default_minutes`。
+
 | 方法 | 路径 | 说明 | 错误码 |
 |---|---|---|---|
 | GET | `/api/v1/portal/auth_methods` | 返回支持的认证方式列表：password/onepress/sms/wechat/voucher | 10003 |
-| POST | `/api/v1/portal/voucher` | 生成/验证 voucher，格式必须 CODE:PASSWORD | 10612-10618 |
+| POST | `/api/v1/portal/config` | 带 `auth_method` 即同步终端模板 `kind`；五选之外拒绝 | 10611-10619 |
+| POST | `/api/v1/portal/voucher` | 生成/验证 voucher，格式必须 `CODE:PASSWORD` | 10612-10618 |
+
+**卡密（voucher）一次性语义**
+
+1. 终端提交 `CODE:PASSWORD`：`CODE` 为卡号，冒号后为卡面密码。
+2. 格式错误（缺分隔符、字段为空、字符不在白名单）直接拒绝，不查卡库。
+3. 密码错误单独拒绝，不与格式错误混为一类；两类拒绝均不回显卡面密码。
+4. 核销成功即标记该卡 `used`（记录使用时间）；同一张卡再次提交一律拒绝，
+   即使仍在原授权窗口内也不允许复用。
+5. 授权时长优先取卡面 `Minutes`（>0 时按该分钟数）；卡面为 0 时回退门户
+   `default_minutes`（未配置则默认 60 分钟）。
+
+**模板双路径**：`POST /api/v1/portal/template` 与 `POST /api/v1/portal/templates`
+完全等价，均调用 `handleSetPortalTemplate`，请求体 `{"template": {...}}`，
+响应 `{"saved":true,"template":{...}}`；`kind` 不在五选白名单内按 422/10461 拒绝。
+
+**审计**：Portal 终端认证**成功与失败都写审计**，action 固定为 `portal.auth`；
+失败审计记录拒绝类别（格式错 / 密码错 / 已使用 / 过期 / 网关错误），不写卡面密码明文。
 
 ### portal config 网关六字段 Redacted 口径
 
@@ -404,6 +427,10 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 |---|---|---|---|---|
 | GET | `/api/v1/portal/config` | Redacted：sms_configured/sms_token_set/sms_template/wechat_configured/wechat_secret_set/gateway_timeout_sec | 只回布尔/模板/appid/超时，不回 URL 与密钥 | 10611 |
 | POST | `/api/v1/portal/config` | sms_webhook_url/sms_webhook_token/sms_template/wechat_appid/wechat_appsecret/gateway_timeout_sec（pointer三态） | 保存后 portal 服务自动重建并读取新配置 | 10611-10619 |
+
+补充：`auth_method` 与 `default_minutes` 是 portal 配置字段，GET/POST 均回显；
+`auth_method` 写入时同步终端模板 `kind`；`default_minutes` 仅作为卡面 `Minutes=0`
+时的兜底授权时长（未配置默认 60 分钟）。网关六字段仍只回 Redacted，不回 URL/密钥。
 
 ### wireless/clients
 
@@ -536,6 +563,7 @@ HTTP 状态码通常为 400（JSON 解析失败）、422（校验失败）、404
 | `GET/POST /api/v1/wireless/ssids`（band 字段） | SSID 无频段概念 | SSID 新增 `band` 字段（`internal/wireless/ssid.go`）：允许 `2.4g`/`5g`/`6g`，空串归一 `2.4g`（旧配置行为不变）；hostapd 渲染 `hw_mode`+`channel`（2.4g→g/1、5g→a/36、6g→a/5），wpa_supplicant 渲染 `frequency=`（2412/5180/5975）；前端已加频段下拉/列 | 10032 ssid invalid（422，band 不在白名单时由 Validate 报中文原因） |
 | `GET /api/v1/docker/compose/status` | 项目不存在返回 500/10694（与 `compose/project` 的 404/10711 不一致） | 项目不存在统一 **404**；缺参/非法 project 400；其余内部错误仍 500（`docker.go` `handleDockerComposeStatus`） | 10711 项目不存在（404）；10722 缺参/非法（400）；10694 其余错误（500） |
 | Portal 终端认证 `checkCredential` | `wechat` 无条件放行（点一下即通过）；`sms` 恒报「尚未配置」 | `sms` → 真实验证码校验（5 分钟 TTL、一次性、最多错 5 次、常量时间比较）；`wechat` → 真实网页授权（code 换 openid，无 code/未配置明确拒绝）；`onepress` 语义不变 | 见下节 10612–10618 |
+| Portal 卡密 / auth_method（w16 冻结语义） | 卡密可在授权窗口内复用；`auth_method` 与模板 `kind` 各写各的；模板只有 `/portal/template` 单路径；终端认证结果未写审计 | `auth_method` 五选同步模板 `kind`；卡密一次性（`CODE:PASSWORD`，成功即 `used`，复用/密码错/格式错分别拒绝）；授权时长 `Minutes>0` 取卡面、为 0 取 `default_minutes`；`POST /portal/template` 与 `/portal/templates` 双路径等价；认证成功/失败均写 `portal.auth` 审计 | 模板非法 `kind` 422/10461；voucher 拒绝类别见上方 voucher 语义段落，不回显卡面密码 |
 
 ### Portal 短信/微信网关（w10-portal）
 
