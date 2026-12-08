@@ -35,7 +35,18 @@
         <el-col :span="6"><el-statistic title="版本" :value="status.version || '-'" /></el-col>
         <el-col :span="6"><el-statistic title="权威区数量" :value="status.zone_count ?? 0" /></el-col>
         <el-col :span="6">
-          <el-statistic title="DNS 监听" :value="(settings.local_endpoints && settings.local_endpoints.length ? settings.local_endpoints.join(', ') : '0.0.0.0:53')" />
+          <div style="display: flex; gap: 8px; align-items: center; justify-content: flex-end">
+            <span style="font-size: 12px; color: #909399;">Technitium 服务</span>
+            <el-switch
+              :model-value="cfg.enabled"
+              :loading="toggling"
+              :disabled="!cfg.base_url"
+              @change="toggleService"
+            />
+          </div>
+          <div style="font-size: 11px; color: #909399; margin-top: 4px;">
+            开启=启动本机 dns.service 并启用模块；关闭=停用模块并停止 dns.service
+          </div>
         </el-col>
       </el-row>
 
@@ -216,6 +227,7 @@ const refreshing = ref(false);
 const saving = ref(false);
 const savingSettings = ref(false);
 const savingSystemDNS = ref(false);
+const toggling = ref(false);
 const error = ref('');
 const lastFetch = ref('');
 const password = ref('');
@@ -391,6 +403,84 @@ async function save() {
     lastFetch.value = new Date().toLocaleString();
   } catch (e: any) { error.value = '保存失败：' + (e?.message || e); }
   finally { saving.value = false; }
+}
+
+async function toggleService(enabled: boolean) {
+  if (!cfg.base_url) {
+    ElMessage.warning('请先在下方连接配置填写后端地址并保存');
+    return;
+  }
+  toggling.value = true; error.value = '';
+  try {
+    // 打开流程：先 start 服务
+    if (enabled) {
+      try {
+        const svcRes = await api.post('/api/v1/system/services/action', {
+          unit: 'dns.service',
+          action: 'start'
+        });
+        if (svcRes.data?.applied === false || svcRes.status !== 200) {
+          ElMessage.warning('服务启动未成功，但继续启用模块');
+        }
+      } catch (e: any) {
+        ElMessage.warning('服务启动失败: ' + (e?.response?.data?.message || e?.message || '未知错误'));
+      }
+      // 保存配置
+      const res = await api.post('/api/v1/technitium/config', {
+        enabled: true, base_url: cfg.base_url, username: cfg.username,
+        timeout_sec: cfg.timeout_sec, password: ''
+      });
+      const data = res.data || res;
+      Object.assign(status, data.status || {});
+      cfg.enabled = true;
+      await load();
+      lastFetch.value = new Date().toLocaleString();
+      ElMessage.success('已启用 Technitium 模块');
+    } else {
+      // 关闭流程：先保存配置
+      try {
+        const res = await api.post('/api/v1/technitium/config', {
+          enabled: false, base_url: cfg.base_url, username: cfg.username,
+          timeout_sec: cfg.timeout_sec, password: ''
+        });
+        if (res.status === 409) {
+          const errMsg = res.data?.message || res.data?.detail || '系统 DNS 接管激活，无法关闭';
+          ElMessage.error(errMsg);
+          return;
+        }
+        Object.assign(status, (res.data || res).status || {});
+      } catch (e: any) {
+        if (e?.response?.status === 409) {
+          const errMsg = e.response.data?.message || e.response.data?.detail || '系统 DNS 接管激活，无法关闭';
+          ElMessage.error(errMsg);
+          return;
+        }
+        ElMessage.error('保存配置失败: ' + (e?.response?.data?.message || e?.message || e));
+        return;
+      }
+      // 再 stop 服务
+      try {
+        const svcRes = await api.post('/api/v1/system/services/action', {
+          unit: 'dns.service',
+          action: 'stop',
+          confirm: true
+        });
+        if (svcRes.data?.applied === false || svcRes.status !== 200) {
+          ElMessage.warning('服务停止未成功');
+        }
+      } catch (e: any) {
+        ElMessage.warning('服务停止失败: ' + (e?.response?.data?.message || e?.message || '未知错误'));
+      }
+      cfg.enabled = false;
+      await load();
+      lastFetch.value = new Date().toLocaleString();
+      ElMessage.success('已停用 Technitium 模块');
+    }
+  } catch (e: any) {
+    ElMessage.error(enabled ? '启用失败：' + (e?.message || e) : '关闭失败：' + (e?.message || e));
+  } finally {
+    toggling.value = false;
+  }
 }
 
 onMounted(load);
