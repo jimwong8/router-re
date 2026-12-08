@@ -1,7 +1,7 @@
 <template>
   <div>
     <el-card shadow="never">
-      <template #header>接口配置</template>
+      <template #header>接口与区域</template>
       <el-form inline @submit.prevent>
         <el-form-item label="接口名">
           <el-input v-model="newCfg.name" placeholder="如 eth0" style="width:120px" />
