@@ -11,13 +11,13 @@ import (
 )
 
 const (
-	errClassStatsBody    = 13500
-	errClassStatsDiff    = 13501
-	errClassStatsElapsed = 13502
-	errPortGroupsBody    = 13503
-	errPortGroupsValid   = 13504
+	errClassStatsBody     = 13500
+	errClassStatsDiff     = 13501
+	errClassStatsElapsed  = 13502
+	errPortGroupsBody     = 13503
+	errPortGroupsValid    = 13504
 	errFirewallExpandBody = 13505
-	errFirewallExpand    = 13506
+	errFirewallExpand     = 13506
 )
 
 func loadPortGroups(s *Server) map[string][]string {
@@ -50,10 +50,10 @@ func (s *Server) handleGetHTBClassStats(w http.ResponseWriter, r *http.Request) 
 	}
 	if len(stats) == 0 {
 		writeJSON(w, 200, map[string]interface{}{
-			"iface":    iface,
-			"classes":  []htb.ClassStat{},
+			"iface":     iface,
+			"classes":   []htb.ClassStat{},
 			"formatted": map[string]string{},
-			"note":     "no htb classes on " + iface,
+			"note":      "no htb classes on " + iface,
 		})
 		return
 	}
@@ -70,10 +70,10 @@ func (s *Server) handleGetHTBClassStats(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleDiffHTBClassStats(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Iface      string         `json:"iface"`
+		Iface      string          `json:"iface"`
 		Prev       []htb.ClassStat `json:"prev"`
 		Cur        []htb.ClassStat `json:"cur"`
-		ElapsedSec float64        `json:"elapsed_sec"`
+		ElapsedSec float64         `json:"elapsed_sec"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, 422, errBody(errClassStatsBody, "invalid body", err.Error()))

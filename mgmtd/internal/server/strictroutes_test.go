@@ -114,7 +114,7 @@ func (m *memStore) Set(section, option, val string) error {
 	m.data[section+":"+option] = val
 	return nil
 }
-func (m *memStore) Unset(section, option string) error        { return nil }
-func (m *memStore) Snapshot() (string, error)                 { return "", nil }
-func (m *memStore) Rollback(snap string) error                { return nil }
-func (m *memStore) Commit() error                             { return nil }
+func (m *memStore) Unset(section, option string) error { return nil }
+func (m *memStore) Snapshot() (string, error)          { return "", nil }
+func (m *memStore) Rollback(snap string) error         { return nil }
+func (m *memStore) Commit() error                      { return nil }

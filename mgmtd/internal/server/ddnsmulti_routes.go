@@ -18,17 +18,24 @@ import (
 
 	"github.com/jimwong/router-re/mgmtd/internal/ddns"
 )
+
 func (s *Server) registerDDNSMultiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/ddns/preview", s.auth(s.handleDDNSMultiPreview))
 	mux.HandleFunc("GET /api/v1/ddns/providers", s.auth(s.handleDDNSProviders))
 }
+
 // maskDDNSSecret 脱敏：密钥只展示后 4 位（长度 <=4 则全掩盖）。
 func maskDDNSSecret(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= 4 { return "****" }
+	if len(s) <= 4 {
+		return "****"
+	}
 	return "****" + s[len(s)-4:]
 }
-func ddnsPreviewErr(w http.ResponseWriter, detail string) { writeJSON(w, http.StatusUnprocessableEntity, errBody(13921, "invalid ddns preview", detail)) }
+func ddnsPreviewErr(w http.ResponseWriter, detail string) {
+	writeJSON(w, http.StatusUnprocessableEntity, errBody(13921, "invalid ddns preview", detail))
+}
+
 // handleDDNSProviders 列出支持的服务商及其必需字段。
 func (s *Server) handleDDNSProviders(w http.ResponseWriter, r *http.Request) {
 	providers := []ddnsProviderInfo{
@@ -38,38 +45,63 @@ func (s *Server) handleDDNSProviders(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, providers)
 }
+
 // cloudflareFQDN 把 rr+domain 拼成 Cloudflare 的 name（rr 为 @ 或已是全名时原样）。
 func cloudflareFQDN(rr, domain string) string {
 	rr, domain = strings.TrimSpace(rr), strings.TrimSpace(domain)
-	if rr == "" || rr == "@" { return domain }
-	if rr == domain || strings.HasSuffix(rr, "."+domain) { return rr }
+	if rr == "" || rr == "@" {
+		return domain
+	}
+	if rr == domain || strings.HasSuffix(rr, "."+domain) {
+		return rr
+	}
 	return rr + "." + domain
 }
+
 // ddnsCloudflarePreview 生成 Cloudflare 请求预览：Bearer token 经 maskDDNSSecret 脱敏，body 为 {type,name,content,ttl}；带 zone_id+record_id 时 PUT 更新，否则 POST 新建（zone 用域名占位并在 note 说明）。
 func (s *Server) ddnsCloudflarePreview(w http.ResponseWriter, body *ddnsPreviewBody, domain, rr, recordType, value string, ttlInt int) {
 	token := body.token()
-	if token == "" { ddnsPreviewErr(w, "cloudflare 缺少凭据：token 为必填"); return }
+	if token == "" {
+		ddnsPreviewErr(w, "cloudflare 缺少凭据：token 为必填")
+		return
+	}
 	zoneID, recordID := strings.TrimSpace(body.ZoneID), strings.TrimSpace(body.RecordID)
 	zone, zoneIsPlaceholder := zoneID, false
-	if zone == "" { zone, zoneIsPlaceholder = domain, true } // 无 zone_id 时用域名占位，真实更新前需换成 zone_id
+	if zone == "" {
+		zone, zoneIsPlaceholder = domain, true
+	} // 无 zone_id 时用域名占位，真实更新前需换成 zone_id
 	base := "https://api.cloudflare.com/client/v4/zones/" + url.PathEscape(zone)
 	method, reqURL := http.MethodPost, base+"/dns_records"
-	if zoneID != "" && recordID != "" { method, reqURL = http.MethodPut, base+"/dns_records/"+url.PathEscape(recordID) }
+	if zoneID != "" && recordID != "" {
+		method, reqURL = http.MethodPut, base+"/dns_records/"+url.PathEscape(recordID)
+	}
 	note := "仅生成预览请求，未调用 Cloudflare 上游；Authorization 仅展示 token 后 4 位。"
-	if zoneIsPlaceholder { note += "URL 中的 zone 为域名占位，真实更新前需替换为该域名的 zone_id。" }
+	if zoneIsPlaceholder {
+		note += "URL 中的 zone 为域名占位，真实更新前需替换为该域名的 zone_id。"
+	}
 	writeJSON(w, http.StatusOK, ddnsPreviewResp{Provider: "cloudflare", Request: ddnsPreviewRequest{Method: method, URL: reqURL, Headers: map[string]string{"Authorization": "Bearer " + maskDDNSSecret(token), "Content-Type": "application/json"}, Body: map[string]interface{}{"type": strings.ToUpper(recordType), "name": cloudflareFQDN(rr, domain), "content": value, "ttl": ttlInt}}, Note: note})
 }
+
 // ddnsDNSPodPreview 分发 DNSPod 凭据：AK/SK 走腾讯云 TC3 签名，仅 token 时走经典 dnsapi.cn 的 login_token。
 func (s *Server) ddnsDNSPodPreview(w http.ResponseWriter, body *ddnsPreviewBody, domain, rr, recordType, value string, ttlInt int, ttlStr string) {
 	akID, akSecret, token := body.accessKeyID(), body.accessKeySecret(), body.token()
 	recordTypeU := strings.ToUpper(recordType)
 	if akSecret != "" {
-		if akID == "" { ddnsPreviewErr(w, "dnspod 缺少凭据：使用 access_key_secret 时 access_key_id 为必填"); return }
+		if akID == "" {
+			ddnsPreviewErr(w, "dnspod 缺少凭据：使用 access_key_secret 时 access_key_id 为必填")
+			return
+		}
 		s.ddnsDNSPodTC3Preview(w, body, akID, akSecret, domain, rr, recordTypeU, value, ttlInt)
 		return
 	}
-	if akID != "" && token == "" { ddnsPreviewErr(w, "dnspod 缺少凭据：access_key_id 需与 access_key_secret 或 token 配对"); return }
-	if token == "" { ddnsPreviewErr(w, "dnspod 缺少凭据：请提供 access_key_id+access_key_secret（腾讯云 TC3 签名）或 token（经典 login_token）"); return }
+	if akID != "" && token == "" {
+		ddnsPreviewErr(w, "dnspod 缺少凭据：access_key_id 需与 access_key_secret 或 token 配对")
+		return
+	}
+	if token == "" {
+		ddnsPreviewErr(w, "dnspod 缺少凭据：请提供 access_key_id+access_key_secret（腾讯云 TC3 签名）或 token（经典 login_token）")
+		return
+	}
 	s.ddnsDNSPodLegacyPreview(w, body, akID, token, domain, rr, recordTypeU, value, ttlStr)
 }
 func hmacSHA256(key []byte, data string) []byte {

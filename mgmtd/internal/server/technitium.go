@@ -98,7 +98,7 @@ func validateTechnitiumBaseURL(raw string) error {
 func (s *Server) handleGetTechnitium(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	resp := map[string]interface{}{
@@ -141,7 +141,7 @@ func (s *Server) handleSetTechnitium(w http.ResponseWriter, r *http.Request) {
 	}
 	prev, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if prev.SystemDNSEnabled && !req.Enabled {
@@ -167,7 +167,7 @@ func (s *Server) handleSetTechnitium(w http.ResponseWriter, r *http.Request) {
 		cfg.Password = prev.Password
 	}
 	if err := s.saveTechnitium(cfg); err != nil {
-		writeJSON(w, 500, errBody(10242, "save failed", err.Error()))
+		writeJSON(w, 500, errBody(10242, "save failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 保存后立即探测一次，回报 applied/可达性，避免"存了但连不上"无感知。
@@ -191,7 +191,7 @@ func (s *Server) handleSetTechnitium(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTechnitiumRefresh(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if !cfg.Enabled || cfg.BaseURL == "" {
@@ -212,7 +212,7 @@ func (s *Server) handleTechnitiumRefresh(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleTechnitiumZones(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if !cfg.Enabled || cfg.BaseURL == "" {
@@ -222,7 +222,7 @@ func (s *Server) handleTechnitiumZones(w http.ResponseWriter, r *http.Request) {
 	client := technitium.NewClient(cfg)
 	zones, err := client.Zones()
 	if err != nil {
-		writeJSON(w, 502, errBody(10245, "zones/list failed", err.Error()))
+		writeJSON(w, 502, errBody(10245, "zones/list failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"zones": zones, "count": len(zones)})
@@ -232,7 +232,7 @@ func (s *Server) handleTechnitiumZones(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTechnitiumQueryLogs(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if !cfg.Enabled || cfg.BaseURL == "" {
@@ -265,11 +265,11 @@ func (s *Server) handleTechnitiumQueryLogs(w http.ResponseWriter, r *http.Reques
 					"entries": []interface{}{},
 				},
 				"available": false,
-				"detail":    err.Error(),
+				"detail":    sanitizeErrDetail(err),
 			})
 			return
 		}
-		writeJSON(w, 502, errBody(10247, "logs/query failed", err.Error()))
+		writeJSON(w, 502, errBody(10247, "logs/query failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"response": json.RawMessage(logs)})
@@ -279,7 +279,7 @@ func (s *Server) handleTechnitiumQueryLogs(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleTechnitiumSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if !cfg.Enabled {
@@ -289,7 +289,7 @@ func (s *Server) handleTechnitiumSettings(w http.ResponseWriter, r *http.Request
 	client := technitium.NewClient(cfg)
 	st, err := client.GetSettings()
 	if err != nil {
-		writeJSON(w, 502, errBody(10249, "settings/get failed", err.Error()))
+		writeJSON(w, 502, errBody(10249, "settings/get failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"settings": st})
@@ -300,7 +300,7 @@ func (s *Server) handleTechnitiumSettings(w http.ResponseWriter, r *http.Request
 func (s *Server) handleSetTechnitiumSettings(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if !cfg.Enabled {
@@ -331,16 +331,16 @@ func (s *Server) handleSetTechnitiumSettings(w http.ResponseWriter, r *http.Requ
 	if cfg.SystemDNSEnabled && req.SetForwarders {
 		localIPs, err := technitium.LocalIPs()
 		if err != nil {
-			writeJSON(w, 500, errBody(10259, "local ip detection failed", err.Error()))
+			writeJSON(w, 500, errBody(10259, "local ip detection failed", sanitizeErrDetail(err)))
 			return
 		}
 		if err := technitium.ValidateNoLocalForwarders(req.Settings.Forwarders, localIPs); err != nil {
-			writeJSON(w, 422, errBody(10259, "local forwarder blocked", err.Error()))
+			writeJSON(w, 422, errBody(10259, "local forwarder blocked", sanitizeErrDetail(err)))
 			return
 		}
 	}
 	if err := client.UpdateSettings(req.Settings, req.SetForwarders, req.SetBlocking); err != nil {
-		writeJSON(w, 502, errBody(10253, "settings/set failed", err.Error()))
+		writeJSON(w, 502, errBody(10253, "settings/set failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 回读确认真正生效
@@ -350,7 +350,7 @@ func (s *Server) handleSetTechnitiumSettings(w http.ResponseWriter, r *http.Requ
 		resp["settings"] = got
 	} else {
 		log.Printf("technitium: 设置写入后回读失败: %v", gerr)
-		resp["verify_error"] = gerr.Error()
+		resp["verify_error"] = sanitizeErrDetail(gerr)
 	}
 	writeJSON(w, 200, resp)
 }
@@ -404,12 +404,12 @@ func (s *Server) technitiumSystemDNSPreflight(cfg technitium.Config) func(contex
 func (s *Server) handleGetTechnitiumSystemDNS(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	st, err := s.technitiumSystemDNSManager().Status()
 	if err != nil {
-		st.Message = err.Error()
+		st.Message = sanitizeErrDetail(err)
 	}
 	st.Drift = cfg.SystemDNSEnabled != st.Active
 	writeJSON(w, 200, map[string]interface{}{
@@ -436,7 +436,7 @@ func (s *Server) handleSetTechnitiumSystemDNS(w http.ResponseWriter, r *http.Req
 
 	cfg, err := s.loadTechnitiumE()
 	if err != nil {
-		writeJSON(w, 500, errBody(10260, "config load failed", err.Error()))
+		writeJSON(w, 500, errBody(10260, "config load failed", sanitizeErrDetail(err)))
 		return
 	}
 	mgr := s.technitiumSystemDNSManager()
@@ -448,10 +448,10 @@ func (s *Server) handleSetTechnitiumSystemDNS(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		var pe *technitium.PreflightError
 		if errors.As(err, &pe) {
-			writeJSON(w, 422, errBody(10255, "system dns preflight failed", err.Error()))
+			writeJSON(w, 422, errBody(10255, "system dns preflight failed", sanitizeErrDetail(err)))
 			return
 		}
-		writeJSON(w, 502, errBody(10255, "system dns apply failed", err.Error()))
+		writeJSON(w, 502, errBody(10255, "system dns apply failed", sanitizeErrDetail(err)))
 		return
 	}
 
@@ -470,10 +470,10 @@ func (s *Server) handleSetTechnitiumSystemDNS(w http.ResponseWriter, r *http.Req
 			_, rbErr = mgr.SetEnabled(rbCtx, true, rbPreflight)
 		}
 		if rbErr != nil {
-			writeJSON(w, 500, errBody(10256, "save failed and rollback failed", err.Error()+"；"+rbErr.Error()))
+			writeJSON(w, 500, errBody(10256, "save failed and rollback failed", sanitizeErrDetail(err)+"；"+sanitizeErrDetail(rbErr)))
 			return
 		}
-		writeJSON(w, 500, errBody(10256, "save failed; system dns rolled back", err.Error()))
+		writeJSON(w, 500, errBody(10256, "save failed; system dns rolled back", sanitizeErrDetail(err)))
 		return
 	}
 

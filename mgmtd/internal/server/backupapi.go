@@ -262,7 +262,7 @@ func registerBackupRoutes(mux *http.ServeMux) {
 		}
 		switch r.Method {
 		case http.MethodPost:
-			backupRoutesServer.handleExportBackup(w, r)
+			backupRoutesServer.auditWrap("backup.export", backupRoutesServer.handleExportBackup)(w, r)
 		case http.MethodGet:
 			writeJSON(w, http.StatusMethodNotAllowed, errBody(errBackupMethod, "method not allowed", "GET 导出会把 passphrase 放进 query，不安全；请改用 POST"))
 		default:

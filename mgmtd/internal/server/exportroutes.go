@@ -79,7 +79,7 @@ func (s *Server) handleAliDNSPreview(w http.ResponseWriter, r *http.Request) {
 		Domain          string `json:"domain"`
 		RR              string `json:"rr"`
 		RecordType      string `json:"record_type"`
-		Value           string          `json:"value"`
+		Value           string `json:"value"`
 		// TTL 用 json.RawMessage 接：阿里云要求字符串，但客户端传数字 600 是最自然的写法，
 		// 用 string 收会直接 422 "cannot unmarshal number into ... string"。
 		// 两种都收下再归一成字符串，缺省 600。
@@ -118,6 +118,7 @@ func (s *Server) handleAliDNSPreview(w http.ResponseWriter, r *http.Request) {
 	url := ddns.BuildAliDNSUpdateURL(params)
 	writeJSON(w, 200, map[string]interface{}{"params": params, "url": url})
 }
+
 // ---------- exitpool export ----------
 
 func (s *Server) handleExportExitPool(w http.ResponseWriter, r *http.Request) {

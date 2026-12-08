@@ -365,7 +365,7 @@ func (s *Server) routes() {
 		}
 		writeJSON(w, 200, map[string]string{"status": "ok", "version": v})
 	})
-	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
 	// p126: 文档收口终审——已清零表覆盖 p99-p124、逐项表无过期 ❌、CHANGELOG 记到 p124。
 	s.mux.HandleFunc("GET /api/v1/docs/consistency", s.auth(s.handleGetDocsConsistency))
 	s.mux.HandleFunc("GET /api/v1/system/info", s.auth(s.handleSystemInfo))
@@ -484,7 +484,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/bridge/{name}", s.auth(s.auditWrap("bridge.delete", s.handleDeleteBridge)))
 	s.mux.HandleFunc("GET /api/v1/radius/config", s.auth(s.handleGetRadiusConfig))
 	s.mux.HandleFunc("POST /api/v1/radius/config", s.auth(s.auditWrap("radius.config.set", s.handleSetRadiusConfig)))
-	s.mux.HandleFunc("POST /api/v1/radius/test", s.auth(s.handleRadiusTest))
+s.mux.HandleFunc("POST /api/v1/radius/test", s.auth(s.auditWrap("radius.test", s.handleRadiusTest)))
 	s.mux.HandleFunc("POST /api/v1/vpn/wireguard/keypair", s.auth(s.auditWrap("vpn.wireguard.keypair", s.handleWireGuardKeypair)))
 	s.mux.HandleFunc("POST /api/v1/vpn/wireguard/config", s.auth(s.auditWrap("vpn.wireguard.config", s.handleWireGuardConfig)))
 	// PPTP / L2TP / OpenVPN 服务端：路径与字段对齐 iKuai，便于迁移与对照
@@ -499,7 +499,7 @@ func (s *Server) routes() {
 	// EasyTier 去中心化组网（配置 / 启停 / 运行态 / 对等节点 / 配置预览）
 	s.mux.HandleFunc("GET /api/v1/vpn/easytier/config", s.auth(s.handleGetEasyTierConfig))
 	s.mux.HandleFunc("POST /api/v1/vpn/easytier/config", s.auth(s.auditWrap("vpn.easytier.save", s.handleSetEasyTierConfig)))
-	s.mux.HandleFunc("POST /api/v1/vpn/easytier/preview", s.auth(s.handleEasyTierPreview))
+s.mux.HandleFunc("POST /api/v1/vpn/easytier/preview", s.auth(s.auditWrap("vpn.easytier.preview", s.handleEasyTierPreview)))
 	s.mux.HandleFunc("GET /api/v1/vpn/easytier/status", s.auth(s.handleEasyTierStatus))
 	s.mux.HandleFunc("POST /api/v1/vpn/easytier/stop", s.auth(s.auditWrap("vpn.easytier.stop", s.handleEasyTierStop)))
 	// ExitPool（多出口 IP 池：消费 vgpool 的 IPv4+IPv6 出口，展示/管理/策略引用）
@@ -522,7 +522,7 @@ func (s *Server) routes() {
 	// Tailscale（接系统 tailscaled，只通过 unix socket 下发命令）
 	s.mux.HandleFunc("GET /api/v1/vpn/tailscale/config", s.auth(s.handleGetTailscale))
 	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/config", s.auth(s.auditWrap("vpn.tailscale.save", s.handleSetTailscale)))
-	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/preview", s.auth(s.handleTailscalePreview))
+s.mux.HandleFunc("POST /api/v1/vpn/tailscale/preview", s.auth(s.auditWrap("vpn.tailscale.preview", s.handleTailscalePreview)))
 	s.mux.HandleFunc("GET /api/v1/vpn/tailscale/status", s.auth(s.handleTailscaleStatus))
 	s.mux.HandleFunc("POST /api/v1/vpn/tailscale/down", s.auth(s.auditWrap("vpn.tailscale.down", s.handleTailscaleDown)))
 	// 对象管理（IP/MAC/终端分组）、多线路 DNS、域名分流、行为记录
@@ -534,7 +534,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/policy/domain-rules", s.auth(s.handleGetDomainRules))
 	s.mux.HandleFunc("POST /api/v1/policy/domain-rules", s.auth(s.auditWrap("policy.domain.save", s.handleSetDomainRules)))
 	s.mux.HandleFunc("GET /api/v1/behavior/records", s.auth(s.handleBehaviorRecords))
-	s.mux.HandleFunc("POST /api/v1/behavior/records", s.auth(s.handlePostBehaviorRecord))
+s.mux.HandleFunc("POST /api/v1/behavior/records", s.auth(s.auditWrap("behavior.records", s.handlePostBehaviorRecord)))
 	s.mux.HandleFunc("GET /api/v1/behavior/stats", s.auth(s.handleBehaviorStats))
 	s.mux.HandleFunc("GET /api/v1/behavior/exempt", s.auth(s.handleGetBehaviorExempt))
 	s.mux.HandleFunc("POST /api/v1/behavior/exempt", s.auth(s.auditWrap("behavior.exempt.save", s.handleSetBehaviorExempt)))
@@ -659,8 +659,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tools/capture/{id}/download", s.auth(s.handleCaptureDownload))
 	s.mux.HandleFunc("POST /api/v1/tools/capture/{id}/stop", s.auth(s.auditWrap("tools.capture.stop", s.handleCaptureStop)))
 	// P14: 短信验证码网关（P113-sms-gateway）
-	s.mux.HandleFunc("POST /api/v1/auth/sms/send", s.auth(s.handleSMSSend))
-	s.mux.HandleFunc("POST /api/v1/auth/sms/verify", s.auth(s.handleSMSVerify))
+s.mux.HandleFunc("POST /api/v1/auth/sms/send", s.auth(s.auditWrap("auth.sms.send", s.handleSMSSend)))
+s.mux.HandleFunc("POST /api/v1/auth/sms/verify", s.auth(s.auditWrap("auth.sms.verify", s.handleSMSVerify)))
 	s.mux.HandleFunc("GET /api/v1/auth/sms/config", s.auth(s.handleGetSMSConfig))
 	s.mux.HandleFunc("POST /api/v1/auth/sms/config", s.auth(s.auditWrap("sms.config.set", s.handleSetSMSConfig)))
 	s.mux.HandleFunc("GET /api/v1/auth/wechat/config", s.auth(s.handleGetWechatConfig))
@@ -714,9 +714,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/policy/timeschedule", s.auth(s.handleGetTimeSchedule))
 	s.mux.HandleFunc("POST /api/v1/policy/timeschedule", s.auth(s.auditWrap("policy.timeschedule.set", s.handleSetTimeSchedule)))
 	s.mux.HandleFunc("DELETE /api/v1/policy/timeschedule/{id}", s.auth(s.auditWrap("timeschedule.delete", s.handleDeleteTimeSchedule)))
-	s.mux.HandleFunc("POST /api/v1/diagnostics/ping", s.auth(s.handlePing))
-	s.mux.HandleFunc("POST /api/v1/diagnostics/traceroute", s.auth(s.handleTraceroute))
-	s.mux.HandleFunc("POST /api/v1/diagnostics/portprobe", s.auth(s.handlePortProbe))
+s.mux.HandleFunc("POST /api/v1/diagnostics/ping", s.auth(s.auditWrap("diagnostics.ping", s.handlePing)))
+s.mux.HandleFunc("POST /api/v1/diagnostics/traceroute", s.auth(s.auditWrap("diagnostics.traceroute", s.handleTraceroute)))
+s.mux.HandleFunc("POST /api/v1/diagnostics/portprobe", s.auth(s.auditWrap("diagnostics.portprobe", s.handlePortProbe)))
 	// ---- P16: WireGuard 客户端 / DDNS ----
 	s.mux.HandleFunc("GET /api/v1/vpn/client", s.auth(s.handleGetVPNClient))
 	s.mux.HandleFunc("POST /api/v1/vpn/client", s.auth(s.auditWrap("vpn.client.set", s.handleSetVPNClient)))
@@ -736,9 +736,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/voucher", s.auth(s.auditWrap("voucher.delete", s.handleDeleteVoucher)))
 	// ---- P18: 链路检测 ----
 	s.mux.HandleFunc("GET /api/v1/linkcheck/targets", s.auth(s.handleListLinkCheck))
-	s.mux.HandleFunc("POST /api/v1/linkcheck/targets", s.auth(s.handleSetLinkCheck))
+s.mux.HandleFunc("POST /api/v1/linkcheck/targets", s.auth(s.auditWrap("linkcheck.targets", s.handleSetLinkCheck)))
 	s.mux.HandleFunc("DELETE /api/v1/linkcheck/targets/{id}", s.auth(s.auditWrap("linkcheck.targets.delete", s.handleDeleteLinkCheckTarget)))
-	s.mux.HandleFunc("POST /api/v1/linkcheck/probe", s.auth(s.handleProbeLink))
+s.mux.HandleFunc("POST /api/v1/linkcheck/probe", s.auth(s.auditWrap("linkcheck.probe", s.handleProbeLink)))
 	s.mux.HandleFunc("GET /api/v1/linkcheck/status", s.auth(s.handleLinkCheckStatus))
 	// ---- P21: 防火墙日志分析 ----
 	s.mux.HandleFunc("GET /api/v1/firewall/log/analysis", s.auth(s.handleFwLogAnalysis))
@@ -772,14 +772,14 @@ func (s *Server) routes() {
 
 	// P11：固件升级、诊断报告、邮件/Trap 通知、策略路由
 	s.mux.HandleFunc("GET /api/v1/firmware/inspect", s.auth(s.handleFirmwareInspect))
-	s.mux.HandleFunc("POST /api/v1/firmware/plan", s.auth(s.handleFirmwarePlan))
+s.mux.HandleFunc("POST /api/v1/firmware/plan", s.auth(s.auditWrap("firmware.plan", s.handleFirmwarePlan)))
 	s.mux.HandleFunc("POST /api/v1/firmware/apply", s.auth(s.auditWrap("firmware.apply", s.handleFirmwareApply)))
 	s.mux.HandleFunc("POST /api/v1/firmware/confirm", s.auth(s.auditWrap("firmware.confirm", s.handleFirmwareConfirm)))
 	s.mux.HandleFunc("GET /api/v1/diagnostics/report", s.auth(s.handleDiagReportJSON))
 	s.mux.HandleFunc("GET /api/v1/diagnostics/report/text", s.auth(s.handleDiagReportText))
 	s.mux.HandleFunc("GET /api/v1/notify/smtp", s.auth(s.handleGetSMTP))
 	s.mux.HandleFunc("POST /api/v1/notify/smtp", s.auth(s.auditWrap("notify.smtp.set", s.handleSetSMTP)))
-	s.mux.HandleFunc("POST /api/v1/notify/smtp/preview", s.auth(s.handleSMTPPreview))
+s.mux.HandleFunc("POST /api/v1/notify/smtp/preview", s.auth(s.auditWrap("notify.smtp.preview", s.handleSMTPPreview)))
 	s.mux.HandleFunc("GET /api/v1/notify/trap", s.auth(s.handleGetTrap))
 	s.mux.HandleFunc("POST /api/v1/notify/trap", s.auth(s.auditWrap("notify.trap.set", s.handleSetTrap)))
 	// 分流策略页的路由已并入 registerPolicyRoutes（policy_routes_ext.go）。
@@ -791,7 +791,7 @@ func (s *Server) routes() {
 	// P10：告警规则、日志轮转/syslog、账单、配置导出/差异/恢复
 	s.mux.HandleFunc("GET /api/v1/alerts/rules", s.auth(s.handleGetAlertRules))
 	s.mux.HandleFunc("POST /api/v1/alerts/rules", s.auth(s.auditWrap("alerts.rules.set", s.handleSetAlertRules)))
-	s.mux.HandleFunc("POST /api/v1/alerts/test", s.auth(s.handleTestAlerts))
+s.mux.HandleFunc("POST /api/v1/alerts/test", s.auth(s.auditWrap("alerts.test", s.handleTestAlerts)))
 	s.mux.HandleFunc("GET /api/v1/logs/rotate", s.auth(s.handleGetRotate))
 	s.mux.HandleFunc("POST /api/v1/logs/rotate", s.auth(s.auditWrap("logs.rotate.set", s.handleSetRotate)))
 	s.mux.HandleFunc("GET /api/v1/logs/syslog", s.auth(s.handleGetSyslog))
@@ -800,7 +800,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/billing/bills", s.auth(s.handleGetBills))
 	s.mux.HandleFunc("POST /api/v1/billing/bills/generate", s.auth(s.auditWrap("billing.bills.generate", s.handleGenerateBills)))
 	s.mux.HandleFunc("GET /api/v1/config/export", s.auth(s.handleExportConfig))
-	s.mux.HandleFunc("POST /api/v1/config/preview", s.auth(s.handlePreviewRestore))
+s.mux.HandleFunc("POST /api/v1/config/preview", s.auth(s.auditWrap("config.preview", s.handlePreviewRestore)))
 	s.mux.HandleFunc("POST /api/v1/config/restore", s.auth(s.auditWrap("config.restore", s.handleRestoreConfig)))
 
 	// P9：IPv6 ND/PD、端口镜像、PPPoE 多拨、流量计费
@@ -817,7 +817,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/wan/access", s.auth(s.handleGetWANAccess))
 	s.mux.HandleFunc("GET /api/v1/wan/access/list", s.auth(s.handleListWANAccess))
 	s.mux.HandleFunc("GET /api/v1/wan/access/log", s.auth(s.handleWANAccessLog))
-	s.mux.HandleFunc("POST /api/v1/wan/access/preview", s.auth(s.handlePreviewWANAccess))
+s.mux.HandleFunc("POST /api/v1/wan/access/preview", s.auth(s.auditWrap("wan.access.preview", s.handlePreviewWANAccess)))
 	s.mux.HandleFunc("POST /api/v1/wan/access", s.auth(s.auditWrap("wan.access.set", s.handleSetWANAccess)))
 	s.mux.HandleFunc("POST /api/v1/wan/dial", s.auth(s.auditWrap("wan.dial", s.handleWANDial)))
 
@@ -834,7 +834,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/htb/smart-apply", s.auth(s.auditWrap("htb.smart-apply", s.handleHTBSmartApply)))
 	s.mux.HandleFunc("GET /api/v1/htb/class-stats", s.auth(s.handleGetHTBClassStats))
 	s.mux.HandleFunc("POST /api/v1/htb/class-stats/diff", s.auth(s.auditWrap("htb.class_stats.diff", s.handleDiffHTBClassStats)))
-	s.mux.HandleFunc("POST /api/v1/qos/live-rates", s.auth(qos.HandleLiveRates))
+s.mux.HandleFunc("POST /api/v1/qos/live-rates", s.auth(s.auditWrap("qos.live-rates", qos.HandleLiveRates)))
 	s.mux.HandleFunc("GET /api/v1/firewall/port-groups", s.auth(s.handleGetPortGroups))
 	s.mux.HandleFunc("POST /api/v1/firewall/port-groups", s.auth(s.auditWrap("firewall.port_groups.set", s.handleSetPortGroups)))
 	s.mux.HandleFunc("POST /api/v1/firewall/expand", s.auth(s.auditWrap("firewall.expand", s.handleFirewallExpand)))
@@ -847,8 +847,8 @@ func (s *Server) routes() {
 	// 也不能先注册 POST /api/v1/htb 再无方法版同路径（ServeMux 判重复）。
 	s.mux.HandleFunc("POST /api/v1/htb", s.auth(s.auditWrap("htb.apply", s.handleHTBAlias)))
 	s.mux.HandleFunc("GET /api/v1/htb", s.auth(s.handleHTBAliasMethod))
-	s.mux.HandleFunc("PUT /api/v1/htb", s.auth(s.handleHTBAliasMethod))
-	s.mux.HandleFunc("DELETE /api/v1/htb", s.auth(s.handleHTBAliasMethod))
+s.mux.HandleFunc("PUT /api/v1/htb", s.auth(s.auditWrap("htb.update", s.handleHTBAliasMethod)))
+s.mux.HandleFunc("DELETE /api/v1/htb", s.auth(s.auditWrap("htb.delete", s.handleHTBAliasMethod)))
 	s.mux.HandleFunc("GET /api/v1/htb/limit-rules", s.auth(s.handleHTBLimitRules))
 	s.mux.HandleFunc("GET /api/v1/htb/show", s.auth(s.handleHTBShow))
 	s.mux.HandleFunc("GET /api/v1/htb/report", s.auth(s.handleHTBReport))
@@ -938,7 +938,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/users/{username}/password", s.auth(s.auditWrap("user.password", s.handleSetUserPassword)))
 	// 自助改密：任何已登录用户改自己的密码（身份取自 token，需验证旧密码）。
 	// 审计在 handler 内按结果精确记录，这里不再套 auditWrap 以免重复。
-	s.mux.HandleFunc("POST /api/v1/auth/password", s.auth(s.handleChangeOwnPassword))
+s.mux.HandleFunc("POST /api/v1/auth/password", s.auth(s.auditWrap("auth.password", s.handleChangeOwnPassword)))
 	s.mux.HandleFunc("PUT /api/v1/users/{username}", s.auth(s.auditWrap("user.update", s.handleUpdateUser)))
 	// P7-1 IPS 入侵防御（仅本区块）
 	s.mux.HandleFunc("GET /api/v1/ips/rules", s.auth(s.handleGetIPSRules))
@@ -2738,13 +2738,13 @@ func (s *Server) handleWANStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetClientLimits(w http.ResponseWriter, r *http.Request) {
 	limits := s.clientLimitsFromStore()
 	expanded, expandErr := qos.ExpandLimits(limits, s.loadGroups())
-var resolvedWarnings []string
-if expandErr == nil {
-	expanded, resolvedWarnings = expandClientLimitPatterns(expanded, s.resolveAddrs)
-}
-if resolvedWarnings == nil {
-	resolvedWarnings = []string{}
-}
+	var resolvedWarnings []string
+	if expandErr == nil {
+		expanded, resolvedWarnings = expandClientLimitPatterns(expanded, s.resolveAddrs)
+	}
+	if resolvedWarnings == nil {
+		resolvedWarnings = []string{}
+	}
 	nft := ""
 	expandDetail := ""
 	if expandErr != nil {
@@ -2756,9 +2756,9 @@ if resolvedWarnings == nil {
 	}
 	tc, _ := qos.RenderClientTcCommands(expanded, "")
 	writeJSON(w, 200, map[string]interface{}{
-		"limits":       limits,
-		"nft":          nft,
-		"tc":           tc,
+		"limits":            limits,
+		"nft":               nft,
+		"tc":                tc,
 		"expand_error":      expandDetail,
 		"resolved_warnings": resolvedWarnings,
 	})

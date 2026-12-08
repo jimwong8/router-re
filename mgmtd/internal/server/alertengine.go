@@ -69,8 +69,8 @@ type metricReading struct {
 func collectEngineMetrics() map[string]metricReading {
 	out := map[string]metricReading{}
 	if smp, err := stats.Collect(); err != nil {
-		out["cpu"] = metricReading{OK: false, Reason: "cpu 指标采集失败: " + err.Error()}
-		out["mem"] = metricReading{OK: false, Reason: "mem 指标采集失败: " + err.Error()}
+		out["cpu"] = metricReading{OK: false, Reason: "cpu 指标采集失败: " + sanitizeErrText(err.Error())}
+		out["mem"] = metricReading{OK: false, Reason: "mem 指标采集失败: " + sanitizeErrText(err.Error())}
 	} else {
 		out["cpu"] = metricReading{Value: smp.CPUPercent, OK: true}
 		if smp.MemTotalMB > 0 {
@@ -89,7 +89,7 @@ func collectEngineMetrics() map[string]metricReading {
 func readDiskPercent(path string) metricReading {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
-		return metricReading{OK: false, Reason: "disk 指标采集失败: " + err.Error()}
+		return metricReading{OK: false, Reason: "disk 指标采集失败: " + sanitizeErrText(err.Error())}
 	}
 	total := st.Blocks * uint64(st.Bsize)
 	avail := st.Bavail * uint64(st.Bsize)
@@ -102,7 +102,7 @@ func readDiskPercent(path string) metricReading {
 func readIfDownCount() metricReading {
 	ents, err := os.ReadDir("/sys/class/net")
 	if err != nil {
-		return metricReading{OK: false, Reason: "if_down 指标采集失败: " + err.Error()}
+		return metricReading{OK: false, Reason: "if_down 指标采集失败: " + sanitizeErrText(err.Error())}
 	}
 	down := 0
 	for _, e := range ents {
@@ -123,11 +123,11 @@ func readIfDownCount() metricReading {
 
 // alertEngineState 是引擎进程内状态：持续时间计时、冷却计时、最近一轮结果。
 type alertEngineState struct {
-	mu         sync.Mutex
-	started    bool
-	pending    map[string]int64 // ruleID -> 首次持续命中时间（unix 秒）
-	lastFired  map[string]int64 // ruleID -> 上次 firing 时间（unix 秒）
-	lastEvalAt int64
+	mu          sync.Mutex
+	started     bool
+	pending     map[string]int64 // ruleID -> 首次持续命中时间（unix 秒）
+	lastFired   map[string]int64 // ruleID -> 上次 firing 时间（unix 秒）
+	lastEvalAt  int64
 	lastSkipped []skippedEntry
 }
 

@@ -8,7 +8,7 @@ import (
 )
 
 // expandClientLimitPatterns 把 ClientLimit 中 Selector 的值部分若是模式表达式
-//（IsPatternExpr：含 '*' 或 '@' 前缀），用 resolve 展开成多条具体地址限速。
+// （IsPatternExpr：含 '*' 或 '@' 前缀），用 resolve 展开成多条具体地址限速。
 //
 // - 每条展开结果一个具体地址/CIDR，kind 按结果地址族定为 "ip" / "ip6"。
 // - 解析为空时该条被剔除，并追加 warning。

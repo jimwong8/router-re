@@ -84,7 +84,7 @@ func (s *Server) handleSetDHCPOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxDHCPOptionsBody+1))
 	if err != nil {
-		writeJSON(w, 422, errBody(12061, "read body failed", err.Error()))
+		writeJSON(w, 422, errBody(12061, "read body failed", sanitizeErrDetail(err)))
 		return
 	}
 	if len(body) > maxDHCPOptionsBody {
@@ -94,7 +94,7 @@ func (s *Server) handleSetDHCPOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	var req dhcpOptionsReq
 	if err := json.Unmarshal(body, &req); err != nil {
-		writeJSON(w, 422, errBody(12062, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(12062, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	if req.Options == nil {
@@ -116,12 +116,12 @@ func (s *Server) handleSetDHCPOptions(w http.ResponseWriter, r *http.Request) {
 	// 再跑整份 ValidateConfig 兜住 Interface/地址池等历史问题。
 	if verr := opts.Validate(); verr != nil {
 		s.logAudit(r, "dhcp.options.set", cur.Interface, "fail", "validate: "+verr.Error())
-		writeJSON(w, 422, errBody(12042, "dhcp option invalid", verr.Error()))
+		writeJSON(w, 422, errBody(12042, "dhcp option invalid", sanitizeErrDetail(verr)))
 		return
 	}
 	if verr := dhcp.ValidateConfig(next); verr != nil {
 		s.logAudit(r, "dhcp.options.set", cur.Interface, "fail", "validate: "+verr.Error())
-		writeJSON(w, 422, errBody(12042, "dhcp option invalid", verr.Error()))
+		writeJSON(w, 422, errBody(12042, "dhcp option invalid", sanitizeErrDetail(verr)))
 		return
 	}
 
@@ -136,7 +136,7 @@ func (s *Server) handleSetDHCPOptions(w http.ResponseWriter, r *http.Request) {
 
 	b, merr := json.Marshal(next)
 	if merr != nil {
-		writeJSON(w, 500, errBody(12044, "persist failed", merr.Error()))
+		writeJSON(w, 500, errBody(12044, "persist failed", sanitizeErrDetail(merr)))
 		return
 	}
 	if serr := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); serr != nil {
@@ -146,7 +146,7 @@ func (s *Server) handleSetDHCPOptions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]interface{}{
 			"code":    "12044",
 			"message": "已下发到 dnsmasq，但持久化失败（重启后会回退）",
-			"detail":  serr.Error(),
+			"detail":  sanitizeErrDetail(serr),
 			"applied": false,
 		})
 		return

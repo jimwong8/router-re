@@ -10,12 +10,12 @@ import (
 )
 
 const (
-	errIPv6ACLBody    = 13200
-	errIPv6ACLConfig  = 13201
-	errIPv6ACLStore   = 13202
-	errIPv6NDPBody    = 13203
-	errIPv6NDPConfig  = 13204
-	errIPv6NDPStore   = 13205
+	errIPv6ACLBody     = 13200
+	errIPv6ACLConfig   = 13201
+	errIPv6ACLStore    = 13202
+	errIPv6NDPBody     = 13203
+	errIPv6NDPConfig   = 13204
+	errIPv6NDPStore    = 13205
 	errIPv6TrafficRead = 13206
 )
 

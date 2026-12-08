@@ -18,8 +18,8 @@ import (
 
 func (s *Server) registerAlertRulesRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/alerting/rules", s.auth(s.handleAlertRulesList))
-	mux.HandleFunc("POST /api/v1/alerting/rules", s.auth(s.handleAlertRulesUpsert))
-	mux.HandleFunc("DELETE /api/v1/alerting/rules", s.auth(s.handleAlertRulesDelete))
+	mux.HandleFunc("POST /api/v1/alerting/rules", s.auth(s.auditWrap("alerting.rules.upsert", s.handleAlertRulesUpsert)))
+	mux.HandleFunc("DELETE /api/v1/alerting/rules", s.auth(s.auditWrap("alerting.rules.delete", s.handleAlertRulesDelete)))
 }
 
 type alertRule struct {
@@ -118,7 +118,7 @@ func (s *Server) handleAlertRulesList(w http.ResponseWriter, r *http.Request) {
 	rules, err := s.loadAlertRules()
 	alertRulesMu.Unlock()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody(13912, "load failed", err.Error()))
+		writeJSON(w, http.StatusInternalServerError, errBody(13912, "load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if rules == nil {
@@ -145,7 +145,7 @@ func (s *Server) handleAlertRulesUpsert(w http.ResponseWriter, r *http.Request) 
 	defer alertRulesMu.Unlock()
 	rules, err := s.loadAlertRules()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody(13912, "load failed", err.Error()))
+		writeJSON(w, http.StatusInternalServerError, errBody(13912, "load failed", sanitizeErrDetail(err)))
 		return
 	}
 	if body.ID == "" {
@@ -163,7 +163,7 @@ func (s *Server) handleAlertRulesUpsert(w http.ResponseWriter, r *http.Request) 
 		rules = append(rules, body)
 	}
 	if err := s.saveAlertRules(rules); err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody(13912, "save failed", err.Error()))
+		writeJSON(w, http.StatusInternalServerError, errBody(13912, "save failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"rule": body, "rules": rules})
@@ -180,7 +180,7 @@ func (s *Server) handleAlertRulesDelete(w http.ResponseWriter, r *http.Request) 
 	defer alertRulesMu.Unlock()
 	rules, err := s.loadAlertRules()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody(13912, "load failed", err.Error()))
+		writeJSON(w, http.StatusInternalServerError, errBody(13912, "load failed", sanitizeErrDetail(err)))
 		return
 	}
 	idx := -1
@@ -196,7 +196,7 @@ func (s *Server) handleAlertRulesDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	rules = append(rules[:idx], rules[idx+1:]...)
 	if err := s.saveAlertRules(rules); err != nil {
-		writeJSON(w, http.StatusInternalServerError, errBody(13912, "save failed", err.Error()))
+		writeJSON(w, http.StatusInternalServerError, errBody(13912, "save failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"deleted": id, "rules": rules})

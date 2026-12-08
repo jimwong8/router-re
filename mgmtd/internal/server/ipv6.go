@@ -11,7 +11,7 @@ import (
 func (s *Server) handleGetIPv6Addresses(w http.ResponseWriter, r *http.Request) {
 	addrs, err := ipv6.ListAddr(execx.DefaultRunner{})
 	if err != nil {
-		writeJSON(w, 500, errBody(10130, "ipv6 addr list failed", err.Error()))
+		writeJSON(w, 500, errBody(10130, "ipv6 addr list failed", sanitizeErrDetail(err)))
 		return
 	}
 	if addrs == nil {
@@ -25,7 +25,7 @@ func (s *Server) handleSetIPv6Addresses(w http.ResponseWriter, r *http.Request) 
 		Addresses []ipv6.Address `json:"addresses"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(10131, "invalid body", err.Error()))
+		writeJSON(w, 400, errBody(10131, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	if len(req.Addresses) == 0 {
@@ -34,11 +34,11 @@ func (s *Server) handleSetIPv6Addresses(w http.ResponseWriter, r *http.Request) 
 	}
 	for _, a := range req.Addresses {
 		if err := ipv6.ValidateAddr(a); err != nil {
-			writeJSON(w, 422, errBody(10133, "validation failed", err.Error()))
+			writeJSON(w, 422, errBody(10133, "validation failed", sanitizeErrDetail(err)))
 			return
 		}
 		if err := ipv6.ApplyAddr(execx.DefaultRunner{}, a); err != nil {
-			writeJSON(w, 500, errBody(10134, "ipv6 addr apply failed", err.Error()))
+			writeJSON(w, 500, errBody(10134, "ipv6 addr apply failed", sanitizeErrDetail(err)))
 			return
 		}
 	}
@@ -53,15 +53,15 @@ func (s *Server) handleSetIPv6Addresses(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDeleteIPv6Address(w http.ResponseWriter, r *http.Request) {
 	var a ipv6.Address
 	if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
-		writeJSON(w, 400, errBody(10131, "invalid body", err.Error()))
+		writeJSON(w, 400, errBody(10131, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	if err := ipv6.ValidateAddr(a); err != nil {
-		writeJSON(w, 422, errBody(10133, "validation failed", err.Error()))
+		writeJSON(w, 422, errBody(10133, "validation failed", sanitizeErrDetail(err)))
 		return
 	}
 	if err := ipv6.DeleteAddr(execx.DefaultRunner{}, a); err != nil {
-		writeJSON(w, 500, errBody(10135, "ipv6 addr delete failed", err.Error()))
+		writeJSON(w, 500, errBody(10135, "ipv6 addr delete failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"deleted": true, "addr": a.Addr, "iface": a.Iface})
@@ -78,11 +78,11 @@ func (s *Server) handleGetIPv6RA(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetIPv6RA(w http.ResponseWriter, r *http.Request) {
 	var cfg ipv6.RAConfig
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeJSON(w, 400, errBody(10131, "invalid body", err.Error()))
+		writeJSON(w, 400, errBody(10131, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	if err := ipv6.ValidateRA(cfg); err != nil {
-		writeJSON(w, 422, errBody(10136, "validation failed", err.Error()))
+		writeJSON(w, 422, errBody(10136, "validation failed", sanitizeErrDetail(err)))
 		return
 	}
 	b, _ := json.Marshal(cfg)
@@ -108,9 +108,8 @@ func (s *Server) handleSetIPv6RA(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetIPv6Status(w http.ResponseWriter, r *http.Request) {
 	st, err := ipv6.Status(execx.DefaultRunner{})
 	if err != nil {
-		writeJSON(w, 500, errBody(10137, "ipv6 status failed", err.Error()))
+		writeJSON(w, 500, errBody(10137, "ipv6 status failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, st)
 }
-

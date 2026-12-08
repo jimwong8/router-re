@@ -62,7 +62,7 @@ func handleWirelessScan(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 设备不存在或非无线设备
-		writeJSON(w, 422, errBody(errScanFailed, "扫描失败", errStr))
+		writeJSON(w, 422, errBody(errScanFailed, "扫描失败", sanitizeErrText(errStr)))
 		return
 	}
 

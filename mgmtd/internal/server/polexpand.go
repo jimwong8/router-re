@@ -8,7 +8,7 @@ import (
 )
 
 // expandPolicyPatterns 在策略路由下发前把 From/To 中的模式表达式
-//（`*` 通配、`@iface:`/`@iface-prefix:`/`@device:` 识别引用）展开成当前具体地址。
+// （`*` 通配、`@iface:`/`@iface-prefix:`/`@device:` 识别引用）展开成当前具体地址。
 //
 // 落盘形态（normalized）保持模式原文：动态前缀下次变化时，重新保存/看守重下发
 // 会按当时真实地址再次展开。本函数只产出下发用的 concrete 列表，绝不改入参。

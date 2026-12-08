@@ -98,11 +98,11 @@ func (s *Server) registerIPv6ResolveRoutes(mux *http.ServeMux) {
 		// 首次访问时懒启动看守器（与 resolveExpr 模式分支共用 sync.Once）。
 		s.ensureResolveWatcherStarted()
 		writeJSON(w, 200, map[string]interface{}{
-			"changes":           resolveWatchChanges.Load(),
-			"last_change_at":    resolveWatchLastChange.Load(),
-			"candidates":        resolveWatchCount.Load(),
-			"reapply_count":     resolveReapplyCount.Load(),
-			"reapply_last_at":   resolveReapplyLastAt.Load(),
+			"changes":         resolveWatchChanges.Load(),
+			"last_change_at":  resolveWatchLastChange.Load(),
+			"candidates":      resolveWatchCount.Load(),
+			"reapply_count":   resolveReapplyCount.Load(),
+			"reapply_last_at": resolveReapplyLastAt.Load(),
 			"reapply_last_error": func() string {
 				if v := resolveReapplyLastErr.Load(); v != nil {
 					if s2, ok := v.(string); ok {

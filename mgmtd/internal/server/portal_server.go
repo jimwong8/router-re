@@ -185,13 +185,14 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 		t := s.loadPortalTemplate()
 		if err := ps.checkCredential(t, r); err != nil {
 			ps.limiter.recordFailure(ip)
-			ps.fail(w, r, http.StatusUnauthorized, err.Error())
+			ps.fail(w, r, http.StatusUnauthorized, publicErrOr(err, "认证失败，请重试"))
 			return
 		}
 
 		d := s.portalDefaultDuration()
 		if _, err := s.portalMgr.Authorize(mac, ip, d); err != nil {
-			ps.fail(w, r, http.StatusInternalServerError, "授权失败："+err.Error())
+			log.Printf("portal: 授权失败 ip=%s mac=%s: %v", ip, mac, err)
+			ps.fail(w, r, http.StatusInternalServerError, "授权失败，请稍后重试")
 			return
 		}
 
@@ -200,7 +201,7 @@ func (ps *portalService) handleAuth(s *Server) http.HandlerFunc {
 		if err := s.reapplyPortalRules(); err != nil {
 			log.Printf("portal: 认证 %s(%s) 后应用 nft 失败: %v", mac, ip, err)
 			ps.fail(w, r, http.StatusInternalServerError,
-				"已记录认证但防火墙规则未生效，请联系管理员："+err.Error())
+				"已记录认证但防火墙规则未生效，请联系管理员")
 			return
 		}
 
@@ -329,7 +330,7 @@ func (ps *portalService) handleSMSSend(s *Server) http.HandlerFunc {
 			case portalauth.CodeSMSPhoneInvalid:
 				status = http.StatusBadRequest
 			}
-			ps.fail(w, r, status, err.Error())
+			ps.fail(w, r, status, publicErrOr(err, "验证码发送失败，请稍后重试"))
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -360,7 +361,7 @@ func (ps *portalService) handleWXAuthorize(s *Server) http.HandlerFunc {
 		redirectURI := "http://" + r.Host + "/portal/wechat/callback"
 		u, err := ps.wx.AuthorizeURL(redirectURI, state)
 		if err != nil {
-			ps.fail(w, r, http.StatusServiceUnavailable, err.Error())
+			ps.fail(w, r, http.StatusServiceUnavailable, "微信授权暂不可用，请联系管理员")
 			return
 		}
 		http.Redirect(w, r, u, http.StatusFound)
@@ -399,11 +400,13 @@ func (ps *portalService) handleWXCallback(s *Server) http.HandlerFunc {
 		}
 		d := s.portalDefaultDuration()
 		if _, err := s.portalMgr.Authorize(mac, ip, d); err != nil {
-			ps.fail(w, r, http.StatusInternalServerError, "授权失败："+err.Error())
+			log.Printf("portal: 微信授权后授权失败 ip=%s mac=%s: %v", ip, mac, err)
+			ps.fail(w, r, http.StatusInternalServerError, "授权失败，请稍后重试")
 			return
 		}
 		if err := s.reapplyPortalRules(); err != nil {
-			ps.fail(w, r, http.StatusInternalServerError, "已记录认证但防火墙规则未生效，请联系管理员："+err.Error())
+			log.Printf("portal: 微信授权 %s(%s) 后应用 nft 失败: %v", mac, ip, err)
+			ps.fail(w, r, http.StatusInternalServerError, "已记录认证但防火墙规则未生效，请联系管理员")
 			return
 		}
 		log.Printf("portal: 微信授权 %s(%s) 通过，有效期 %s", mac, ip, d)

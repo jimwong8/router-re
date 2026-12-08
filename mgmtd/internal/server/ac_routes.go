@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -116,8 +117,9 @@ func (s *Server) acAuth(next http.HandlerFunc) http.HandlerFunc {
 		if got != "" {
 			want, err := s.acGetDeviceToken()
 			if err != nil {
+				log.Printf("ac: device token store read failed: %v", err)
 				writeJSON(w, http.StatusInternalServerError,
-					errBody(errACStore, "ac store read failed", err.Error()))
+					errBody(errACStore, "ac store read failed", "存储暂不可用"))
 				return
 			}
 			if want != "" && acTokenEqual(got, want) {
@@ -369,7 +371,7 @@ func acViewOf(ap *acAP) acAPView {
 }
 
 func acStoreErr(w http.ResponseWriter, err error, what string) {
-	writeJSON(w, http.StatusInternalServerError, errBody(errACStore, "ac store "+what, err.Error()))
+	writeJSON(w, http.StatusInternalServerError, errBody(errACStore, "ac store "+what, sanitizeErrDetail(err)))
 }
 
 // handleACAPDelete DELETE /api/v1/ac/aps/{mac} — 从注册表移除一台 AP。
@@ -644,7 +646,7 @@ func (s *Server) handleACTokenGet(w http.ResponseWriter, r *http.Request) {
 	tok, err := s.acGetDeviceToken()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError,
-			errBody(errACTokenStore, "ac token read failed", err.Error()))
+			errBody(errACTokenStore, "ac token read failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"token_set": tok != ""})
@@ -671,7 +673,7 @@ func (s *Server) handleACTokenSet(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.acSetDeviceToken(tok); err != nil {
 		writeJSON(w, http.StatusInternalServerError,
-			errBody(errACTokenStore, "ac token write failed", err.Error()))
+			errBody(errACTokenStore, "ac token write failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"token_set": tok != ""})

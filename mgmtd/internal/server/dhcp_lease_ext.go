@@ -53,7 +53,7 @@ func (s *Server) handleReclaimDHCPLease(w http.ResponseWriter, r *http.Request) 
 	}
 	var req reclaimReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10012, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10012, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	if req.MAC == "" && req.IP == "" {
@@ -63,7 +63,7 @@ func (s *Server) handleReclaimDHCPLease(w http.ResponseWriter, r *http.Request) 
 	res, err := dhcp.ReclaimLease(dhcp.LeaseFilePath(s.dhcpApplier), req.MAC, req.IP, s.dhcpApplier.R)
 	if err != nil {
 		s.logAudit(r, "dhcp.lease.reclaim", req.IP+"/"+req.MAC, "fail", err.Error())
-		writeJSON(w, 500, errBody(12051, "reclaim lease failed", err.Error()))
+		writeJSON(w, 500, errBody(12051, "reclaim lease failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 租约不存在不算服务端错误：返回 200 + lease_removed=false，前端据 note 提示。
@@ -92,12 +92,12 @@ func (s *Server) handleStaticFromDHCPLease(w http.ResponseWriter, r *http.Reques
 	}
 	var req staticFromLeaseReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10012, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10012, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	sl, err := dhcp.BuildStaticFromLease(req.MAC, req.IP, req.Hostname)
 	if err != nil {
-		writeJSON(w, 422, errBody(10017, "invalid lease for static binding", err.Error()))
+		writeJSON(w, 422, errBody(10017, "invalid lease for static binding", sanitizeErrDetail(err)))
 		return
 	}
 
@@ -130,7 +130,7 @@ func (s *Server) handleStaticFromDHCPLease(w http.ResponseWriter, r *http.Reques
 		// 典型：租约 IP 落在动态池内，dnsmasq 不接受这种 dhcp-host。
 		// 这是用户可修正的输入问题，返回 422 并把原因说清楚。
 		s.logAudit(r, "dhcp.lease.static", sl.MAC, "fail", "validate: "+err.Error())
-		writeJSON(w, 422, errBody(10019, "static binding rejected", err.Error()))
+		writeJSON(w, 422, errBody(10019, "static binding rejected", sanitizeErrDetail(err)))
 		return
 	}
 
@@ -138,7 +138,7 @@ func (s *Server) handleStaticFromDHCPLease(w http.ResponseWriter, r *http.Reques
 	b, _ := json.Marshal(cfg)
 	if err := s.store.Set("dhcp", dhcpServerStoreKey, string(b)); err != nil {
 		s.logAudit(r, "dhcp.lease.static", sl.MAC, "fail", "persist: "+err.Error())
-		writeJSON(w, 500, errBody(10529, "persist failed", err.Error()))
+		writeJSON(w, 500, errBody(10529, "persist failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 走 ApplyServer：它用 s.dhcpApplier.ConfPath（生产默认

@@ -60,11 +60,11 @@ func TestNewModRolePresetEmptyRemote(t *testing.T) {
 func TestNewModWGClientValid(t *testing.T) {
 	s := New(Config{Addr: ":0", SecretKey: []byte("0123456789abcdef0123456789abcdef"), SkipAsyncReconcile: true})
 	rec := newModDo(t, s, http.MethodPost, "/api/v1/wg/client", map[string]interface{}{
-		"name":         "phone",
+		"name":          "phone",
 		"server_pubkey": "abc",
-		"endpoint":     "1.2.3.4:51820",
-		"client_addr":  "10.9.0.2/32",
-		"dns":          []string{"1.1.1.1"},
+		"endpoint":      "1.2.3.4:51820",
+		"client_addr":   "10.9.0.2/32",
+		"dns":           []string{"1.1.1.1"},
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())

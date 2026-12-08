@@ -35,9 +35,9 @@ func TestClassStatsDiff(t *testing.T) {
 	}
 	// valid
 	rec = ipv6ExtDo(t, s, http.MethodPost, "/api/v1/htb/class-stats/diff", map[string]interface{}{
-		"iface": "eth0",
-		"prev":  []map[string]interface{}{{"class_id": "1:10", "sent_bytes": 100}},
-		"cur":   []map[string]interface{}{{"class_id": "1:10", "sent_bytes": 200}},
+		"iface":       "eth0",
+		"prev":        []map[string]interface{}{{"class_id": "1:10", "sent_bytes": 100}},
+		"cur":         []map[string]interface{}{{"class_id": "1:10", "sent_bytes": 200}},
 		"elapsed_sec": 2.0,
 	})
 	if rec.Code != http.StatusOK {

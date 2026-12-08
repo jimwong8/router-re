@@ -43,7 +43,7 @@ func (s *Server) alertEngineAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) registerAlertEngineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/alerting/engine/status", s.auth(s.handleAlertEngineStatus))
-	mux.HandleFunc("POST /api/v1/alerting/engine/eval", s.alertEngineAuth(s.handleAlertEngineEval))
+	mux.HandleFunc("POST /api/v1/alerting/engine/eval", s.alertEngineAuth(s.auditWrap("alerting.engine.eval", s.handleAlertEngineEval)))
 	s.ensureAlertEngineStarted()
 }
 

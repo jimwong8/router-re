@@ -112,7 +112,7 @@ func (s *Server) handleGetWANAccess(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePreviewWANAccess(w http.ResponseWriter, r *http.Request) {
 	var req walAccessBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10541, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10541, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	sp := req.Spec
@@ -120,14 +120,14 @@ func (s *Server) handlePreviewWANAccess(w http.ResponseWriter, r *http.Request) 
 		sp.Iface = req.Iface
 	}
 	if err := wanaccess.Validate(sp); err != nil {
-		writeJSON(w, 422, errBody(10542, "invalid spec", err.Error()))
+		writeJSON(w, 422, errBody(10542, "invalid spec", sanitizeErrDetail(err)))
 		return
 	}
 	resp := map[string]interface{}{"iface": sp.Iface, "type": sp.Type}
 	if sp.Type == wanaccess.TypePPPoE {
 		peers, err := wanaccess.RenderPeers(sp)
 		if err != nil {
-			writeJSON(w, 422, errBody(10543, "render peers failed", err.Error()))
+			writeJSON(w, 422, errBody(10543, "render peers failed", sanitizeErrDetail(err)))
 			return
 		}
 		chap, _ := wanaccess.ChapLine(sp)
@@ -157,12 +157,12 @@ type walAccessBody struct {
 func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	var req walAccessBody
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10544, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10544, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	sp := req.Spec
 	if err := wanaccess.Validate(sp); err != nil {
-		writeJSON(w, 422, errBody(10545, "invalid spec", err.Error()))
+		writeJSON(w, 422, errBody(10545, "invalid spec", sanitizeErrDetail(err)))
 		return
 	}
 	// Enabled 省略（null）按启用处理，和 wanaccess.Spec 的升级兼容规则一致。
@@ -189,17 +189,17 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 	if sp.Type == wanaccess.TypePPPoE {
 		peers, err := wanaccess.RenderPeers(sp)
 		if err != nil {
-			writeJSON(w, 422, errBody(10547, "render peers failed", err.Error()))
+			writeJSON(w, 422, errBody(10547, "render peers failed", sanitizeErrDetail(err)))
 			return
 		}
 		if err := writeFileAtomic(wanaccess.PeersPath(sp.Iface), peers, 0o644); err != nil {
-			writeJSON(w, 500, errBody(10548, "write peers failed", err.Error()))
+			writeJSON(w, 500, errBody(10548, "write peers failed", sanitizeErrDetail(err)))
 			return
 		}
 		written = append(written, wanaccess.PeersPath(sp.Iface))
 
 		if err := upsertChapSecret(sp.PPPoE.Username, sp.PPPoE.Password); err != nil {
-			writeJSON(w, 500, errBody(10549, "write chap-secrets failed", err.Error()))
+			writeJSON(w, 500, errBody(10549, "write chap-secrets failed", sanitizeErrDetail(err)))
 			return
 		}
 		written = append(written, wanaccess.ChapPath())
@@ -207,7 +207,7 @@ func (s *Server) handleSetWANAccess(w http.ResponseWriter, r *http.Request) {
 		// 拨号走 systemd 单元，所以保存时顺带把单元装上，
 		// 否则用户点"拨号"会拿到 "Unit not found"。
 		if _, err := wanaccess.EnsureUnit(); err != nil {
-			writeJSON(w, 500, errBody(10557, "install pppoe unit failed", err.Error()))
+			writeJSON(w, 500, errBody(10557, "install pppoe unit failed", sanitizeErrDetail(err)))
 			return
 		}
 		written = append(written, wanaccess.UnitPath)
@@ -294,7 +294,7 @@ func (s *Server) handleWANDial(w http.ResponseWriter, r *http.Request) {
 		Action string `json:"action"` // up / down
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 422, errBody(10550, "invalid body", err.Error()))
+		writeJSON(w, 422, errBody(10550, "invalid body", sanitizeErrDetail(err)))
 		return
 	}
 	if req.Iface == "" {
@@ -332,7 +332,7 @@ func (s *Server) handleWANDial(w http.ResponseWriter, r *http.Request) {
 		err = wanaccess.Hangup(req.Iface)
 	}
 	if err != nil {
-		writeJSON(w, 500, errBody(10555, "dial control failed", err.Error()))
+		writeJSON(w, 500, errBody(10555, "dial control failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{

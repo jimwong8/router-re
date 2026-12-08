@@ -54,7 +54,7 @@ func (s *Server) handleThreatBlock(w http.ResponseWriter, r *http.Request) {
 		DurationSeconds int64  `json:"duration_seconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(10160, "json decode fail", err.Error()))
+		writeJSON(w, 400, errBody(10160, "json decode fail", sanitizeErrDetail(err)))
 		return
 	}
 	if req.DurationSeconds < 0 {
@@ -76,11 +76,11 @@ func (s *Server) handleThreatBlock(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := threat.ValidateEntry(e); err != nil {
 		// 包含拒绝 0.0.0.0/0 与 ::/0 的红线。
-		writeJSON(w, 422, errBody(10161, "validation failed", err.Error()))
+		writeJSON(w, 422, errBody(10161, "validation failed", sanitizeErrDetail(err)))
 		return
 	}
 	if err := s.threatList.Add(e); err != nil {
-		writeJSON(w, 422, errBody(10161, "add failed", err.Error()))
+		writeJSON(w, 422, errBody(10161, "add failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 审计必须记录 IP 与原因。
@@ -95,7 +95,7 @@ func (s *Server) handleThreatUnblock(w http.ResponseWriter, r *http.Request) {
 		IP string `json:"ip"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(10162, "json decode fail", err.Error()))
+		writeJSON(w, 400, errBody(10162, "json decode fail", sanitizeErrDetail(err)))
 		return
 	}
 	removed := s.threatList.Remove(req.IP)
@@ -120,13 +120,13 @@ func (s *Server) handleThreatApply(w http.ResponseWriter, r *http.Request) {
 	runner := execx.DefaultRunner{}
 	// 用 nft -f - 通过 stdin 下发，绝不 flush ruleset / 绝不 policy drop。
 	if _, err := runner.RunWithInput(script, "nft", "-f", "-"); err != nil {
-		writeJSON(w, 500, errBody(10163, "nft apply failed", err.Error()))
+		writeJSON(w, 500, errBody(10163, "nft apply failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 回读 v4 集合元素数量。
 	v4Count, v6Count, err := threatSetCounts(runner)
 	if err != nil {
-		writeJSON(w, 500, errBody(10164, "nft readback failed", err.Error()))
+		writeJSON(w, 500, errBody(10164, "nft readback failed", sanitizeErrDetail(err)))
 		return
 	}
 	res := map[string]interface{}{
@@ -190,7 +190,7 @@ func (s *Server) handleThreatImport(w http.ResponseWriter, r *http.Request) {
 		Text string `json:"text"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(10165, "json decode fail", err.Error()))
+		writeJSON(w, 400, errBody(10165, "json decode fail", sanitizeErrDetail(err)))
 		return
 	}
 	if strings.TrimSpace(req.Text) == "" {
@@ -229,12 +229,12 @@ func (s *Server) handleThreatFetch(w http.ResponseWriter, r *http.Request) {
 		URL string `json:"url"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, 400, errBody(10166, "json decode fail", err.Error()))
+		writeJSON(w, 400, errBody(10166, "json decode fail", sanitizeErrDetail(err)))
 		return
 	}
 	entries, err := threat.FetchFeed(execx.DefaultRunner{}, req.URL)
 	if err != nil {
-		writeJSON(w, 422, errBody(10167, "fetch failed", err.Error()))
+		writeJSON(w, 422, errBody(10167, "fetch failed", sanitizeErrDetail(err)))
 		return
 	}
 	now := time.Now().Unix()

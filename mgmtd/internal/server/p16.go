@@ -116,7 +116,7 @@ func (s *Server) handleSetVPNClient(w http.ResponseWriter, r *http.Request) {
 	// 落盘 0600 后按 RenderCommands 逐条执行（每条是 []string，不拼 shell）
 	path := "/etc/wireguard/" + body.Config.Interface + ".conf"
 	if err := s.writeSecretFile(path, conf); err != nil {
-		resp["error"] = "写入配置失败: " + err.Error()
+		resp["error"] = "写入配置失败: " + sanitizeErrDetail(err)
 		writeJSON(w, 200, resp)
 		return
 	}
@@ -133,7 +133,7 @@ func (s *Server) handleSetVPNClient(w http.ResponseWriter, r *http.Request) {
 			"output": strings.TrimSpace(out),
 		}
 		if err != nil {
-			item["error"] = err.Error()
+			item["error"] = sanitizeErrDetail(err)
 			allOK = false
 		}
 		results = append(results, item)
@@ -142,7 +142,7 @@ func (s *Server) handleSetVPNClient(w http.ResponseWriter, r *http.Request) {
 	resp["applied"] = allOK
 	if allOK {
 		if err := s.saveVPNClient(body.Config); err != nil {
-			resp["save_error"] = err.Error()
+			resp["save_error"] = sanitizeErrDetail(err)
 		}
 	}
 	writeJSON(w, 200, resp)
@@ -256,7 +256,7 @@ func (s *Server) handleDDNSCheck(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]interface{}{
 				"available": false,
 				"reason":    "无法获取公网 IP（所有探测源均失败）",
-				"detail":    err.Error(),
+				"detail":    sanitizeErrDetail(err),
 			})
 			return
 		}

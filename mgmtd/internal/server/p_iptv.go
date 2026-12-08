@@ -59,7 +59,7 @@ func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
 	const maxBody = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "read body: " + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "read body: " + sanitizeErrDetail(err)})
 		return
 	}
 	if len(raw) > maxBody {
@@ -69,7 +69,7 @@ func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
 
 	var incoming iptv.Config
 	if err := json.Unmarshal(raw, &incoming); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid json: " + err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid json: " + sanitizeErrDetail(err)})
 		return
 	}
 	var probe struct {
@@ -91,7 +91,7 @@ func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := incoming.Validate(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": sanitizeErrDetail(err)})
 		return
 	}
 
@@ -102,16 +102,16 @@ func (s *Server) handleSetIptvConfig(w http.ResponseWriter, r *http.Request) {
 	// the store must not be updated, otherwise the UI shows a config that the
 	// running process does not honour.
 	if err := s.iptvMgr.Reload(incoming); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": sanitizeErrDetail(err)})
 		return
 	}
 	body, err := json.Marshal(incoming)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": sanitizeErrDetail(err)})
 		return
 	}
 	if err := s.store.Set(iptvStoreGroup, iptvStoreKey, string(body)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": sanitizeErrDetail(err)})
 		return
 	}
 	echoCfg := incoming

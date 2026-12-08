@@ -30,7 +30,7 @@ func (s *Server) handleGetDDNSConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetDDNSConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg ddns.Config
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeJSON(w, 400, errBody(10110, "json decode fail", err.Error()))
+		writeJSON(w, 400, errBody(10110, "json decode fail", sanitizeErrDetail(err)))
 		return
 	}
 	// GET returns a masked token; the UI omits it when the user did not edit it,
@@ -43,11 +43,11 @@ func (s *Server) handleSetDDNSConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
-		writeJSON(w, 500, errBody(10530, "marshal failed", err.Error()))
+		writeJSON(w, 500, errBody(10530, "marshal failed", sanitizeErrDetail(err)))
 		return
 	}
 	if err := s.store.Set("ddns", "config", string(b)); err != nil {
-		writeJSON(w, 500, errBody(10534, "persist failed", err.Error()))
+		writeJSON(w, 500, errBody(10534, "persist failed", sanitizeErrDetail(err)))
 		return
 	}
 	out := cfg
@@ -69,7 +69,7 @@ func (s *Server) handleDDNSUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ip, err := ddns.DetectPublicIP(nil)
 	if err != nil {
-		writeJSON(w, 500, errBody(10112, "public ip detect failed", err.Error()))
+		writeJSON(w, 500, errBody(10112, "public ip detect failed", sanitizeErrDetail(err)))
 		return
 	}
 	var p ddns.Provider
@@ -85,7 +85,7 @@ func (s *Server) handleDDNSUpdate(w http.ResponseWriter, r *http.Request) {
 	res := map[string]interface{}{"ip": ip, "provider": cfg.Provider}
 	if err := p.Update(cfg, ip); err != nil {
 		res["ok"] = false
-		res["detail"] = err.Error()
+		res["detail"] = sanitizeErrDetail(err)
 		writeJSON(w, 200, res)
 		return
 	}
@@ -97,7 +97,7 @@ func (s *Server) handleDDNSUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGETDDNSIP(w http.ResponseWriter, r *http.Request) {
 	ip, err := ddns.DetectPublicIP(nil)
 	if err != nil {
-		writeJSON(w, 500, errBody(10114, "public ip detect failed", err.Error()))
+		writeJSON(w, 500, errBody(10114, "public ip detect failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{"ip": ip})
@@ -115,23 +115,23 @@ func (s *Server) handleGetNTPConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSetNTPConfig(w http.ResponseWriter, r *http.Request) {
 	var cfg ddns.NTPConfig
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		writeJSON(w, 400, errBody(10115, "json decode fail", err.Error()))
+		writeJSON(w, 400, errBody(10115, "json decode fail", sanitizeErrDetail(err)))
 		return
 	}
 	// 服务器名会被拼进 timesyncd.conf 的 NTP= 行；换行等于插入新指令。
 	if err := ddns.ValidateNTPConfig(cfg); err != nil {
-		writeJSON(w, 422, errBody(10115, "validation failed", err.Error()))
+		writeJSON(w, 422, errBody(10115, "validation failed", sanitizeErrDetail(err)))
 		return
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil {
-		writeJSON(w, 500, errBody(10530, "marshal failed", err.Error()))
+		writeJSON(w, 500, errBody(10530, "marshal failed", sanitizeErrDetail(err)))
 		return
 	}
 	// 持久化必须先成功：store 写不进去还继续下发，会让运行态和重启后的状态不一致
 	// （用户在界面上看到"已应用"，重启后配置回退到旧值）。
 	if err := s.store.Set("ntp", "config", string(b)); err != nil {
-		writeJSON(w, 500, errBody(10534, "persist failed", err.Error()))
+		writeJSON(w, 500, errBody(10534, "persist failed", sanitizeErrDetail(err)))
 		return
 	}
 	res := map[string]interface{}{
@@ -156,7 +156,7 @@ func (s *Server) handleSetNTPConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleNTPStatus(w http.ResponseWriter, r *http.Request) {
 	st, err := ddns.Status(execx.DefaultRunner{})
 	if err != nil {
-		writeJSON(w, 500, errBody(10116, "ntp status failed", err.Error()))
+		writeJSON(w, 500, errBody(10116, "ntp status failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, st)

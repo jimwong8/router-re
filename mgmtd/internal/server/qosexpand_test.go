@@ -48,7 +48,7 @@ func TestExpandClientLimitPatterns(t *testing.T) {
 		{
 			name:   "unresolvable dropped with warning",
 			limits: []qos.ClientLimit{mkLimit("ip:@device:aa:bb:cc:dd:ee:ff")},
-		 resolve: func(exprs ...string) ([]string, []string) {
+			resolve: func(exprs ...string) ([]string, []string) {
 				return nil, []string{"no candidate"}
 			},
 			wantSel:  []string{},

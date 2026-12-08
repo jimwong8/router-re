@@ -27,7 +27,7 @@ func (s *Server) handleGetDocsConsistency(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			writeJSON(w, 500, errBody(errDocsRootNotFound,
 				"找不到仓库根（含 docs/remaining-work.md 的目录）",
-				err.Error()+"；可用 ?root=/path/to/router-re 显式指定"))
+				sanitizeErrText(err.Error())+"；可用 ?root=/path/to/router-re 显式指定"))
 			return
 		}
 		root = found
@@ -35,7 +35,7 @@ func (s *Server) handleGetDocsConsistency(w http.ResponseWriter, r *http.Request
 
 	rep, err := docsync.Audit(root)
 	if err != nil {
-		writeJSON(w, 500, errBody(errDocsAuditFailed, "文档核查失败", err.Error()))
+		writeJSON(w, 500, errBody(errDocsAuditFailed, "文档核查失败", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, rep)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -44,7 +45,7 @@ func (s *Server) handleGetIPv6ND(w http.ResponseWriter, r *http.Request) {
 				"dad_transmits": got.DadTransmits, "accept_ra": got.AcceptRa, "forwarding": got.Forwarding,
 			}
 		} else {
-			live = map[string]interface{}{"error": err.Error()}
+			live = map[string]interface{}{"error": sanitizeErrDetail(err)}
 		}
 	}
 	writeJSON(w, 200, map[string]interface{}{"config": cfg, "live": live})
@@ -114,17 +115,17 @@ func (s *Server) handleSetIPv6PD(w http.ResponseWriter, r *http.Request) {
 	hookLog := []string{}
 	actions, herr := s.onPDPrefixChanged(oldRaw, string(b), "", 0)
 	if herr != nil {
-		hookLog = append(hookLog, herr.Error())
+		hookLog = append(hookLog, sanitizeErrDetail(herr))
 	} else if actions.RefreshLANAddress || actions.TriggerDDNS || actions.UpdateHosts {
 		hookLog = s.runPrefixHook(actions, "", ipv6.PrefixState{})
 	}
 
 	writeJSON(w, 200, map[string]interface{}{
-		"applied":   applyErr == nil,
-		"config":    cfg,
-		"dhcp6c":    ipv6.RenderDhcp6c(cfg),
-		"detail":    detail,
-		"hook_log":  hookLog,
+		"applied":  applyErr == nil,
+		"config":   cfg,
+		"dhcp6c":   ipv6.RenderDhcp6c(cfg),
+		"detail":   detail,
+		"hook_log": hookLog,
 	})
 }
 
@@ -197,7 +198,7 @@ func (s *Server) handleGetMultiDial(w http.ResponseWriter, r *http.Request) {
 			"peer": multidial.RedactPeer(x),
 		})
 	}
-	writeJSON(w, 200, map[string]interface{}{"sessions": redacted, "path": sessionsPath})
+	writeJSON(w, 200, map[string]interface{}{"sessions": redacted, "path": filepath.Base(sessionsPath)})
 }
 
 func (s *Server) handleSetMultiDial(w http.ResponseWriter, r *http.Request) {
@@ -216,16 +217,16 @@ func (s *Server) handleSetMultiDial(w http.ResponseWriter, r *http.Request) {
 	for i, x := range req.Sessions {
 		if err := multidial.ValidateSession(x); err != nil {
 			writeJSON(w, 422, errBody(10200, "invalid session",
-				"session["+strconv.Itoa(i)+"] "+x.Name+": "+err.Error()))
+				"session["+strconv.Itoa(i)+"] "+x.Name+": "+sanitizeErrDetail(err)))
 			return
 		}
 	}
 	if err := multidial.SaveSessions(sessionsPath, req.Sessions); err != nil {
-		writeJSON(w, 500, errBody(10201, "save sessions failed", err.Error()))
+		writeJSON(w, 500, errBody(10201, "save sessions failed", sanitizeErrDetail(err)))
 		return
 	}
 	writeJSON(w, 200, map[string]interface{}{
-		"count": len(req.Sessions), "path": sessionsPath,
+		"count": len(req.Sessions), "path": filepath.Base(sessionsPath),
 		"detail": "已写入。启动拨号需要对每个会话执行 `pon " + req.Sessions[0].Name + "`（未自动执行）。",
 	})
 }

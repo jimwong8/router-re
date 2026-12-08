@@ -127,7 +127,7 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 		// 解析 multipart，取每个文件 part 的内容，文件名作 key
 		mr, err := r.MultipartReader()
 		if err != nil {
-			writeJSON(w, 400, errBody(11910, "multipart parse failed", err.Error()))
+			writeJSON(w, 400, errBody(11910, "multipart parse failed", sanitizeErrDetail(err)))
 			return
 		}
 		entryCount := 0
@@ -137,7 +137,7 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			if err != nil {
-				writeJSON(w, 400, errBody(11910, "multipart read failed", err.Error()))
+				writeJSON(w, 400, errBody(11910, "multipart read failed", sanitizeErrDetail(err)))
 				return
 			}
 			if part.FileName() == "" {
@@ -170,7 +170,7 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err := safeZipEntryName(rawFilename); err != nil {
-				writeJSON(w, 422, errBody(11908, "unsafe entry name", err.Error()))
+				writeJSON(w, 422, errBody(11908, "unsafe entry name", sanitizeErrDetail(err)))
 				return
 			}
 			name := path.Base(rawFilename)
@@ -195,12 +195,12 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 	} else if strings.HasPrefix(ct, "application/zip") {
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxAppidUpload))
 		if err != nil {
-			writeJSON(w, 400, errBody(11902, "read body failed", err.Error()))
+			writeJSON(w, 400, errBody(11902, "read body failed", sanitizeErrDetail(err)))
 			return
 		}
 		zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 		if err != nil {
-			writeJSON(w, 422, errBody(11903, "invalid zip", err.Error()))
+			writeJSON(w, 422, errBody(11903, "invalid zip", sanitizeErrDetail(err)))
 			return
 		}
 		if len(zr.File) > maxZipEntries {
@@ -213,7 +213,7 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 			}
 			// 安全校验 entry 名
 			if err := safeZipEntryName(f.Name); err != nil {
-				writeJSON(w, 422, errBody(11908, "unsafe entry name", err.Error()))
+				writeJSON(w, 422, errBody(11908, "unsafe entry name", sanitizeErrDetail(err)))
 				return
 			}
 			name := path.Base(f.Name)
@@ -243,12 +243,12 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 			Version string            `json:"version"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, maxAppidUpload)).Decode(&req); err != nil {
-			writeJSON(w, 400, errBody(11904, "json decode fail", err.Error()))
+			writeJSON(w, 400, errBody(11904, "json decode fail", sanitizeErrDetail(err)))
 			return
 		}
 		for k, v := range req.Files {
 			if err := safeZipEntryName(k); err != nil {
-				writeJSON(w, 422, errBody(11908, "unsafe key name", err.Error()))
+				writeJSON(w, 422, errBody(11908, "unsafe key name", sanitizeErrDetail(err)))
 				return
 			}
 			groups[k] = []byte(v)
@@ -270,7 +270,7 @@ func (s *Server) handleAppidImport(w http.ResponseWriter, r *http.Request) {
 	stats, rej, err := appid.BuildAndInstall(groups, meta, version, source, appid.Path())
 	if err != nil {
 		// 构建失败时全局库仍是旧的（BuildAndInstall 只在成功后 Set）
-		writeJSON(w, 500, errBody(11906, "import failed", err.Error()))
+		writeJSON(w, 500, errBody(11906, "import failed", sanitizeErrDetail(err)))
 		return
 	}
 	log.Printf("appid imported: %d apps, %d domains, version %s", stats.Apps, stats.Domains, stats.Version)
